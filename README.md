@@ -85,7 +85,9 @@ The original sends finished triangles to its graphics chip, already projected an
 
 `Scene.pace` measures the graphics card once per second and chooses the size at which the scene is drawn so that the screen's rate is kept. On an M3 Pro with a screen of 3024 x 1964 that gives 120 pictures per second.
 
-**Poster** (`poster.js`, first draft) is a second look on the same basis: the race as a printed poster. No surface is lit as in reality; each one has two or three flat inks, and light, shadow and its texture only decide which of them is printed where. The brush strokes on the road follow it: its direction comes from the edges of the road. It has no reflections, clouds or glow to work out and needs about half the time of the new graphics or less.
+**Poster** (`poster.js`, first draft) is a second look on the same basis: the race as a printed poster. No surface is lit as in reality; each one has two or three flat inks, and light, shadow and its texture only decide which of them is printed where. The brush strokes on the road follow it: its direction comes from the edges of the road. It has no reflections, clouds or glow to work out and needs about half the time of the new graphics or less. Every track has its own set of inks (`inks.js`), like the posters of one series; at Le Mans the set changes with the time of day.
+
+Speed shows in stripes, as in drawn films (`speed.js`; menu: *Speed stripes*): *manga lines* point from the edge of the picture to where the camera flies, *smear* tears what rushes past into strokes of its own colours, *wind* hangs strokes in the air that are passed, *light trails* follow the lamps and wings of the cars. They begin at about 70 km/h and reach their full strength at 220. All of it is worked out from the way of the camera and the cars; the game itself knows nothing of it.
 
 ### Manual gears
 
