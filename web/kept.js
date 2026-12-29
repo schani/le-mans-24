@@ -1,0 +1,5 @@
+// The disc that the browser remembers: { name, extents, data }, see keep.js. Without storage (some private windows) nothing is remembered, and nothing else happens.
+const DB = 'le-mans-disc', open = () => new Promise((yes, no) => { const q = indexedDB.open(DB, 1); q.onupgradeneeded = () => q.result.createObjectStore('disc'); q.onsuccess = () => yes(q.result); q.onerror = () => no(q.error); });
+const act = async (how, f) => { const db = await open(); try { return await new Promise((yes, no) => { const t = db.transaction('disc', how), r = f(t.objectStore('disc')); t.oncomplete = () => yes(r.result); t.onerror = t.onabort = () => no(t.error); }); } finally { db.close(); } };
+const quiet = async p => { try { return await p; } catch (e) { console.warn('The browser does not keep the disc: ' + e?.message); return null; } };
+export const load = () => quiet(act('readonly', s => s.get('disc'))), store = async d => await quiet(act('readwrite', s => s.put(d, 'disc'))) !== null, forget = () => quiet(act('readwrite', s => s.delete('disc')));

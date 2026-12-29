@@ -2,6 +2,7 @@
 *.cue
 *.gdi
 *.7z
+/*.zip
 *.iso
 *.chd
 /*.bin

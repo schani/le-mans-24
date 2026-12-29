@@ -1,9 +1,9 @@
 // Local web server for the game: node web/serve.mjs [folder with the disc image] [port]
-// Sends the headers that shared memory needs, and offers a .cue/.gdi image found in the folder (default: the one above web/) to the page.
+// Sends the headers that shared memory needs, and offers an image found in the folder (default: the one above web/) to the page: .cue/.gdi with its tracks, or else a .7z/.zip with "mans" in its name.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { pipeline } from 'node:stream';
 const web = import.meta.dirname, disc = path.resolve(process.argv[2] ?? path.join(web, '..')), port = +(process.argv[3] ?? 8024);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg' };
-const images = () => { try { const l = fs.readdirSync(disc); return l.some(f => /\.(cue|gdi)$/i.test(f)) ? l.filter(f => /\.(cue|gdi|bin|raw)$/i.test(f) && fs.statSync(path.join(disc, f)).isFile()).map(name => ({ name, size: fs.statSync(path.join(disc, name)).size })) : []; } catch { return []; } };
+const images = () => { try { const l = fs.readdirSync(disc).filter(f => /\.(cue|gdi|bin|raw|7z|zip)$/i.test(f) && fs.statSync(path.join(disc, f)).isFile()); return (l.some(f => /\.(cue|gdi)$/i.test(f)) ? l.filter(f => /\.(cue|gdi|bin|raw)$/i.test(f)) : l.filter(f => /mans.*\.(7z|zip)$/i.test(f)).slice(0, 1)).map(name => ({ name, size: fs.statSync(path.join(disc, name)).size })); } catch { return []; } };
 export const server = http.createServer((q, s) => {
   const head = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store' }; let p; try { p = decodeURIComponent(new URL(q.url, 'http://x').pathname); } catch { s.writeHead(400); return s.end(); }
   if (p === '/disc/') { s.writeHead(200, { ...head, 'Content-Type': 'application/json' }); return s.end(JSON.stringify(images())); }
@@ -12,4 +12,4 @@ export const server = http.createServer((q, s) => {
   if (m) { const a = +m[1], b = Math.min(+m[2], size - 1); if (a > b) { s.writeHead(416, head); return s.end(); } s.writeHead(206, { ...head, 'Content-Type': type, 'Content-Range': `bytes ${a}-${b}/${size}`, 'Content-Length': b - a + 1 }); return pipeline(fs.createReadStream(f, { start: a, end: b }), s, () => {}); }
   s.writeHead(200, { ...head, 'Content-Type': type, 'Content-Length': size }); pipeline(fs.createReadStream(f), s, () => {}); });
 server.keepAliveTimeout = 600000; // (a connection closed while the browser is about to use it would look like a disc error)
-if (process.argv[1] === import.meta.filename) server.listen(port, '127.0.0.1', () => { const i = images(); console.log(`Open http://localhost:${port}/\n` + (i.length ? `Disc image: ${i.find(f => /\.(cue|gdi)$/i.test(f.name)).name}` : `No disc image in ${disc}: choose the files in the page.`)); });
+if (process.argv[1] === import.meta.filename) server.listen(port, '127.0.0.1', () => { const i = images(); console.log(`Open http://localhost:${port}/\n` + (i.length ? `Disc image: ${(i.find(f => /\.(cue|gdi)$/i.test(f.name)) ?? i[0]).name}` : `No disc image in ${disc}: choose the file in the page.`)); });

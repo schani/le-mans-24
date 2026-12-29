@@ -10,7 +10,7 @@ The game itself, its state and its sound are the original's, bit for bit. The pi
 
 ## Play
 
-You need an image of the disc of *Test Drive Le Mans* (USA) as `.cue` with all its `.bin` files (or `.gdi`). Choose all of these files in the page. They stay on your computer: the page reads them there and uploads nothing. Of the 1.2 GB it reads about 10 MB before a race.
+You need one file: the image of the disc of *Test Drive Le Mans* (USA), packed as `.7z` or `.zip` with the disc's `.bin` tracks inside. Choose it in the page or drop it there. It stays on your computer: the page unpacks it in the browser (about 15 seconds for a `.7z`, 2 for a `.zip`) and uploads nothing. The browser remembers the 55 MB of the 1.2 GB that the race needs, so next time the menu is there at once; "Remove from browser" deletes them. An unpacked image works as well: choose the `.cue` (or `.gdi`) together with all its tracks.
 
 Online: [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
 
@@ -18,7 +18,7 @@ Online: [lemans24.flingit.run](https://lemans24.flingit.run). On your own comput
 node web/serve.mjs            # then open http://localhost:8024/
 ```
 
-This server offers a disc image that lies in the folder of this repository to the page by itself, or one from elsewhere with `node web/serve.mjs <folder> [port]`. Any other web server will do as well, if it sends the two headers that browsers want to see before they allow shared memory (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
+This server offers a disc image that lies in the folder of this repository (packed or not) to the page by itself, or one from elsewhere with `node web/serve.mjs <folder> [port]`. Any other web server will do as well, if it sends the two headers that browsers want to see before they allow shared memory (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
 
 The new graphics need a real graphics card (without one the page falls back to the original's by itself). In the first race on a track the textures are sharpened in the background, which takes about a minute; the browser keeps the result (about 45 MB for one track with its cars).
 
@@ -34,7 +34,7 @@ The new graphics need a real graphics card (without one the page falls back to t
 | View | Esc | | pause, restart, quit |
 | | F2 | | speed display |
 
-Everything on the page except choosing disc files works with a controller alone: connect it and press a button. "Assign buttons" is for wheels, pedals and controllers the browser has no layout for, or for other habits; the choice is kept for each model. Vibration is the original's: the game believes that it has a vibration pack ("Jump Pack") and its commands go to the controller's motors. Unplugging the controller pauses the race. One restriction comes from browsers: they allow sound only after a click or a key press on the page, a controller does not count; the page says so when it happens.
+Everything on the page except choosing the disc image works with a controller alone: connect it and press a button. "Assign buttons" is for wheels, pedals and controllers the browser has no layout for, or for other habits; the choice is kept for each model. Vibration is the original's: the game believes that it has a vibration pack ("Jump Pack") and its commands go to the controller's motors. Unplugging the controller pauses the race. One restriction comes from browsers: they allow sound only after a click or a key press on the page, a controller does not count; the page says so when it happens.
 
 Practice, race and time trial run on all ten tracks with all 46 cars. Championship, the 24 hours mode, split screen and the original menus are not included.
 
@@ -55,6 +55,8 @@ Practice, race and time trial run on all ten tracks with all 46 cars. Championsh
 | `web/device.js`, `web/engine.js` | Time, vertical blanks, interrupts, disc requests |
 | `web/worker.js`, `web/painter.js`, `web/main.js` | The page: the game in one worker, drawing in a second one, sound in an audio worklet, menu, input |
 | `web/controller.js` | Game controllers: layouts, assignment, vibration |
+| `web/archive.js`, `engine/unpack/` | Reads `.7z` and `.zip` files piece by piece; the unpacker for LZMA and LZMA2 is WebAssembly (11 KB) |
+| `web/keep.js`, `web/unpack.js`, `web/kept.js` | Picks what the game needs out of the unpacked tracks while they stream by, checks the checksum of every sector, and has the browser remember it. Every sector says where on the disc it belongs, so the `.cue` is not needed |
 
 The original calculates 30 steps per second and draws one picture for each. That stays as it is. On faster screens, further copies of the engine draw pictures in between: each takes a copy of the game's memory after a step, runs the next step with a quarter, half or three quarters of its length (four pictures per step on a 120 Hz screen), draws the result and throws the copy away. The engine that plays the game is only read, so the game stays the same bit for bit. "Pictures" in the menu switches this off.
 
@@ -81,7 +83,7 @@ The memory layout is the console's: a 16 MB block with the original addresses. T
 
 ### Building
 
-The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
+The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
 
 The website: `site/` holds the small project for [Fling](https://www.npmjs.com/package/flingit). In that folder, `npm install`, then `npx flingit push` copies `web/` and puts it online, with the headers.
 
@@ -104,6 +106,9 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/marks.mjs <file>` | The tyre marks without a picture (file: `bystep.mjs` with `WHEELS=`): cost, limits, pause, new start, full buffers |
 | `node verify/printf.mjs` | Number-to-text conversion |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
+| `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
+| `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |
+| `node verify/pick.mjs <file>` | The page with nothing but a `.7z` or `.zip`: choosing, unpacking, a race with the checksum of the unpacked image, coming back without choosing, removing, wrong files |
 | `node verify/assign.mjs` | Assigning pedals, sticks and buttons without a browser: quickly, slowly, held down, axes that report 0 before they move for the first time |
 | `node verify/pad.mjs` | The page with nothing but a (simulated) controller: menu, race, pause, assigning, unplugging, vibration |
 | `node verify/realtime.mjs`, `node verify/smooth.mjs` | Speed, screen refreshes and sound gaps in a real browser; pictures per second with pictures in between, and how early they are ready (both need an idle machine; `NEW=1 ANGLE=gl SIZE=3024x1964` for the new graphics on the graphics card) |

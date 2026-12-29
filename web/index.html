@@ -24,8 +24,10 @@
   <header><h1>Le Mans</h1><p>The Dreamcast racing engine, re-implemented for WebGL</p></header>
   <section id="disc">
     <h2>Disc image</h2>
-    <p id="discText">Choose the <b>.cue</b> file and all <b>.bin</b> tracks of your Test Drive Le Mans (USA) disc. The files stay on your computer.</p>
-    <label class="button" id="pickLabel">Choose files<input type="file" id="pick" multiple accept=".cue,.bin,.gdi,.raw"></label>
+    <p id="discText">Choose the <b>.7z</b> or <b>.zip</b> file with the image of your Test Drive Le Mans (USA) disc. It stays on your computer: the page unpacks it here, and the browser remembers the 55 MB the game needs, so you choose it only once. Unpacked images work too: the .cue with all .bin files.</p>
+    <progress id="unpacked" max="1" value="0" aria-label="Unpacking" hidden></progress>
+    <label class="button" id="pickLabel">Choose file<input type="file" id="pick" multiple accept=".7z,.zip,.cue,.bin,.gdi,.raw"></label>
+    <button id="forget" type="button" class="quiet" title="The browser keeps the part of the disc that the game needs. This deletes it." hidden>Remove from browser</button>
   </section>
   <form id="setup" hidden>
     <fieldset class="modes" data-section><legend>Race</legend><div id="modes"></div></fieldset>

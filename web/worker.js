@@ -1,6 +1,6 @@
 // The game runs in this worker. It never returns to the event loop while a race is on: it sleeps on shared memory between frames, reads the disc image
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
-import { openDisc } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js';
+import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js';
 export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
 class Stop extends Error {} class Over extends Error {} let disc, wasm, sin;
 // disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
@@ -10,12 +10,14 @@ async function discFiles(files, remote) { const ctl = new Int32Array(new SharedA
   return files.map((f, n) => ({ name: f.name, size: f.size, read(o, len) { const e = Math.min(f.size, o + len), out = new Uint8Array(Math.max(0, e - o)); for (let p = o; p < e;) { const i = Math.floor(p / BLOCK), b = block(n, i), q = p - i * BLOCK, k = Math.min(e - p, b.length - q); out.set(b.subarray(q, q + k), p - o); p += k; } return out; } })); }
 // the engine is kept packed (4 instead of 37 MB); a web server may already have told the browser to unpack it
 const unpack = async b => new Uint8Array(b, 0, 2).join() === '31,139' ? new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : b;
+// the engine was made from exactly this program: with that of another version it would go wrong somewhere
+const PROGRAM = '08016236b760df0ddeb3d39ef0b41eacceaf2e2f607ff8ff15dbbfa11cdf38c8', sum = async d => [...new Uint8Array(await crypto.subtle.digest('SHA-256', d))].map(b => b.toString(16).padStart(2, '0')).join('');
 const text = async n => new TextDecoder('latin1').decode(await disc.load(n));
 // "~name { Key value value … }" records
 const records = (t, name) => t.split('~' + name).slice(1).map(b => Object.fromEntries([...b.matchAll(/^\s*(\w+)[ \t]+(?:"([^"]*)"|(\S+))/gm)].map(m => [m[1], m[2] ?? m[3]])));
 onmessage = async ({ data: m }) => { try {
-  if (m.cmd === 'disc') { const load = async u => { const r = await fetch(new URL(u, import.meta.url)); if (!r.ok) throw new Error(`${u} could not be loaded (${r.status}).`); return r.arrayBuffer(); }; [disc, wasm, sin] = await Promise.all([discFiles(m.files, m.remote).then(openDisc), load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]);
-    if (!disc.files.has('/LEMANS24.BIN')) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast.');
+  if (m.cmd === 'disc') { const load = async u => { const r = await fetch(new URL(u, import.meta.url)); if (!r.ok) throw new Error(`${u} could not be loaded (${r.status}).`); return r.arrayBuffer(); }; [disc, wasm, sin] = await Promise.all([discFiles(m.files, m.remote).then(l => m.kept ? openKept(l[0], m.kept) : openDisc(l)), load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]);
+    if (!disc.files.has('/LEMANS24.BIN') || await sum(await disc.load('/LEMANS24.BIN')) !== PROGRAM) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast. The page needs exactly that one.');
     postMessage({ cmd: 'disc', tracks: records(await text('/TRACKS.TXT'), 'lmTrackInfo'), cars: records(await text('/TEAMS.TXT'), 'StaticTeamData') }); }
   else if (m.cmd === 'start') await start(m); } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 
