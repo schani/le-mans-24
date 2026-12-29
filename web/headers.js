@@ -1,0 +1,4 @@
+// Service worker for web servers that cannot send the two headers for shared memory: adds them to every file (see isolate.js). It stores nothing, and asks the server each time whether a file has changed, so that old and new files never mix after an update.
+addEventListener('install', () => skipWaiting());
+addEventListener('fetch', e => { const r = e.request; if (r.method !== 'GET' || new URL(r.url).origin !== location.origin || r.cache === 'only-if-cached') return;
+  e.respondWith((async () => { const a = await fetch(r, { cache: 'no-cache' }); if (!a.status) return a; const h = new Headers(a.headers); h.set('Cross-Origin-Opener-Policy', 'same-origin'); h.set('Cross-Origin-Embedder-Policy', 'require-corp'); return new Response(a.body, { status: a.status, statusText: a.statusText, headers: h }); })()); });

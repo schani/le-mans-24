@@ -2,7 +2,7 @@
 
 ![A Jaguar XJR-9 chases the field towards the Dunlop bridge at sunset](docs/screenshot.jpg)
 
-**Play it: [lemans24.flingit.run](https://lemans24.flingit.run)** (you need your own disc image, see below)
+**Play it: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/)** or [lemans24.flingit.run](https://lemans24.flingit.run) (you need your own disc image, see below)
 
 The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
 
@@ -12,13 +12,13 @@ The game itself, its state and its sound are the original's, bit for bit. The pi
 
 You need one file: the image of the disc of *Test Drive Le Mans* (USA), packed as `.7z` or `.zip` with the disc's `.bin` tracks inside. Choose it in the page or drop it there. It stays on your computer: the page unpacks it in the browser (about 15 seconds for a `.7z`, 2 for a `.zip`) and uploads nothing. The browser remembers the 55 MB of the 1.2 GB that the race needs, so next time the menu is there at once; "Remove from browser" deletes them. An unpacked image works as well: choose the `.cue` (or `.gdi`) together with all its tracks.
 
-Online: [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
+Online: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/), always the newest state of the branch `main` (`.github/workflows/pages.yml`), or [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
 
 ```
 node web/serve.mjs            # then open http://localhost:8024/
 ```
 
-This server offers a disc image that lies in the folder of this repository (packed or not) to the page by itself, or one from elsewhere with `node web/serve.mjs <folder> [port]`. Any other web server will do as well, if it sends the two headers that browsers want to see before they allow shared memory (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
+This server offers a disc image that lies in the folder of this repository (packed or not) to the page by itself, or one from elsewhere with `node web/serve.mjs <folder> [port]`. Any other web server will do as well. Browsers want to see two headers before they allow shared memory (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`); if the server does not send them, as on GitHub Pages, a service worker (`web/headers.js`) adds them, which needs `https` or `localhost`.
 
 The new graphics need a real graphics card (without one the page falls back to the original's by itself). In the first race on a track the textures are sharpened in the background, which takes about a minute; the browser keeps the result (about 45 MB for one track with its cars).
 
@@ -120,6 +120,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
 | `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |
 | `node verify/pick.mjs <file>` | The page with nothing but a `.7z` or `.zip`: choosing, unpacking, a race with the checksum of the unpacked image, coming back without choosing, removing, wrong files |
+| `node verify/plain.mjs` | Not a test: serves the page as GitHub Pages does, without the two headers. Then `SITE=http://localhost:8025/le-mans-24/ node verify/pick.mjs <file>`; `SITE` can be the published page as well |
 | `node verify/assign.mjs` | Assigning pedals, sticks and buttons without a browser: quickly, slowly, held down, axes that report 0 before they move for the first time |
 | `node verify/pad.mjs` | The page with nothing but a (simulated) controller: menu, race, pause, assigning, unplugging, vibration |
 | `node verify/realtime.mjs`, `node verify/smooth.mjs` | Speed, screen refreshes and sound gaps in a real browser; pictures per second with pictures in between, and how early they are ready (both need an idle machine; `NEW=1 ANGLE=gl SIZE=3024x1964` for the new graphics on the graphics card) |

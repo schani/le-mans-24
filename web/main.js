@@ -1,6 +1,7 @@
 // The page: disc selection, menu, input, picture and sound output. The game itself runs in worker.js.
-import { Controllers, ASSIGNABLE, sourceName } from './controller.js'; import * as kept from './kept.js'; import { M, SIZE as MOTORS, WORKERS } from './motors.js';
+import './isolate.js'; import { Controllers, ASSIGNABLE, sourceName } from './controller.js'; import * as kept from './kept.js'; import { M, SIZE as MOTORS, WORKERS } from './motors.js';
 const $ = id => document.getElementById(id), fail = m => { $('error').textContent = m; $('error').hidden = !m; };
+const NO_SHARED = 'The game needs shared memory, and the browser does not allow it here. If this is a private window, try a normal one.';
 const MODES = [[2, 'Race'], [6, 'Practice with traffic'], [1, 'Time trial']]; const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, WIDE: 8 }, RING = 16384;
 let source, worker, unpacker, painter, C, ring, audio, gain, running = null, info, shown = 0;
 const saved = (() => { try { return JSON.parse(localStorage.setup ?? '{}'); } catch { return {}; } })();
@@ -38,7 +39,7 @@ function shape(o) { if (o.width) return { width: o.width, height: o.height, wide
 function fit() { if (!running) return; const s = shape(running); $('screen').style.setProperty('--wide', s.wide); C[CTL.WIDE] = Math.round(s.wide * 10000); painter?.postMessage({ size: [s.width, s.height] }); }
 addEventListener('resize', () => { clearTimeout(fit.soon); fit.soon = setTimeout(fit, 150); });
 async function race(o) {
-  if (!self.crossOriginIsolated) return fail('This page needs shared memory. Please open it through its own server: node web/serve.mjs'); fail(''); $('menu').hidden = true; $('race').hidden = false; $('loading').hidden = false; $('loading').textContent = 'Loading the track…'; building = o.graphics === 'new'; $('pause').hidden = true; { const c = $('screen').cloneNode(); const s = shape(o); c.width = s.width; c.height = s.height; $('screen').replaceWith(c); c.focus(); } running = o;
+  if (!self.crossOriginIsolated) return fail(NO_SHARED); fail(''); $('menu').hidden = true; $('race').hidden = false; $('loading').hidden = false; $('loading').textContent = 'Loading the track…'; building = o.graphics === 'new'; $('pause').hidden = true; { const c = $('screen').cloneNode(); const s = shape(o); c.width = s.width; c.height = s.height; $('screen').replaceWith(c); c.focus(); } running = o;
   C = new Int32Array(new SharedArrayBuffer(64)); ring = new SharedArrayBuffer(RING * 4); motors.reset(o); C[CTL.AXES] = 0x80800000 | 0; pads.hold(); if (!o.test) await sound(); if (dirty) await newWorker(); dirty = true;
   const { port1, port2 } = new MessageChannel(), canvas = $('screen').transferControlToOffscreen(); painter?.terminate(); painter = new Worker(new URL('painter.js', import.meta.url), { type: 'module', name: 'painter' }); painter.onmessage = ({ data }) => on[data.cmd](data); painter.onerror = e => on.error({ message: e.message || 'The renderer could not be loaded.' }); // as many pictures per step of the game (30 steps a second) as the screen can show, or one as in the original
   const smooth = o.smooth ?? (o.test ? 1 : Math.max(1, Math.min(8, Math.round(hz / 29.97)))), ports = [port2], jobs = []; stopHelpers(); for (let k = Math.min(o.wide ? smooth : smooth - 1, smooth > 4 ? 3 : 2); k > 0; k--) { const j = new MessageChannel(), p = new MessageChannel(), w = new Worker(new URL('between.js', import.meta.url), { type: 'module', name: 'between' }); w.onmessage = ({ data }) => on[data.cmd](data); w.onerror = e => on.error({ message: e.message || 'between.js could not be loaded.' }); w.postMessage({ jobs: j.port2, pictures: p.port1 }, [j.port2, p.port1]); helpers.push(w); jobs.push(j.port1); ports.push(p.port2); }
@@ -95,5 +96,5 @@ function assignList(open) { const g = pads.current(); if (!g) return; const at =
 $('assignOpen').onclick = () => assignList(true); $('assignDone').onclick = () => { pads.cancel(); $('assign').hidden = true; $('assignOpen').focus(); }; $('assignReset').onclick = () => { const g = pads.current(); if (g) pads.reset(g); store(); assignList(); showPad(true); $('assignReset').focus(); };
 requestAnimationFrame(input);
 // ---- start: use the image the server offers, or the one that the browser remembers, or the archive the server offers
-if (!self.crossOriginIsolated) fail('This page needs shared memory. Please open it through its own server: node web/serve.mjs'); Object.assign(self, { startRace: race, motors });
+if (!self.crossOriginIsolated) fail(NO_SHARED); Object.assign(self, { startRace: race, motors });
 const [offered, old] = await Promise.all([fetch('/disc/').then(r => r.ok ? r.json() : []).catch(() => []), kept.load()]); if (!info && !source && !unpacker) { if (offered.some(f => SHEET.test(f.name))) useDisc(offered, true); else if (old) useKept({ ...old, old: true }); else if (offered.length) useArchive(offered[0], true); }
