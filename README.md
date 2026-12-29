@@ -26,7 +26,9 @@ The new graphics need a real graphics card (without one the page falls back to t
 |---|---|---|---|
 | RT / LT | ↑ / ↓ | R / L trigger | accelerate / brake, reverse |
 | Left stick or D-pad | ← / → | stick or pad | steer |
-| B (right button) | X | B | handbrake |
+| B (right button) | X | B | handbrake (automatic gears only) |
+| RB or A | S | A | manual gears: shift up |
+| LB or B | X | B | manual gears: shift down, and into reverse when the car stands |
 | X (left button) | C | X | look back |
 | Y (top button) | V | Y | change camera |
 | Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
@@ -34,6 +36,8 @@ The new graphics need a real graphics card (without one the page falls back to t
 | View | Esc | | pause, restart, quit |
 | | M | | motor sound: original or simulated |
 | | F2 | | speed display |
+
+"Gears: Manual" in the settings is the original's own manual transmission, which its car set-up menu offers. Shifting is all yours then: nothing shifts up at the limiter or down before a corner, the brake no longer reverses, and there is no handbrake, because the original needs its button for shifting.
 
 Everything on the page except choosing the disc image works with a controller alone: connect it and press a button. "Assign buttons" is for wheels, pedals and controllers the browser has no layout for, or for other habits; the choice is kept for each model. Vibration is the original's: the game believes that it has a vibration pack ("Jump Pack") and its commands go to the controller's motors. Unplugging the controller pauses the race. One restriction comes from browsers: they allow sound only after a click or a key press on the page, a controller does not count; the page says so when it happens.
 
@@ -81,6 +85,10 @@ The original sends finished triangles to its graphics chip, already projected an
 
 `Scene.pace` measures the graphics card once per second and chooses the size at which the scene is drawn so that the screen's rate is kept. On an M3 Pro with a screen of 3024 x 1964 that gives 120 pictures per second.
 
+### Manual gears
+
+The program on the disc can do them, but starts races from its settings file (`LEMANS.INI`), which is how this page starts them, always with automatic gears. The original's menu changes one word in the set-up of the player's car; the engine does the same before the race is loaded if the settings contain the line `# gears manual`, a comment for the game (`gears()` in `web/engine.js`). The comparison below sets the same word in the emulator, so races with manual gears are compared like the others, gear changes, finish and replay included (`verify/ini/gears*.ini`).
+
 ### The simulated motors
 
 "Motor sound" in the menu and in the pause dialog, or the M key during the race, switches between the original's motors, which are recordings that are played faster and slower, and [firing-order](https://github.com/Meenic/firing-order) by Meenic (MIT license): a simulation of the whole engine with the pressure in every cylinder, valves, and waves in the exhaust pipes. `engine/motor/firing-order.cpp` is its unchanged source; `cars.h` adds 19 engines for the 46 cars, among them the flat-six of the 911 GT2, the uneven V10 of the Viper, the V12s of Jaguar, BMW and Ferrari and the V10 of the Peugeot 905. Number of cylinders, displacement, bank angle and crankshaft follow the real engines as far as I know them (the crankshafts of the Toyota, the Audi and the Nissan R391 are guesses); pipes, valve timing and loudness are chosen, not measured.
@@ -116,6 +124,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/motors.mjs <ini> <pad script> <steps>` | A race with either motor sound: the game's memory must be the same; loudness of both, `OUT=` writes them as `.wav` |
 | `node verify/motorpage.mjs` | The simulated motors in the page at normal speed: whether the workers keep up, switching with M and in the pause dialog, restart (`CORES=4`: as on a smaller computer; needs a machine without other heavy work, otherwise a few dropouts are normal) |
 | `node verify/printf.mjs` | Number-to-text conversion |
+| `node verify/gears.mjs` | Manual gears in the page: chosen in the menu, shifted with very short presses of keys and controller buttons |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
 | `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |

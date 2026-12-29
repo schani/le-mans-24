@@ -44,5 +44,5 @@ export class Device {
   // time that passes on the console while it reads and unpacks a file; matters for the loading bar only, which is redrawn from time to time (and leaves its colour behind in the renderer)
   spend(ms) { const to = this.ticks + ms * 12500, end = v => this.base + Math.floor(v * 12.5e6 * 1001 / 60000); while (end(this.vblanks + 1) <= to) { this.vblank(); this.pump(); } this.ticks = Math.max(this.ticks, to); }
   // the engine has nothing to do until some interrupt arrives
-  wait() { if (this.pump()) return; const go = () => { this.vblank(); this.pump(); }; const r = this.e.frame?.(); return r instanceof Promise ? r.then(go) : go(); }
+  wait() { if (this.pump()) return; const go = () => { this.vblank(); this.pump(); }; if (this.e.manual) this.e.gears(); const r = this.e.frame?.(); return r instanceof Promise ? r.then(go) : go(); }
 }

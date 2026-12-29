@@ -38,6 +38,7 @@
       <label>Opponents <input id="ai" type="number" min="0" max="23" value="11"></label>
       <label>Grid position <input id="grid" type="number" min="1" max="24" value="12"></label>
       <label>Difficulty <select id="level"><option value="1">Normal<option value="2" selected>Intermediate<option value="3">Hard</select></label>
+      <label title="Manual: you shift yourself, as the original offers it: S or RB (or A) up, X or LB (or B) down. When the car stands, first gear down is reverse. The original has no handbrake then.">Gears <select id="gears"><option value="auto" selected>Automatic<option value="manual">Manual</select></label>
       <label title="Only the Le Mans circuit changes with the time of day; the other tracks have one fixed light">Start time (Le Mans) <select id="time"><option value="27000">7:30, early morning<option value="41400" selected>11:30, midday<option value="61200">17:00, afternoon<option value="72000">20:00, evening<option value="77400">21:30, sunset<option value="82800">23:00, night</select></label>
       <label title="New: everything drawn anew from the game's own race data, with sun, shadows, clouds and reflections. Needs a good graphics card. The race itself is the same.">Graphics <select id="graphics"><option value="new" selected>New<option value="original">Original</select></label>
       <label title="With the new graphics the race can fill the whole window: you see more at the sides. The original's picture is 4:3.">Shape <select id="shape"><option value="wide" selected>Fills the window<option value="4:3">4:3, as the original</select></label>
@@ -58,6 +59,7 @@
       <tr><td><kbd>←</kbd> <kbd>→</kbd><td>steer<td><kbd>C</kbd><td>look back (X)
       <tr><td><kbd>V</kbd><td>change camera (Y)<td><kbd>Enter</kbd><td>the game's own pause menu, leaves the replay (Start)
       <tr><td><kbd>I</kbd> <kbd>K</kbd> <kbd>Z</kbd><td>choose and confirm in it (pad, A)<td><kbd>Esc</kbd><td>pause, restart, quit
+      <tr><td><kbd>S</kbd> <kbd>X</kbd><td>manual gears: shift up, down (A, B)<td><td>
       <tr><td><kbd>M</kbd><td>motor sound: original or simulated<td><kbd>F2</kbd><td>speed display
     </table></fieldset>
   </form>

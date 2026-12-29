@@ -7,7 +7,9 @@ export class Engine {
   // opts: { wasm, disc, sinTable, overrides: {path: Uint8Array}, log, frame(engine) -> promise|void, suspending: bool, pvr, audio, pad() }
   constructor(opts) { Object.assign(this, { log: console.log, overrides: {}, pages: 2048 }, opts); this.memory = new WebAssembly.Memory({ initial: this.pages, maximum: this.pages }); this.u8 = new Uint8Array(this.memory.buffer); this.u16 = new Uint16Array(this.memory.buffer); this.u32 = new Uint32Array(this.memory.buffer); this.f32 = new Float32Array(this.memory.buffer);
     this.handles = new Map(); this.nextHandle = 0x1000; this.cwd = '/'; this.chains = new Map(); this.skipChains = new Set([0x8c21db30, 0x8c218148, 0x8c219188, 0x8c21812e]); // clock, disc and controller servers: done by the host
-    this.regs = new Map(); this.frames = 0; this.device = new Device(this); }
+    this.regs = new Map(); this.frames = 0; this.device = new Device(this); const ini = this.overrides['/LEMANS.INI']; this.manual = !!ini && /^# gears manual$/m.test(new TextDecoder().decode(ini)); }
+  // Manual gears: the original can do them, but only its own menu can switch them on ("Transmission": the word 0xc in the set-up of the player's car, 1 automatic, 0 manual). A line "# gears manual" in LEMANS.INI, a comment for the game, does the same here. Called with every vertical blank, until the set-up is there, long before the car is made.
+  gears() { const w = a => a >>> 24 === 0x8c ? this.r32(a) >>> 0 : 0, game = w(0x8c2ab468), setup = game && w(w(w(game + 0x48)) + 8); if (setup >>> 24 !== 0x8c) return; this.x.touch?.(this.ptr(setup + 0xc), 4); this.w32(setup + 0xc, 0); this.manual = false; }
   phys(a) { const t = a >>> 24 & 0x1f; return t >= 0x0c && t <= 0x0f ? HEAP + (a & 0xffffff) : t === 4 || t === 5 ? VRAM + (a & 0x17fffff) : (() => { throw new Error('phys ' + hex(a)); })(); }
   srm(a) { return SRAM + (a & 0x1fffff); }
   win32(a) { return this.u32[this.win(a) >> 2]; }

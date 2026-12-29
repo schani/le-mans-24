@@ -4,11 +4,11 @@
 // The parts of a Dreamcast controller, and two buttons for the page. [name, label, bit in the controller's button word]
 export const PARTS = [
   ['rt', 'Accelerate'], ['lt', 'Brake, reverse'], ['left', 'Steer left'], ['right', 'Steer right'],
-  ['b', 'Handbrake', 1], ['x', 'Look back', 10], ['y', 'Change camera', 9],
+  ['b', 'Handbrake', 1], ['next', 'Shift up (manual gears)'], ['prev', 'Shift down (manual gears)'], ['x', 'Look back', 10], ['y', 'Change camera', 9],
   ['start', 'Pause menu of the game', 3], ['a', 'Confirm', 2], ['up', 'Menu up', 4], ['down', 'Menu down', 5],
-  ['menu', 'Pause menu of this page'], ['prev', 'Previous section'], ['next', 'Next section'], ['dl', '', 6], ['dr', '', 7], ['su', ''], ['sd', ''],
+  ['menu', 'Pause menu of this page'], ['dl', '', 6], ['dr', '', 7], ['su', ''], ['sd', ''],
 ];
-export const ASSIGNABLE = PARTS.filter(p => p[1] && p[0] !== 'prev' && p[0] !== 'next');
+export const ASSIGNABLE = PARTS.filter(p => p[1]);
 
 // A source is { b: button } or { a: axis, s: direction, r: value at rest (0 for a stick, -1 or 1 for a pedal) }.
 const STICK = { left: { a: 0, s: -1, r: 0 }, right: { a: 0, s: 1, r: 0 }, su: { a: 1, s: -1, r: 0 }, sd: { a: 1, s: 1, r: 0 } };
@@ -65,8 +65,8 @@ export class Controllers {
 
   // buttons that are down now do not count in the game until they are released (the press that started the race)
   hold() { for (const [p, , bit] of PARTS) if (bit && (this.values[p] ?? 0) > 0.5) this.blocked.add(p); }
-  // the state as a Dreamcast controller: { buttons, rt, lt, x, y }, triggers 0 to 1, stick -1 to 1
-  dreamcast() { const v = this.values, on = p => (v[p] ?? 0) > 0.5 && !this.blocked.has(p); let b = 0; for (const [p, , bit] of PARTS) if (bit && on(p)) b |= 1 << bit; return { buttons: b, rt: v.rt ?? 0, lt: v.lt ?? 0, x: (v.right ?? 0) - (v.left ?? 0), y: (v.sd ?? 0) - (v.su ?? 0) }; }
+  // the state as a Dreamcast controller: { buttons, rt, lt, x, y }, triggers 0 to 1, stick -1 to 1. manual: the original shifts with A and B; the shoulder buttons do so as well
+  dreamcast(manual) { const v = this.values, on = p => (v[p] ?? 0) > 0.5 && !this.blocked.has(p); let b = 0; for (const [p, , bit] of PARTS) if (bit && on(p)) b |= 1 << bit; if (manual) b |= on('next') << 2 | on('prev') << 1; return { buttons: b, rt: v.rt ?? 0, lt: v.lt ?? 0, x: (v.right ?? 0) - (v.left ?? 0), y: (v.sd ?? 0) - (v.su ?? 0) }; }
 
   // ---- assigning: waits until everything is released, then for a button or an axis, and for an axis until it is back at rest: that shows where rest is. `done` gets the source, or null when given up
   assign(part, done, now) { this.assigning = { part, done, since: now, phase: 'release' }; }
