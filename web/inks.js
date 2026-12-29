@@ -1,38 +1,20 @@
-// The inks of the poster look (poster.js): for every track its own set, so that each race looks like another poster of the same series; at Le Mans the set changes with the time of day. What things of the world are printed with which ink stands in NAMES;
+// The inks of the poster look (poster.js): for every circuit its own set, so that each race looks like another poster of the same series. What things of the world are printed with which ink stands in NAMES;
 // cars, people and advertisements keep their own colours and are only shaded with the track's ink.
 export const NAMES = ['SKY0', 'SKY1', 'SKY2', 'SOL', 'CLOUD', 'ROAD', 'ROAD2', 'STROKE', 'ROADB', 'ROADC', 'FIELD', 'FIELD2', 'BLADE', 'FIELDB', 'FIELDC', 'LEAF', 'LEAFB', 'LEAFC', 'WALL', 'WALL2', 'WALLC', 'SOIL', 'SOILC', 'FAR', 'DARK', 'SHADE', 'NIGHT0', 'NIGHT1', 'NIGHT2', 'NIGHT3', 'NIGHT4', 'NIGHT5', 'GRAIN'];
 // sky from the horizon up (3), sun, clouds | road: lit, patches, strokes, half lit, in the shade | grass: lit, patches, blades, half lit, shade | trees: lit, half, shade | walls: lit, stains, shade | sand: lit, shade | far away, lines and darkest shade, what shade does to other colours (a factor)
 // by night: sky from the horizon up (3) and what no lamp reaches, from dark to bright (3); last, if given: red: how far the bands of the sky run into each other, in grains (ff: all the way)
-const VIOLET = '7b3560 4c2459 1c1a3c 14133a 433f86 a59bcf', INK = '5a3f74 2c3566 121b3c 0e1838 31508a 9cb6d8', WINE = '9a3a44 5c2148 25163c 1b1036 5a3576 c79ab8', PINE = '4f6a5c 24485a 10243a 0c1c30 24586a 9cc4b4';
 const SETS = {
-  classic: 'eda32b e76a26 d43a22 eda32b f7e8c6  5a2a69 7b3560 e76a26 4c2459 1c1a3c  eda32b e76a26 f3cf8c 7b3560 4c2459  eda32b bb4b28 1c1a3c  f7e8c6 c9ad8a 4c2459  f3cf8c 8a2430  7b3560 1c1a3c 755480 ' + VIOLET,
-  rising: 'f3c98f f7dfb4 f7e8c6 d6341f eeb48f  332b5c 4d3f78 d6341f 2a2350 17163a  d9512c bb3826 f6c783 7f2438 4b1b42  dc4527 8a2236 1a183c  fbf0d6 d9b594 4b2a58  f3cf8c 8a2430  a8607c 17163a 75527a ' + VIOLET,
-  blossom: 'fce7cf f7c9b6 ee9fa2 fff3dc fff6e8  4d4a7c 6c649a f6bcae 454072 2c2a58  a9bf8e 86a98c e3e6b8 5d8389 3d5678  f294a6 bb5a80 3a2c5c  fdf1dc dcbdac 5d4d80  f6dcb4 9c5a6e  b98fb0 2a2454 8074a0 ' + VIOLET,
-  gulf: 'fce9bd aad5d6 69b2c6 f2862a fdf4de  34477a 4f679a f2862a 2f3f70 1a2a52  e6c264 cda148 fcebb4 7d8b5c 3e5b66  5f957c 2f636c 16304e  fdf4de d9c8a4 465a86  f4dca4 8a5a3c  7eabba 14254a 6a749c ' + INK,
-  dawn: 'ffdca2 f8ae8c c97aa2 fff2cc ffe8d2  4b417e 6d5798 f8ae8c 423872 261f4c  c9b26a b08a5c f8e0a4 7a5a7a 473c6c  7f8f74 4f5a78 241f4a  ffecd6 dcb4a4 5a4884  f6d2a4 8c4c5c  b0799e 241f4a 78689a ' + INK,
-  bleu: 'f9e2ac 8fc2e2 2b66ae f6c63f f9efd6  212e60 384a86 f6c63f 1c2752 121a40  f3b838 e2902b fce192 8a4c56 482b5e  4189bd 26528e 131f4c  f9efd6 cfc2aa 38427c  f8dfa2 9a5236  5b88bc 131a44 68689a ' + INK,
-  racing: 'f8e9ba f1d28a e4ac50 d8502a fcf3da  2f3d49 4c5e64 e4ac50 28343f 16262e  63964c 467a40 b0c670 2d5c42 1c4038  337049 1f4e3e 10302f  fcf3da d4c098 485752  ecd296 7c5a34  98a678 0f272c 647468 ' + PINE,
-  autumn: 'f9e6bc 93c9bc 3c9094 ea6028 f9efd4  40344a 5f4a5a ea6028 382c42 1f1b30  dc8c33 c46326 f5ca7e 8c402f 562936  ea6028 a93826 271e32  f9efd4 d1b28e 574052  f5d090 8c402f  5b9c9c 1c1a30 785c70 ' + PINE,
-  miro: 'fce9a4 74c8ba 169da6 e3382b fff5d8  4c2b64 6e3e84 fcc437 432459 221846  e4703a c94e2c fbc46e 8f3247 57235a  7e9e3b 4a6c3d 1b2e48  fff5d8 e2bb90 5d346c  fad092 a03c30  4f9ca4 1c1646 785484 ' + VIOLET,
-  siesta: 'fbe69e f9cc3e f3a81c d6311c fff4cc  601f33 86303c f9cc3e 521a30 2b1030  da432a b82d27 fbb45c 7c1d38 48153a  437660 285450 14243c  fff4cc ebc088 6b2a48  fbd488 9a2c2c  d67c38 23102e 803f58 ' + WINE,
-  forest: 'f6efcc cddcac 8bb79e f06c4a fdf8e2  3b4c66 57698a f06c4a 334258 1a2c44  ccc468 a9ab4e f1e8a4 69815c 375a5c  417e6c 255c5e 102b42  fdf8e2 d1cca4 475c76  f2e2aa 7a6a40  8bb1a4 0f2040 647c8c ' + PINE,
-};
-// sets that go with every track, chosen in the menu: neon on black, glowing coal, cobalt on white paper, …
-const FREE = {
-  neon: ['Neon night', 'ff5cab 8a26d9 150a45 ffd84a ff9ad6  221a63 37299a 1fe3ff 1b1450 0d0730  32207f 25165f ff4fb8 1f1258 120a3a  7a35f0 35189a 0c0628  f0e2ff bfa4ff 3f2496  ff9ad6 5a1f8f  8238d6 0a0526 6a50c0 ff3f9a 5a18b0 0c0630 100a38 3f2aa8 d0b4ff ff0000'],
-  acid: ['Acid', 'f6ff70 a4ec2a 0c7c4e fffce0 e6ffb0  14261e 24402f dcff42 10201a 07130f  3fd070 1da156 ecff86 0d6345 073b30  18a05a 095a40 05231d  f6ffe2 bfe692 124536  e6f59a 2f6b2a  46aa62 05160f 5c9c70 9cff3a 0f6b48 05201a 081c17 14704a c8ff8a ff0000'],
-  magma: ['Magma', 'ffe3a8 ff6f1e 8f1013 fff4d2 ffb070  2c1215 451a18 ff7d1e 220d10 13070a  bd2812 86160f ffb74e 560f14 300910  ff6224 931d13 1f080c  ffebcd e3a676 501717  ffc57a 7a1c10  ad361c 160608 94483c ff5a14 6a0f10 18060a 1c090c 7a2114 ffb27a ff0000'],
-  miami: ['Miami', 'ffe5c6 ffa3b8 9d90f4 ff7566 fff3f6  423f96 5e5bbe ffa3b8 38357f 252262  35c8bb 1fa8a4 b0f2e0 2c74a2 30478c  ff80ac bb4c94 3c2c7c  fff6ea ffd4cc 6d58b4  ffe0b8 b05f86  ba9eec 261c60 7870b8 ff7eb0 5a4bc8 1c1658 1a1450 4b45b0 c4b8ff ff0000'],
-  hour: ['Blue hour', 'ffb884 4a84ff 0d2396 fff3dc c4d8ff  17247f 2739ae ff7f42 131d69 0a1148  2563f2 1a49ca a4c8ff 173496 0e2064  3070ff 173cb0 080f40  f0f5ff aec8ff 233ca6  ffd0a4 8a3f4c  5083ee 060b32 5a68c0 ff8a4e 2447c4 080e44 0a1148 2a4cc8 bcd2ff ff0000'],
-  cobalt: ['Cobalt on white', 'fbf8f0 f0eee8 d3daf6 2f49e4 ffffff  e4e6f2 cbd1f0 2f49e4 b9c2ee 6777dd  faf7ef dde1f6 7386ec b0baee 6272dc  5064e8 3045cc 18237f  fffef8 dfe2f2 6272dc  f3ecd8 8f9be4  bec7f0 161f72 6c7ce0 5a6cf0 2a3ed0 141d78 18237f 4659e0 e8ebfb a00000'],
   pop: ['Popsicle', 'ffd6e4 ff8052 2f52f4 ffe552 fff0f4  20246f 353ba8 ffe552 1a1d5c 100f42  ff5690 e4367e ffc6dc 8f2ea4 402294  00b094 0a7674 121c60  fff7ea ffcebe 5e38ac  ffdf9a c0443c  9e6ee4 14114a 8458b0 ff5690 5a2ab0 131048 15124e 4c36b8 ffb4d4 ff0000'],
+  miami: ['Miami', 'ffe5c6 ffa3b8 9d90f4 ff7566 fff3f6  423f96 5e5bbe ffa3b8 38357f 252262  35c8bb 1fa8a4 b0f2e0 2c74a2 30478c  ff80ac bb4c94 3c2c7c  fff6ea ffd4cc 6d58b4  ffe0b8 b05f86  ba9eec 261c60 7870b8 ff7eb0 5a4bc8 1c1658 1a1450 4b45b0 c4b8ff ff0000'],
+  cobalt: ['Cobalt on white', 'fbf8f0 f0eee8 d3daf6 2f49e4 ffffff  e4e6f2 cbd1f0 2f49e4 b9c2ee 6777dd  faf7ef dde1f6 7386ec b0baee 6272dc  5064e8 3045cc 18237f  fffef8 dfe2f2 6272dc  f3ecd8 8f9be4  bec7f0 161f72 6c7ce0 5a6cf0 2a3ed0 141d78 18237f 4659e0 e8ebfb a00000'],
   gold: ['Black and gold', 'ffecb8 dca032 2e1d0c fff8e0 f2c870  211912 382a1d f4b942 1a130d 0e0a06  91601c 704715 f8d684 442c12 26190c  ce8c2e 704616 160f08  fff3d4 dfba7e 4e351a  f4d48e 6e4518  94692c 0e0a06 80684a e0a030 5a3a12 120c07 150f09 6a4a1c f0cc80 ff0000'],
-  aurora: ['Aurora', '86ffb8 14968f 0c0d3a ecffec b566ff  1c2254 2e337e 86ffb8 171c46 0c0f2c  166058 104a4c 58e6b0 0f364a 0b233e  249888 10565e 08112a  e3f9f0 96cfc8 234670  a8ecc8 1c5a6a  2f7890 060720 548a98 6cffb0 0c6e78 080a2c 0a0e30 1c5c78 a8f0d8 ff0000'],
+  magma: ['Magma', 'ffe3a8 ff6f1e 8f1013 fff4d2 ffb070  2c1215 451a18 ff7d1e 220d10 13070a  bd2812 86160f ffb74e 560f14 300910  ff6224 931d13 1f080c  ffebcd e3a676 501717  ffc57a 7a1c10  ad361c 160608 94483c ff5a14 6a0f10 18060a 1c090c 7a2114 ffb27a ff0000'],
   infrared: ['Infrared', 'def2ea 67bec8 21738f fff6e0 fbfffb  324e60 4a7082 ffb8cc 2a4252 182c3a  f36090 dc4079 ffbcd0 922a62 521a48  e63c74 b42560 3e1240  fdf8f0 d6cfc8 4c5a72  f6d8cc 9a4a62  88a8b8 14222e 8c6a86 e04a84 4a2a6a 101a34 121e38 5a3a78 e8b4d0 c00000'],
+  classic: ['Red sun', 'eda32b e76a26 d43a22 eda32b f7e8c6  5a2a69 7b3560 e76a26 4c2459 1c1a3c  eda32b e76a26 f3cf8c 7b3560 4c2459  eda32b bb4b28 1c1a3c  f7e8c6 c9ad8a 4c2459  f3cf8c 8a2430  7b3560 1c1a3c 755480 7b3560 4c2459 1c1a3c 14133a 433f86 a59bcf'], // the first draft; no circuit has it
 };
-const parse = t => [...t.trim().split(/\s+/), '000000'].slice(0, NAMES.length).flatMap(h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)), INKS = Object.fromEntries([...Object.entries(SETS), ...Object.entries(FREE).map(([n, [, t]]) => [n, t])].map(([n, t]) => [n, new Float32Array(parse(t))]));
-export const CHOICE = Object.entries(FREE).map(([value, [text]]) => ({ value, text }));
-// the tracks, known by how many pieces they have
-const TRACKS = { 1561: 'classic', 936: 'rising', 1000: 'blossom', 1849: 'bleu', 1621: 'racing', 1614: 'autumn', 2589: 'miro', 2141: 'siesta', 1983: 'forest' }, LEMANS = 6160;
-// the set for a track with `pieces` pieces at `hour` (0 to 24): at Le Mans dawn, day and dusk, each fading into the next within half an hour
-export function inksFor(pieces, hour, name) { if (name && INKS[name]) return INKS[name]; if (pieces !== LEMANS) return INKS[TRACKS[pieces]] ?? INKS.classic; const step = at => { const t = Math.max(0, Math.min(1, (hour - at) * 2 + 0.5)); return t * t * (3 - 2 * t); }, day = step(9.5), dusk = step(17.5), a = INKS.dawn, b = INKS.gulf, c = INKS.classic; return a.map((x, i) => (x + (b[i] - x) * day) * (1 - dusk) + c[i] * dusk); }
+const parse = t => [...t.trim().split(/\s+/), '000000'].slice(0, NAMES.length).flatMap(h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)), INKS = Object.fromEntries(Object.entries(SETS).map(([n, [, t]]) => [n, new Float32Array(parse(t))]));
+// for the menu: every set can also be printed on any other track
+export const CHOICE = Object.entries(SETS).map(([value, [text]]) => ({ value, text }));
+// the tracks, known by how many pieces they have: Le Mans, Bugatti, Brno; Donington long, short; Catalunya long, short; Suzuka long, short, medium
+const TRACKS = { 6160: 'miami', 1849: 'cobalt', 1983: 'infrared', 1621: 'gold', 1614: 'gold', 2589: 'magma', 2141: 'magma', 1561: 'pop', 936: 'pop', 1000: 'pop' };
+export const inksFor = (pieces, name) => INKS[name] ?? INKS[TRACKS[pieces]] ?? INKS.classic;
