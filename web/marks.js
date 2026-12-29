@@ -3,7 +3,7 @@
 // and as short as the bends need. They stay for the whole race; when there are too many, the oldest fade. They are drawn right after the ground, by multiplying what is there: light, shadows and the ground's own pattern remain.
 import { HEAD, FRAME, COMMON, PLACE } from './glsl.js'; import { WHEELS } from './ta.js'; import { GROUND } from './world.js';
 const WORDS = 20, PART = 1024, PARTS = 64; // numbers per strip; strips per buffer; buffers
-const VS = HEAD + FRAME + COMMON + PLACE + `
+export const VS = HEAD + FRAME + COMMON + PLACE + `
 layout(location = 0) in vec4 aFrom; layout(location = 1) in vec4 aSideFrom; layout(location = 2) in vec4 aTo; layout(location = 3) in vec4 aSideTo; layout(location = 4) in vec4 aKind;
 // aFrom, aTo: ends of the strip (world) and how strong it is there; aSide…: from the middle to the edge, and the way so far in metres; aKind: ground, number of the wheel, how much the tyre moves sideways, half width
 out vec3 vP; out vec4 vM; flat out vec4 vKind; const float WIDER = 1.2;
