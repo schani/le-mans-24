@@ -1,0 +1,8 @@
+// who.mjs <ini> <step> <addr>... : which allocation owns these addresses at the start of a simulation step (needs: LOG="8c15a0fc 8c159fc0" OUT=build/engine-alloc.wasm FUEL= verify/hookbuild.sh)
+import fs from 'node:fs'; import { boot, root } from '../engine/node.mjs'; import { padAt } from './live.mjs';
+const [ini, step, ...addrs] = process.argv.slice(2), A = addrs.map(a => parseInt(a, 16) >>> 0), live = new Map(), h = x => (x >>> 0).toString(16); class Stop extends Error {} let e, tick = 0; Error.stackTraceLimit = 40;
+const info = A.map(() => null);
+e = await boot({ wasm: fs.readFileSync(root + '/build/engine-alloc.wasm'), overrides: { '/LEMANS.INI': new Uint8Array(fs.readFileSync(ini)) }, log: () => {}, pack: !!process.env.PACK, pad: () => padAt(process.env.PAD ?? '', tick), imports: { js_voice: () => 0, js_nextvoice: () => -1, js_hook: a => { if (a >>> 0 === 0x8c2199b8) { e.writePad(); return; } if (++tick >= +step) throw new Stop(); },
+  js_hooklog: (f, x, r) => { r >>>= 0; x >>>= 0; if (f >>> 0 === 0x8c15a0fc) A.forEach((a, i) => { if (a >= r && a < r + x) info[i] = { r, x, tick, freed: false, s: [...new Error().stack.matchAll(/fn_[0-9a-f]{8}/g)].map(m => m[0].slice(3)).slice(1, 9).join(' ') }; }); else A.forEach((a, i) => { if (info[i]?.r === x) info[i].freed = tick + 1; }); } } }); e.device.rtc = 0x5bf0c7e5;
+try { e.run(); } catch (x) { if (!(x instanceof Stop)) console.log(x.message); }
+A.forEach((a, i) => { const o = info[i]; console.log(h(a), o ? `+${h(a - o.r)} in block ${h(o.r)} size ${h(o.x)} allocated in step ${o.tick}${o.freed ? ' FREED' : ''} by ${o.s}` : 'not in a block'); });

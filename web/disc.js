@@ -1,0 +1,26 @@
+// The GD-ROM image: redump-style .cue + .bin tracks (or a .gdi), ISO 9660 file system in the high-density area.
+// `source` objects provide { name, size, read(offset, length) -> Uint8Array | Promise<Uint8Array> }.
+const td = new TextDecoder('latin1');
+export async function openDisc(sources) {
+  const byName = n => sources.find(s => s.name.toLowerCase() === n.toLowerCase()); const sheet = sources.find(s => /\.cue$/i.test(s.name)) ?? sources.find(s => /\.gdi$/i.test(s.name));
+  let tracks = [];
+  if (sheet && /\.cue$/i.test(sheet.name)) {
+    const text = td.decode(await sheet.read(0, sheet.size)); let hd = false, cur = null;
+    for (const l of text.split(/\r?\n/)) { let m; if (/HIGH-DENSITY/.test(l)) hd = true; if ((m = l.match(/FILE "(.*)"/))) tracks.push(cur = { src: byName(m[1]), name: m[1], hd }); }
+    let lba = 0, inHd = false; for (const t of tracks) { if (t.hd && !inHd) { lba = 45000; inHd = true; } if (!t.src) throw new Error(`Missing track file: ${t.name}`); t.lba = lba; t.sectors = Math.floor(t.src.size / 2352); lba += t.sectors; }
+  } else if (sheet) {
+    for (const l of td.decode(await sheet.read(0, sheet.size)).split(/\r?\n/).slice(1)) { const m = l.match(/^\s*\d+\s+(\d+)\s+(\d+)\s+(\d+)\s+(?:"([^"]+)"|(\S+))/); if (!m) continue; const src = byName(m[4] ?? m[5]); if (!src) throw new Error(`Missing track file: ${m[4] ?? m[5]}`); if (+m[3] !== 2352) throw new Error('Only 2352-byte sectors are supported'); tracks.push({ src, lba: +m[1], sectors: Math.floor(src.size / 2352) }); }
+  } else throw new Error('No .cue or .gdi file among the selected files');
+  const disc = { tracks,
+    // user data of `n` consecutive sectors
+    async read(lba, n) { const t = tracks.find(t => lba >= t.lba && lba < t.lba + t.sectors); if (!t) throw new Error('bad sector ' + lba); n = Math.min(n, t.lba + t.sectors - lba); const raw = await t.src.read((lba - t.lba) * 2352, n * 2352); return strip(raw, n); },
+    readSync(lba, n) { const t = tracks.find(t => lba >= t.lba && lba < t.lba + t.sectors); n = Math.min(n, t.lba + t.sectors - lba); return strip(t.src.read((lba - t.lba) * 2352, n * 2352), n); } };
+  const strip = (raw, n) => { const o = new Uint8Array(n * 2048); for (let i = 0; i < n; i++) o.set(raw.subarray(i * 2352 + 16, i * 2352 + 2064), i * 2048); return o; };
+  const u32 = (d, o) => (d[o] | d[o + 1] << 8 | d[o + 2] << 16 | d[o + 3] << 24) >>> 0;
+  const pvd = await disc.read(45016, 1); if (td.decode(pvd.subarray(1, 6)) !== 'CD001') throw new Error('No GD-ROM file system found'); const files = new Map(), dirs = new Map();
+  const walk = async (lba, len, p) => { const d = await disc.read(lba, Math.ceil(len / 2048)); dirs.set(p, true); let o = 0;
+    while (o < len) { const n = d[o]; if (!n) { o = (o & ~2047) + 2048; continue; } const nl = d[o + 32]; const name = td.decode(d.subarray(o + 33, o + 33 + nl)).replace(/;1$/, '').toUpperCase(); const e = { lba: u32(d, o + 2), size: u32(d, o + 10), dir: !!(d[o + 25] & 2) }; if (nl > 1 || d[o + 33] > 1) { if (e.dir) await walk(e.lba, e.size, p + name + '/'); else files.set(p + name, e); } o += n; } };
+  await walk(u32(pvd, 158), u32(pvd, 166), '/'); disc.files = files; disc.dirs = dirs; disc.entries = p => new Set([...files.keys(), ...dirs.keys()].filter(k => k !== p && k.startsWith(p)).map(k => k.slice(p.length).split('/')[0])).size; // number of entries of a folder
+ 
+  disc.load = async name => { const f = files.get(name.toUpperCase()); return (await disc.read(f.lba, Math.ceil(f.size / 2048))).subarray(0, f.size); }; return disc;
+}

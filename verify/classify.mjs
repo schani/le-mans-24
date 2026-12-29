@@ -1,0 +1,6 @@
+// classify.mjs <native.nat> <original.ram> <original with other undefined memory and timing.ram>... : words that differ from the original although every run of the original agrees on them; [GAP=words]
+import fs from 'node:fs'; const rd = f => { const b = fs.readFileSync(f); return new Uint32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+const [n, ...o] = process.argv.slice(2).map(rd), h = x => (x >>> 0).toString(16).padStart(8, '0'), GAP = +(process.env.GAP ?? 64); let diff = 0, und = 0, c = null; const out = [];
+for (let i = 0x4000; i < n.length; i++) { const u = o.some(x => x[i] !== o[0][i]); if (u) und++; if (o.every(x => x[i] !== n[i])) { diff++; if (u) continue; if (c && i - c.e <= GAP) { c.e = i; c.n++; } else out.push(c = { b: i, e: i, n: 1 }); } }
+console.log(`different from all runs of the original: ${diff} words; not determined by the original: ${und} words; differing although determined: ${out.reduce((a, r) => a + r.n, 0)} words in ${out.length} ranges`);
+for (const r of out) console.log(h(0x8c000000 + r.b * 4), h(0x8c000000 + r.e * 4), r.n, 'orig', [...o[0].subarray(r.b, r.b + 4)].map(h).join(' '), 'nat', [...n.subarray(r.b, r.b + 4)].map(h).join(' '));

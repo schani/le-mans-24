@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le Mans 24: Dreamcast racing in your browser</title>
+<meta name="description" content="The racing engine of Test Drive Le Mans, bit for bit the original, with new graphics at up to 120 pictures per second. Bring your own disc image.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lemans24.flingit.run/">
+<meta property="og:title" content="Le Mans 24: Dreamcast racing in your browser">
+<meta property="og:description" content="The racing engine of Test Drive Le Mans, bit for bit the original, with new graphics at up to 120 pictures per second. Bring your own disc image.">
+<meta property="og:image" content="https://lemans24.flingit.run/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A white Jaguar prototype drives into the sunset at Le Mans">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Le Mans 24: Dreamcast racing in your browser">
+<meta name="twitter:description" content="The racing engine of Test Drive Le Mans, bit for bit the original, with new graphics at up to 120 pictures per second. Bring your own disc image.">
+<meta name="twitter:image" content="https://lemans24.flingit.run/card.jpg">
+<meta name="twitter:image:alt" content="A white Jaguar prototype drives into the sunset at Le Mans">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="menu">
+  <header><h1>Le Mans</h1><p>The Dreamcast racing engine, re-implemented for WebGL</p></header>
+  <section id="disc">
+    <h2>Disc image</h2>
+    <p id="discText">Choose the <b>.cue</b> file and all <b>.bin</b> tracks of your Test Drive Le Mans (USA) disc. The files stay on your computer.</p>
+    <label class="button" id="pickLabel">Choose files<input type="file" id="pick" multiple accept=".cue,.bin,.gdi,.raw"></label>
+  </section>
+  <form id="setup" hidden>
+    <fieldset class="modes" data-section><legend>Race</legend><div id="modes"></div></fieldset>
+    <fieldset data-section><legend>Track</legend><div id="tracks" class="list"></div></fieldset>
+    <fieldset data-section><legend>Car</legend><div id="cars" class="list"></div></fieldset>
+    <fieldset class="options" data-section><legend>Settings</legend>
+      <label>Laps <input id="laps" type="number" min="1" max="99" value="3"></label>
+      <label>Opponents <input id="ai" type="number" min="0" max="23" value="11"></label>
+      <label>Grid position <input id="grid" type="number" min="1" max="24" value="12"></label>
+      <label>Difficulty <select id="level"><option value="1">Normal<option value="2" selected>Intermediate<option value="3">Hard</select></label>
+      <label title="Only the Le Mans circuit changes with the time of day; the other tracks have one fixed light">Start time (Le Mans) <select id="time"><option value="27000">7:30, early morning<option value="41400" selected>11:30, midday<option value="61200">17:00, afternoon<option value="72000">20:00, evening<option value="77400">21:30, sunset<option value="82800">23:00, night</select></label>
+      <label title="New: everything drawn anew from the game's own race data, with sun, shadows, clouds and reflections. Needs a good graphics card. The race itself is the same.">Graphics <select id="graphics"><option value="new" selected>New<option value="original">Original</select></label>
+      <label title="With the new graphics the race can fill the whole window: you see more at the sides. The original's picture is 4:3.">Shape <select id="shape"><option value="wide" selected>Fills the window<option value="4:3">4:3, as the original</select></label>
+      <label>Picture <select id="res"><option value="max" selected>As sharp as the screen<option value="1">640 × 480 (original)<option value="2">1280 × 960<option value="3">1920 × 1440</select></label>
+      <label title="The game itself always calculates 30 steps per second, exactly like the original. Smooth draws more pictures in between.">Pictures <select id="rate"><option value="max" selected>Smooth, as fast as the screen<option value="30">30 per second (original)</select></label>
+    </fieldset>
+    <div class="go" data-section><button id="start" type="submit">Start the race</button><p id="padMenu" hidden></p></div>
+    <fieldset id="controller" data-section><legend>Controller</legend>
+      <p id="padName">No controller found. Connect one and press a button on it.</p>
+      <div id="padView" hidden aria-hidden="true"><div class="bar brake"><i id="padBrake"></i></div><div class="bar steer"><i id="padSteer"></i></div><div class="bar gas"><i id="padGas"></i></div></div>
+      <button id="assignOpen" type="button" class="quiet" hidden>Assign buttons</button>
+      <label class="check"><input id="vibration" type="checkbox" checked> Vibration</label>
+      <div id="padKeys" hidden></div>
+    </fieldset>
+    <fieldset class="keyboard"><legend>Keyboard</legend><table class="keys">
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd><td>accelerate, brake and reverse<td><kbd>X</kbd><td>handbrake (B)
+      <tr><td><kbd>←</kbd> <kbd>→</kbd><td>steer<td><kbd>C</kbd><td>look back (X)
+      <tr><td><kbd>V</kbd><td>change camera (Y)<td><kbd>Enter</kbd><td>the game's own pause menu, leaves the replay (Start)
+      <tr><td><kbd>I</kbd> <kbd>K</kbd> <kbd>Z</kbd><td>choose and confirm in it (pad, A)<td><kbd>Esc</kbd><td>pause, restart, quit
+    </table></fieldset>
+  </form>
+  <p id="error" role="alert" hidden></p>
+</main>
+<div id="assign" role="dialog" aria-labelledby="assignTitle" hidden><div><h2 id="assignTitle">Assign buttons</h2><p>Choose a line, then press the button or move the stick, trigger or pedal, and let go. Esc cancels.</p><div id="assignList"></div><div class="row"><button id="assignDone" type="button">Done</button><button id="assignReset" type="button" class="quiet">Standard layout</button></div></div></div>
+<div id="race" hidden>
+  <canvas id="screen" width="1280" height="960" tabindex="0" aria-label="Race"></canvas>
+  <p id="loading">Loading the track…</p>
+  <p id="soundHint" hidden>Click or press any key once to turn on the sound. The browser does not let a controller do that.</p>
+  <p id="stat" hidden></p>
+  <div id="pause" hidden><h2>Paused</h2><p id="lost" hidden></p><button id="resume">Continue</button><button id="restart">Restart the race</button><button id="quit">Back to the menu</button><label>Volume <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8"></label></div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

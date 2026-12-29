@@ -1,0 +1,6 @@
+// when.mjs <ini> <last step> <addr>... : changes of memory words, looked at whenever memory is allocated or freed or a step begins, with the call stack (engine-alloc.wasm, see who.mjs)
+import fs from 'node:fs'; import { boot, root } from '../engine/node.mjs'; import { padAt } from './live.mjs';
+const [ini, step, ...addrs] = process.argv.slice(2), A = addrs.map(a => parseInt(a, 16) >>> 0), h = x => (x >>> 0).toString(16); class Stop extends Error {} let e, tick = 0, n = 0; Error.stackTraceLimit = 40; const old = A.map(() => 0);
+const look = () => { n++; A.forEach((a, i) => { const v = e.r32(a) >>> 0; if (v !== old[i]) { console.log(`step ${tick} #${n} vb ${e.device.vblanks} ${h(a)}: ${h(old[i])} -> ${h(v)}`, [...new Error().stack.matchAll(/fn_[0-9a-f]{8}/g)].map(m => m[0].slice(3)).slice(0, 12).join(' ')); old[i] = v; } }); };
+e = await boot({ wasm: fs.readFileSync(root + '/build/engine-alloc.wasm'), overrides: { '/LEMANS.INI': new Uint8Array(fs.readFileSync(ini)) }, log: () => {}, pack: !!process.env.PACK, pad: () => padAt(process.env.PAD ?? '', tick), imports: { js_voice: () => 0, js_nextvoice: () => -1, js_hook: a => { look(); if (a >>> 0 === 0x8c2199b8) { e.writePad(); return; } if (++tick >= +step) throw new Stop(); }, js_hooklog: look } }); e.device.rtc = 0x5bf0c7e5;
+try { e.run(); } catch (x) { if (!(x instanceof Stop)) console.log(x.stack); }

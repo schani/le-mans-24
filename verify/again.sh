@@ -1,0 +1,7 @@
+#!/bin/bash
+# again.sh <name>...: repeats comparisons of cross.mjs whose results are in build/cross/before (same steps, same input), after a change of the engine. A run that was broken off (no memory left, for example) is repeated; only a complete result written by the run itself counts ("missing original": an emulator was stopped).
+# (Emulators whose parent was killed go on by themselves; the next try waits for them and uses their recordings.) Results: build/cross/again.txt
+cd "$(dirname "$0")/.."; for c in "$@"; do b=${c%_pack}; ini=${b%_replay}; s=$(grep -o '^step [0-9]*' build/cross/before/$c.txt | cut -d' ' -f2 | paste -sd,); [ $b != $c ] && export PACK=1 || unset PACK; r=""
+  for try in $(seq 30); do until [ "$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)" -gt 2200 ]; do sleep 3; done; while pgrep -f "build/oracle [^ ]*/build/cross/rec-$c/" > /dev/null; do sleep 3; done; t=$SECONDS; m=$(mktemp build/cross/.start.XXXXXX)
+    PAD=@verify/pads/$b.txt NAME=$c REC=build/cross/rec-$c SHOW=40 choom -n 1000 -- nice node verify/cross.mjs verify/ini/$ini.ini $s > /dev/null 2>&1; e=$?; [ $e = 0 ] && [ build/cross/$c.txt -nt "$m" ] && ! grep -q ": missing " build/cross/$c.txt && r=$(tail -1 build/cross/$c.txt); rm -f "$m"; [ -n "$r" ] && { rm -rf "build/cross/rec-$c"; break; }; echo "$c: try $try broken off after $((SECONDS - t)) s"; done
+  echo "$(date +%H:%M) $c: ${r:-NO RESULT} ($((SECONDS - t)) s, steps $s)" | tee -a build/cross/again.txt; done

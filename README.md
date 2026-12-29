@@ -1,0 +1,115 @@
+# Le Mans 24: Dreamcast racing in your browser
+
+![A Jaguar XJR-9 chases the field towards the Dunlop bridge at sunset](docs/screenshot.jpg)
+
+**Play it: [lemans24.flingit.run](https://lemans24.flingit.run)** (you need your own disc image, see below)
+
+The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
+
+The game itself, its state and its sound are the original's, bit for bit. The picture comes in two kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Original" as the console did.
+
+## Play
+
+You need an image of the disc of *Test Drive Le Mans* (USA) as `.cue` with all its `.bin` files (or `.gdi`). Choose all of these files in the page. They stay on your computer: the page reads them there and uploads nothing. Of the 1.2 GB it reads about 10 MB before a race.
+
+Online: [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
+
+```
+node web/serve.mjs            # then open http://localhost:8024/
+```
+
+This server offers a disc image that lies in the folder of this repository to the page by itself, or one from elsewhere with `node web/serve.mjs <folder> [port]`. Any other web server will do as well, if it sends the two headers that browsers want to see before they allow shared memory (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
+
+The new graphics need a real graphics card (without one the page falls back to the original's by itself). In the first race on a track the textures are sharpened in the background, which takes about a minute; the browser keeps the result (about 45 MB for one track with its cars).
+
+| Controller | Key | Dreamcast | In the race |
+|---|---|---|---|
+| RT / LT | ↑ / ↓ | R / L trigger | accelerate / brake, reverse |
+| Left stick or D-pad | ← / → | stick or pad | steer |
+| B (right button) | X | B | handbrake |
+| X (left button) | C | X | look back |
+| Y (top button) | V | Y | change camera |
+| Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
+| D-pad, A | I K, Z | pad, A | choose and confirm in it |
+| View | Esc | | pause, restart, quit |
+| | F2 | | speed display |
+
+Everything on the page except choosing disc files works with a controller alone: connect it and press a button. "Assign buttons" is for wheels, pedals and controllers the browser has no layout for, or for other habits; the choice is kept for each model. Vibration is the original's: the game believes that it has a vibration pack ("Jump Pack") and its commands go to the controller's motors. Unplugging the controller pauses the race. One restriction comes from browsers: they allow sound only after a click or a key press on the page, a controller does not count; the page says so when it happens.
+
+Practice, race and time trial run on all ten tracks with all 46 cars. Championship, the 24 hours mode, split screen and the original menus are not included.
+
+## How it is made
+
+| Part | What it is |
+|---|---|
+| `tools/sh4/` | Decompiler: turns the SH-4 program into about 280,000 lines of C++ (`build/gen`), one function per original function |
+| `tools/arm/` | The same for the sound driver that runs on the sound chip's ARM7 |
+| `verify/manual.cpp`, `tools/sh4/patches.mjs` | Functions written by hand because they cannot be expressed that way (division helpers, structure copies, double precision) |
+| `engine/platform.cpp`, `runtime.cpp` | Replacement for the console's system: disc, timers, tasks, controller, graphics library |
+| `engine/sound.cpp` | The AICA sound chip: 64 voices, ADPCM, filters, envelopes, effects processor |
+| `engine/ta.cpp`, `web/ta.js`, `web/render.js` | Reads the lists of polygons the game writes for the graphics chip, hands them over in shared memory, and draws them with WebGL 2 |
+| `web/between.js` | The pictures between two steps, for screens faster than 30 pictures per second (see below) |
+| `web/scene.js`, `shaders.js`, `glsl.js` and others | The new graphics (see below) |
+| `engine/scene.cpp`, `web/world.js` | What the new graphics need to know from the game: cameras, normals, which object drew what, the whole track |
+| `engine/enlarge/`, `web/enlarger.js` | Makes textures four times larger with a small neural network, on the processor, in workers (Real-ESRGAN, see `web/data/enlarge.LICENSE`) |
+| `web/device.js`, `web/engine.js` | Time, vertical blanks, interrupts, disc requests |
+| `web/worker.js`, `web/painter.js`, `web/main.js` | The page: the game in one worker, drawing in a second one, sound in an audio worklet, menu, input |
+| `web/controller.js` | Game controllers: layouts, assignment, vibration |
+
+The original calculates 30 steps per second and draws one picture for each. That stays as it is. On faster screens, further copies of the engine draw pictures in between: each takes a copy of the game's memory after a step, runs the next step with a quarter, half or three quarters of its length (four pictures per step on a 120 Hz screen), draws the result and throws the copy away. The engine that plays the game is only read, so the game stays the same bit for bit. "Pictures" in the menu switches this off.
+
+### The new graphics
+
+The original sends finished triangles to its graphics chip, already projected and coloured. That is not enough for real light, so `engine/scene.cpp` listens at a few of the original's functions: it notes the cameras and which object each polygon belongs to, and hands over the normals, which the original throws away after lighting. `web/world.js` reads the track as a whole from the game's memory after loading. Nothing is ever written there.
+
+| Part | What it does |
+|---|---|
+| Sky (`shaders.js`, `clouds.js`) | Scattering in the air calculated from the height of the game's sun; clouds marched ray by ray in 3D, a little of the sky map per picture; stars and moonlight; haze in the distance in the colour of the sky behind it; shafts of light |
+| Sun | Four shadow maps, the farthest reaches about 1.5 km ahead, with soft edges, shadows of the clouds, light through leaves |
+| Light from everywhere else | For each track, once while loading: a grid of cells that know how much sky can be seen from there and from which side, the light of the lamps at night, and the light the ground sends back. Every picture: shade in corners (GTAO). Headlights and tail lights of the cars |
+| Surfaces (`materials.js`) | Every texture of all tracks has a class (asphalt, concrete, metal, grass, leaves, cloth …) with roughness, reflection and fine bumps. Paint of the cars with clear coat and a mirror image of the track around them, drawn anew all the time |
+| Textures (`textures.js`) | Four times larger, sharpened by the network, packed for the graphics card |
+| Grass (`grass.js`) | Blades that stand where the track's map shows grass, and move in the wind |
+| Tyre marks (`marks.js`) | Rubber where a wheel really slides (braking, wheelspin, drifting, the edge of grip), furrows in grass and gravel. How much each wheel of each car slides, on what ground, is read from the game's own physics with every picture; nothing is written back. How much a wheel slides is taken from whole steps only, because the shortened steps of the pictures in between report slides that never happen. The marks stay for the race (65,536 pieces, then the oldest fade) |
+| Displays (`hud.js`, `hudfont.js`) | Speedometer, digits, letters, boxes, map markers, start lights and the pause menu are drawn as shapes in the size of the screen, after the game's small pictures of them. Where they stand and what they show comes from the game |
+| Picture | High range of brightness, glow, brightening of dark parts as the eye does it, AgX film curve, 4 x MSAA, blur of the road by speed, enlargement with sharpening when the scene is drawn smaller |
+| Width (`setWide` in `scene.cpp`) | The copies of the engine that draw the pictures in between get a wider camera and draw all pictures; the game's own is not shown. So the game cannot notice. The displays keep their shape and move to the edges |
+
+`Scene.pace` measures the graphics card once per second and chooses the size at which the scene is drawn so that the screen's rate is kept. On an M3 Pro with a screen of 3024 x 1964 that gives 120 pictures per second.
+
+The memory layout is the console's: a 16 MB block with the original addresses. That is what makes the comparison below possible, word by word.
+
+### Building
+
+The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
+
+The website: `site/` holds the small project for [Fling](https://www.npmjs.com/package/flingit). In that folder, `npm install`, then `npx flingit push` copies `web/` and puts it online, with the headers.
+
+## How it is checked
+
+The reference is the original program running in an emulator (Flycast's interpreter, built with tracing hooks in `oracle/`).
+
+| Command | What it compares |
+|---|---|
+| `node verify/cross.mjs <ini> <steps>` | A whole race in the emulator against the engine, same controller input: all 16 MB of memory after the given simulation steps |
+| `PACK=1 node verify/cross.mjs …` | The same with a vibration pack: also every command the game sends to it |
+| `verify/all.sh <steps> <name>…` | The same with a car driven by an autopilot, configurations in `verify/ini` (`verify/configs.sh`) |
+| `node verify/live.mjs` | Every function: the original code in an SH-4 interpreter, then the engine's version of the same call |
+| `node verify/sound.mjs` | Sound chip and driver: recorded commands of the emulator, sample by sample |
+| `node verify/hash.mjs`, `node verify/page.mjs` | The same race under Node and in a real browser: checksum of the memory (`SMOOTH=4` for the page: with pictures in between; `NEW=1`: with the new graphics in a wide window) |
+| `verify/again.sh <name>…` | Repeats comparisons of `cross.mjs` whose results are in `build/cross/before`, after a change of the engine; continues where a run was broken off (`SLOW=1` when the machine is busy) |
+| `node verify/lists.mjs <ini> <vertical blanks>` | The reader of the polygon lists against a second one written separately (`verify/ta.mjs`), every picture; and whether all changes of the graphics memory are noticed |
+| `node verify/between.mjs <ini> <pad script> <from> <to>` | The pictures in between: a whole step in a copy must give the game's next picture exactly, the others must lie on the way, the game's memory must not change |
+| `node verify/smoke.mjs` | Every car once, going round tracks, kinds of race, levels and times of day |
+| `node verify/marks.mjs <file>` | The tyre marks without a picture (file: `bystep.mjs` with `WHEELS=`): cost, limits, pause, new start, full buffers |
+| `node verify/printf.mjs` | Number-to-text conversion |
+| `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
+| `node verify/assign.mjs` | Assigning pedals, sticks and buttons without a browser: quickly, slowly, held down, axes that report 0 before they move for the first time |
+| `node verify/pad.mjs` | The page with nothing but a (simulated) controller: menu, race, pause, assigning, unplugging, vibration |
+| `node verify/realtime.mjs`, `node verify/smooth.mjs` | Speed, screen refreshes and sound gaps in a real browser; pictures per second with pictures in between, and how early they are ready (both need an idle machine; `NEW=1 ANGLE=gl SIZE=3024x1964` for the new graphics on the graphics card) |
+| `node verify/textures.mjs` | The browser keeps the sharpened textures: the second race must have them all at once (`ANGLE=gl`) |
+| `node verify/frame/bystep.mjs`, `shot.mjs` | Single pictures of the engine after given steps, drawn with either renderer (`NEW=1`, `WIDE=1.2`; `LATER=25`: the last one 25 pictures later, for the pause menu; `WHEELS=file`: also the way of all wheels up to there, for the tyre marks) |
+
+`node verify/video.mjs <ini> <pad script> <out> <from step> <to step>` films a race: once without options for the sound, once with `WANT=all` for the pictures, which `ffmpeg` then joins (picture 29.97/s, sound 44.1 kHz; with `SMOOTH=4` 119.88/s). The pad script comes from the autopilot `verify/drive.mjs`; `CORNER=0.93 BRAKE=8` makes it drive cleanly instead of fast. `node verify/film.mjs` does the same with the new graphics, wide, at 119.88/s, straight to an MP4 without sound.
+
+`verify/regions.mjs` lists the memory that may differ, with the reason: free memory, time measurements, system and graphics libraries that were replaced, and sound state that depends on when the sound chip reports back. `cross.mjs` finds words the original itself leaves uninitialised by running it three times with different rubbish in memory.

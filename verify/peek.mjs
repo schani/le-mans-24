@@ -1,0 +1,2 @@
+// peek.mjs <snap> <addr> [words]: dump words of a snapshot
+import { readRam } from './vm.mjs'; const [f, a, n] = process.argv.slice(2); const r = readRam(f); for (let i = 0; i < (n ?? 8); i += 8) console.log((parseInt(a, 16) + i * 4 >>> 0).toString(16), [...r.subarray(((parseInt(a, 16) & 0xffffff) >> 2) + i, ((parseInt(a, 16) & 0xffffff) >> 2) + i + 8)].map(x => x.toString(16).padStart(8, '0')).join(' '));
