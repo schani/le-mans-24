@@ -24,7 +24,7 @@ uniform sampler2D uElements; out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat 
 void main() { ivec2 at = ivec2(int(aElement & 255u) * 3, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vec4 c = texelFetch(uElements, at + ivec2(1, 0), 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0);
   vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; gl_Position = clip(vP); }`;
 // texture of an element: vE: number of the texture by day and by night, class, flags (1: opaque, 2 and 4: clamped, 8 and 16: mirrored, 32: soft edges); vS: size of the original texture, factor of the baked light
-const TEXTURES = `
+export const TEXTURES = `
 uniform sampler2DArray uTex0, uTex1, uTex2;
 vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c = vec3(uv, float(int(id) & 511)); return k == 0 ? textureGrad(uTex0, c, dx, dy) : k == 1 ? textureGrad(uTex1, c, dx, dy) : textureGrad(uTex2, c, dx, dy); }
 // size: in texels of the level that will be read. Clamped and mirrored textures keep half a texel away from their rims, or the opposite rim would show

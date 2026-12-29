@@ -85,6 +85,8 @@ The original sends finished triangles to its graphics chip, already projected an
 
 `Scene.pace` measures the graphics card once per second and chooses the size at which the scene is drawn so that the screen's rate is kept. On an M3 Pro with a screen of 3024 x 1964 that gives 120 pictures per second.
 
+**Poster** (`poster.js`, first draft) is a second look on the same basis: the race as a printed poster. No surface is lit as in reality; each one has two or three flat inks, and light, shadow and its texture only decide which of them is printed where. The brush strokes on the road follow it: its direction comes from the edges of the road. It has no reflections, clouds or glow to work out and needs about half the time of the new graphics or less.
+
 ### Manual gears
 
 The program on the disc can do them, but starts races from its settings file (`LEMANS.INI`), which is how this page starts them, always with automatic gears. The original's menu changes one word in the set-up of the player's car; the engine does the same before the race is loaded if the settings contain the line `# gears manual`, a comment for the game (`gears()` in `web/engine.js`). The comparison below sets the same word in the emulator, so races with manual gears are compared like the others, gear changes, finish and replay included (`verify/ini/gears*.ini`).
@@ -114,7 +116,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `verify/all.sh <steps> <name>…` | The same with a car driven by an autopilot, configurations in `verify/ini` (`verify/configs.sh`) |
 | `node verify/live.mjs` | Every function: the original code in an SH-4 interpreter, then the engine's version of the same call |
 | `node verify/sound.mjs` | Sound chip and driver: recorded commands of the emulator, sample by sample |
-| `node verify/hash.mjs`, `node verify/page.mjs` | The same race under Node and in a real browser: checksum of the memory (`SMOOTH=4` for the page: with pictures in between; `NEW=1`: with the new graphics in a wide window) |
+| `node verify/hash.mjs`, `node verify/page.mjs` | The same race under Node and in a real browser: checksum of the memory (`SMOOTH=4` for the page: with pictures in between; `NEW=1`: with the new graphics in a wide window, `NEW=poster`: as a poster) |
 | `verify/again.sh <name>…` | Repeats comparisons of `cross.mjs` whose results are in `build/cross/before`, after a change of the engine; continues where a run was broken off (`SLOW=1` when the machine is busy) |
 | `node verify/lists.mjs <ini> <vertical blanks>` | The reader of the polygon lists against a second one written separately (`verify/ta.mjs`), every picture; and whether all changes of the graphics memory are noticed |
 | `node verify/between.mjs <ini> <pad script> <from> <to>` | The pictures in between: a whole step in a copy must give the game's next picture exactly, the others must lie on the way, the game's memory must not change |

@@ -1,11 +1,11 @@
 // WebGL2 renderer for the pictures the engine builds (see ta.js: a block of records, corners and triangles). Approximates the console's graphics chip:
 // opaque and punch-through polygons with depth test, shadow volumes, sorted translucent polygons, table fog, background plane.
-const VS = `#version 300 es
+export const VS = `#version 300 es
 layout(location=0) in vec3 pos; layout(location=1) in vec2 uv; layout(location=2) in vec4 col; layout(location=3) in vec4 ofs;
 out vec2 vUv; out vec4 vCol, vOfs; flat out vec4 fCol, fOfs;
 void main() { float w = 1.0 / max(pos.z, 1e-9); vUv = uv; vCol = fCol = col.bgra; vOfs = fOfs = ofs.bgra;
   gl_Position = vec4((pos.x / 320.0 - 1.0) * w, (1.0 - pos.y / 240.0) * w, 0.0, w); }`;
-const FS = `#version 300 es
+export const FS = `#version 300 es
 precision highp float; precision highp int;
 in vec2 vUv; in vec4 vCol, vOfs; flat in vec4 fCol, fOfs; out vec4 o;
 uniform sampler2D tex, fogTab; uniform ivec4 m0; // textured, shading, use alpha, ignore texture alpha
