@@ -1,5 +1,5 @@
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
-import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js';
+import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js';
 const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
 const AROUND = VOLUME + MIRRORS + `
@@ -72,7 +72,7 @@ void main() {
   if (uMode.x == 1) { t = texture(uTex, vUv); if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
   if (uHoles) { k.a = clamp((k.a - 0.5) / max(fwidth(k.a), 0.05) + 0.5, 0.0, 1.0); }
   vec3 alb = pow(k.rgb, vec3(2.2)), v = -normalize(vP), c;
-  if (uKind == 6) { o = vec4(squeeze(alb * haze(vP).a * 1.6), k.a); return; } // lights: as bright in the picture as in the original
+  if (uKind == 6) { o = vec4(squeeze(alb * haze(vP).a * 1.6) * min(k.a * 1.2, 1.0), 0.0); return; } // lights: as bright in the picture as in the original, but the brighter what is behind them, the less they add to it, see mixing() in scene.js
   if (uKind == 9) { o = vec4(squeeze(pow(clamp(k.rgb * 2.0 - 1.06, 0.0, 1.0), vec3(2.2)) * vec3(3.4, 1.7, 0.65) * haze(vP).a), 0.0); return; } // flames from the exhaust: the original doubles and multiplies (grey: no change); here what is brighter than grey shines
   if (uKind == 8) { vec3 q = normalize(vP), far = clearSky(normalize(vec3(q.x, 0.03, q.z))); o = vec4(squeeze((far * 0.72 + alb * (uSunCol.rgb * 0.05 + ambient(vec3(0, 1, 0)) * 0.2)) * uMisc.x), k.a); return; } // hills on the horizon
   float noise = dither(gl_FragCoord.xy), open; vec3 l = uSun.xyz;
@@ -105,14 +105,15 @@ void main() { float az = clamp((uv.x * 192.0 - 0.5) / 191.0, 0.0, 1.0) * PI, y =
   o = vec4(L * uPower + uNight * (0.5 + 1.6 * exp(-max(d.y, 0.0) * 5.0) * vec3(1.25, 1.0, 0.75)), 1.0); }`.replace('void main()', 'float sq2(float x) { return x * x; }\nvoid main()');
 // direction of a point on a side of a cube map
 const FACE = `uniform int uFace; vec3 faceDir(vec2 uv) { vec2 q = uv * 2.0 - 1.0; return normalize(uFace == 0 ? vec3(1, -q.y, -q.x) : uFace == 1 ? vec3(-1, -q.y, q.x) : uFace == 2 ? vec3(q.x, 1, q.y) : uFace == 3 ? vec3(q.x, -1, -q.y) : uFace == 4 ? vec3(q.x, -q.y, 1) : vec3(-q.x, -q.y, -1)); }`;
-const CLOUD = `
-uniform sampler2D uClouds0, uClouds1; // finer towards the horizon; light, and share of the sky behind that gets through
-vec4 clouds(vec3 d) { float el = asin(clamp(d.y, 0.0, 1.0)) / (0.5 * PI); vec2 u = normalize(d.xz + 1e-6) * (1.0 - pow(el, 1.0 / 1.25)) * 0.498 + 0.5; return mix(textureLod(uClouds0, u, 0.0), textureLod(uClouds1, u, 0.0), uDome.x); }
+const CLOUD = DOME + `
+uniform sampler2D uClouds0, uClouds1; // light, squeezed, and share of the sky behind that gets through
+vec4 cloudMap(sampler2D map, vec3 d, float age, float unit, float lod) { vec3 way = d * 2600.0 / (max(d.y, 0.0) + 0.25); way.xz -= WIND * age; vec4 c = textureLod(map, domeUv(normalize(way)), lod); return vec4(unit * c.rgb / max(1.0 - c.rgb, 0.002), c.a); } // (moved with the wind, as things at about this distance do)
+vec4 clouds(vec3 d, float lod) { return mix(cloudMap(uClouds0, d, uClouds.x, uClouds.z, lod), cloudMap(uClouds1, d, uClouds.y, uClouds.w, lod), uDome.x); }
 `;
 // the sky in all directions; WIDE: a little more than a side of the cube, FINE: many points for each place
-const ENV = F + SKYMAP + CLOUD + FACE + `in vec2 uv; out vec4 o; vec3 look(vec2 uv) { vec3 d = faceDir((uv - 0.5) * WIDE + 0.5), c = clearSky(d); if (d.y > 0.0) { vec4 k = clouds(d); c = c * k.a + k.rgb; } return mix(c, uGround.rgb, smoothstep(0.02, -0.03, d.y)); }
+const ENV = F + SKYMAP + CLOUD + FACE + `in vec2 uv; out vec4 o; vec3 look(vec2 uv) { vec3 d = faceDir((uv - 0.5) * WIDE + 0.5), c = clearSky(d); if (d.y > 0.0) { vec4 k = clouds(d, LOD); c = c * k.a + k.rgb; } return mix(c, uGround.rgb, smoothstep(0.02, -0.03, d.y)); }
 void main() { vec3 c = vec3(0.0); for (int i = 0; i < FINE; i++) for (int j = 0; j < FINE; j++) c += look(uv + (vec2(i, j) + 0.5 - 0.5 * float(FINE)) / float(FINE) * dFdx(uv.x)); o = vec4(c / float(FINE * FINE), 1.0); }`;
-export const ENV_FS = ENV.replaceAll('FINE', '5').replaceAll('WIDE', '1.0'), MIRROR_SKY_FS = ENV.replaceAll('FINE', '1').replaceAll('WIDE', `${(SIDE / (SIDE - 4)).toFixed(6)}`);
+export const ENV_FS = ENV.replaceAll('FINE', '5').replaceAll('LOD', 'max(0.0, log2(float(textureSize(uClouds0, 0).x) / 384.0))').replaceAll('WIDE', '1.0'), MIRROR_SKY_FS = ENV.replaceAll('FINE', '1').replaceAll('LOD', 'max(0.0, log2(float(textureSize(uClouds0, 0).x) / 1536.0))').replaceAll('WIDE', `${(SIDE / (SIDE - 4)).toFixed(6)}`);
 // rougher and rougher mirrors: each from the next sharper one, that of the picture before
 export const MIRROR_SOFT_FS = HEAD + MIRRORS + `out vec4 o; void main() { vec2 c = gl_FragCoord.xy; float l = c.x < SIDE * 1.5 ? 1.0 : c.y < SIDE * 0.5 ? 2.0 : c.y < SIDE * 0.75 ? 3.0 : 4.0, n = sizeOf(l); c = (c - cornerOf(l)) / n; if (c.x > 3.0 || c.y > 2.0) { o = vec4(0.0); return; } vec2 k = floor(c), q = (c - k - 0.5) / (0.5 - 1.0 / n); int f = int(k.x + k.y * 3.0);
   vec3 d = normalize(f == 0 ? vec3(1, -q.y, -q.x) : f == 1 ? vec3(-1, -q.y, q.x) : f == 2 ? vec3(q.x, 1, q.y) : f == 3 ? vec3(q.x, -1, -q.y) : f == 4 ? vec3(q.x, -q.y, 1) : vec3(-q.x, -q.y, -1)), t = normalize(cross(abs(d.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0), d)), b = cross(d, t), s = vec3(0.0); float w = 0.0, r = 2.4 / n; for (int i = 0; i < 12; i++) { float a = float(i) * 2.39996, m = sqrt((float(i) + 0.5) / 12.0), g = exp(-1.5 * m * m); vec3 e = d + (t * cos(a) + b * sin(a)) * m * r, x = l < 1.5 ? sharp(side(e)) : softer(side(e), l - 1.0); s += min(x, vec3(60.0)) * g; w += g; } o = vec4(s / w, 1.0); }`;
@@ -121,7 +122,7 @@ export const BACK_VS = F + `out vec3 vD; void main() { vec2 p = vec2(gl_VertexID
 export const BACK_FS = F + SKYMAP + CLOUD + `in vec3 vD; out vec4 o;
 void main() { vec3 d = normalize(vD), c = clearSky(d); float m = dot(d, uSun.xyz), night = uHaze.w;
   if (night > 0.0 && d.y > 0.0) { vec3 q = d * 190.0, i = floor(q), f = fract(q) - 0.5; float h = hash13(i); if (h > 0.985) { vec3 r = vec3(hash13(i + 7.0), hash13(i + 13.0), hash13(i + 19.0)) - 0.5; c += smoothstep(0.24, 0.0, length(f - r * 0.5)) * (h - 0.985) * 66.0 * 0.06 * night * smoothstep(0.0, 0.25, d.y); } }
-  float rad = uSun.w > 0.5 ? 0.99996 : 0.99998, e = fwidth(m); vec3 disc = uSunCol.rgb * (uSun.w > 0.5 ? 60.0 : 900.0); vec4 k = clouds(d); c = c * k.a + k.rgb + disc * smoothstep(rad - e, rad + e, m) * k.a * k.a * k.a; c = mix(c, clearSky(normalize(vec3(d.x, max(d.y, 0.035), d.z))), smoothstep(0.02, -0.01, d.y)); c = mix(c, uGround.rgb * 0.8, smoothstep(-0.015, -0.1, d.y)); o = vec4(squeeze(c * uMisc.x), 1.0); }`; // below: colour of the ground, for the hairline gaps between the polygons of the track
+  float rad = uSun.w > 0.5 ? 0.99996 : 0.99998, e = fwidth(m); vec3 disc = uSunCol.rgb * (uSun.w > 0.5 ? 60.0 : 900.0); vec4 k = clouds(d, 0.0); c = c * k.a + k.rgb + disc * smoothstep(rad - e, rad + e, m) * k.a * k.a * k.a; c = mix(c, clearSky(normalize(vec3(d.x, max(d.y, 0.035), d.z))), smoothstep(0.02, -0.01, d.y)); c = mix(c, uGround.rgb * 0.8, smoothstep(-0.015, -0.1, d.y)); o = vec4(squeeze(c * uMisc.x), 1.0); }`; // below: colour of the ground, for the hairline gaps between the polygons of the track
 // ---- the finished picture
 export const TONE = `
 // AgX after Troy Sobotka, polynomial by Benjamin Wrensch: bright colours fade to white as on film. Then a little more contrast and colour

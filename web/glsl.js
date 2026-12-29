@@ -22,7 +22,8 @@ layout(std140) uniform Frame {
   vec4 uVolume;     // corner (x, z) of the map of the track, 1/size, height of its lowest layer
   vec4 uLamp[24];   // lights at night: place (camera-relative) and range; direction and cosine; colour and kind
   vec4 uLamps;      // number of lights; way of the camera while the shutter is open
-  vec4 uDome;       // share of the newer map of the clouds; how far their shadows have moved since they were drawn; seconds of the map in the making
+  vec4 uDome;       // share of the newer map of the clouds; how far their shadows have moved since they were drawn
+  vec4 uClouds;     // for the older and the newer map: seconds since it was drawn, then unit of brightness
 };
 `;
 export const COMMON = `
