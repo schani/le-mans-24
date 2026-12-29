@@ -2,7 +2,7 @@
 // Nothing is written into the game's memory. While they are on, the sound chip leaves out the samples of the motors (soundQuiet in engine/sound.cpp); everything else goes on as ever.
 import { HEAP } from './engine.js';
 export const SLOTS = 10, FRAMES = 64, HEAD = 32, WORDS = 16, RECORD = 4 + SLOTS * WORDS, SIZE = (HEAD + FRAMES * RECORD) * 4, WORKERS = 3; // the game itself never plays more than 9 motors at once
-export const M = { ON: 0, FRAME: 1, WORKERS: 2, READY: 3, DONE: 8, LOAD: 12, LEFT: 16 }; // words of the head: switched on, frames written; workers there are and that are ready; from each worker: position in the sound up to which it is done, share of its time that it needs (1000 = all), motors left out for lack of time
+export const M = { ON: 0, FRAME: 1, WORKERS: 2, READY: 3, DONE: 8, LOAD: 12, LEFT: 16, LATE: 20 }; // words of the head: switched on, frames written; workers there are and that are ready; from each worker: position in the sound up to which it is done, share of its time that it needs (1000 = all), motors left out for lack of time; how often a ring was not ready in time (sound-output.js)
 // a frame: position in the sound, number of samples, then for each slot: which car (0: none), flags, rpm as part of the highest, throttle, loudness, direction (-1 to 1), Doppler factor, metres away; from word 12 on the name of its folder on the disc
 export const F = { OWN: 1, CUT: 2, CLUNK: 4 };
 const KINDS = [0x8c1e8e68, 0x8c1e8c04], IMPL = 0x8c1ed2f0, BLOCKS = 0x8c2d1ac8; // lmPlayerCar, lmAiCar; lmEngineSoundImpl
