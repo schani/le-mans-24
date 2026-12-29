@@ -36,10 +36,11 @@ static void effects() {
 
 // ---- voices
 enum { ATTACK, DECAY1, DECAY2, RELEASE }; enum { PCM16, PCM8, ADPCM, ADPCM_LONG, NOISE };
+static u32 quietAt[1 + 128]; // number of samples in sound memory that shall not be heard, and where they start: the motors, while web/motor.js makes their sound. The chip works on as ever, only its output lacks them
 struct Voice {
   u32 base; // register offset
   u32 start, pos, frac, rate; // sample memory address, position in samples, 10-bit fraction, step per output sample
-  i32 s0, s1; u32 loopStart, loopEnd; bool on, looped;
+  i32 s0, s1; u32 loopStart, loopEnd; bool on, looped, quiet;
   i32 quant, loopQuant, loopPrev; bool inLoop; u32 noise; // ADPCM decoder, noise generator
   u32 attL, attR, attFx, fxSlot; // attenuations of the outputs, effect input slot
   i32 env; u32 envState, envRate[4], envDecay; // amplitude envelope (16-bit fraction)
@@ -67,7 +68,8 @@ struct Voice {
   void upCut() { static const i32 Q[32] = {2048, 1536, 1024, 512, 0, -256, -512, -768, -1024, -1280, -1536, -1792, -2048, -2176, -2304, -2432, -2560, -2688, -2816, -2944, -3072, -3136, -3200, -3264, -3328, -3392, -3456, -3520, -3584, -3648, -3712, -3776};
     bool a = f(0x28, 0, 5) != 4; for (u32 i = 0; i < 5; i++) a |= f(0x2c + i * 4, 0, 13) < 0x1ff8; filter = a && !f(0x28, 5, 1); if (!filter) return; q = Q[f(0x28, 0, 5)]; cutRate[0] = DECAY_RATE[effective(f(0x40, 8, 5))]; cutRate[1] = DECAY_RATE[effective(f(0x40, 0, 5))]; cutRate[2] = DECAY_RATE[effective(f(0x44, 8, 5))]; cutRate[3] = DECAY_RATE[effective(f(0x44, 0, 5))]; }
   void upPitch() { u32 o = f(0x18, 11, 4); rate = 1024 | f(0x18, 0, 10); rate = o & 8 ? rate >> (16 - o) : rate << o; }
-  void upStart() { start = f(0, 0, 7) << 16 | g(base + 4); if (f(0, 7, 2) == PCM16) start &= ~1u; }
+  void upStart() { start = f(0, 0, 7) << 16 | g(base + 4); if (f(0, 7, 2) == PCM16) start &= ~1u; upQuiet(); }
+  void upQuiet() { quiet = false; for (u32 i = 1; i <= quietAt[0]; i++) if (quietAt[i] == start) quiet = true; }
   void upLevels() { static const u8 SEND[16] = {255, 112, 104, 96, 88, 80, 72, 64, 56, 48, 40, 32, 24, 16, 8, 0}; u32 tl = f(0x28, 6, 1) ? 0 : f(0x28, 8, 8), full = tl + SEND[f(0x24, 8, 4)], pan = full + SEND[~f(0x24, 0, 5) & 15]; if (f(0x24, 4, 1)) attL = full, attR = pan; else attL = pan, attR = full; attFx = tl + SEND[f(0x20, 4, 4)]; }
   static u32 wave(u32 type, u32 s) { switch (type) { case 0: return s; case 1: return s & 128 ? 255 : 0; case 2: return ((s & 127) ^ (s & 128 ? 127 : 0)) << 1; default: return s * 0x41c64e6d + 0x3039 & 255; } }
   void lfoA() { tremolo = (wave(f(0x1c, 3, 2), lfoStep) & 255) >> tremoloShift; } void lfoP() { vibrato = VIBRATO[f(0x1c, 5, 3)][wave(f(0x1c, 8, 2), lfoStep) & 255]; }
@@ -86,7 +88,7 @@ struct Voice {
     const i64 acc = (i64)((u64)0 - a0 * (u64)(i64)s + (u64)(b1 * y1) - (u64)(b2 * y2) - (u64)(i64)rest); s = (i32)(acc >> 30); rest = (i32)(((i64)s << 30) - acc); y2 = y1; s = clamp(s, -524288, 524287); y1 = s; return s; }
   void sample(i32 &left, i32 &right) { if (!on) return; i32 s = (mul(s0, 1024 - (i32)frac, 10) + mul(s1, frac, 10)) << 4; if (filter) s = lowPass(s);
     u32 o = 0; if (!f(0x28, 6, 1)) { o = tremolo + (env >> 16 >> 2); if (o > 255) o = 255; } const u32 mx = 255 - o; const i32 *t = LEVEL + o; auto at = [&](u32 a) { return t[a < mx ? a : mx]; };
-    left += mul64(s, at(attL), 19); right += mul64(s, at(attR), 19); fx.mixs[fxSlot] += mul64(s, at(attFx), 15); stepEnv(); if (on) { stepCut(); stepWave(); stepLfo(); } }
+    if (!quiet) { left += mul64(s, at(attL), 19); right += mul64(s, at(attR), 19); fx.mixs[fxSlot] += mul64(s, at(attFx), 15); } stepEnv(); if (on) { stepCut(); stepWave(); stepLfo(); } }
 };
 static Voice voice[64];
 void Voice::written(u32 r, u32 n) { switch (r) { // registers n bytes at r have changed
@@ -148,7 +150,8 @@ static bool idle; static void start() { powerOn(); idle = *(u32 *)RAM == IDLE; }
 
 // ---- interface to the host
 static i16 *const OUT = (i16 *)(HEAP + 0x1440000); enum { OUTN = 32768 }; // ring buffer of stereo samples
-extern "C" { u32 soundPc() { return pc; } i32 soundClocks() { return clocks; } u32 soundSamples; u32 soundOut() { return (u32)OUT; } u32 soundIrq() { return hostIrq; } u32 soundRegs() { return (u32)reg; } }
+extern "C" { u32 soundPc() { return pc; } i32 soundClocks() { return clocks; } u32 soundSamples; u32 soundOut() { return (u32)OUT; } u32 soundIrq() { return hostIrq; } u32 soundRegs() { return (u32)reg; }
+  u32 soundQuiet() { for (Voice &v : voice) v.upQuiet(); return (u32)quietAt; } } // where to write the list above; call it again afterwards
 extern "C" void soundReset() { __builtin_memset(reg, 0, sizeof reg); __builtin_memset(voice, 0, sizeof voice); __builtin_memset(&fx, 0, sizeof fx); fx.mask = 0x7fff; fx.count = 1; fx.dirty = true; hostIrq = running = false; armReset = 0; clocks = 0; for (auto &t : timer) t = {1, 1};
   for (u32 i = 0; i < 64; i++) voice[i].base = i * 128; for (Voice &v : voice) { for (u32 a = 0; a < 0x80; a += 2) v.written(a, 2); v.stop(); } *(u32 *)RAM = IDLE; start(); running = true; p(SCIEB, 0x48); p(0x28a8, 0x18); p(0x28ac, 0x50); p(0x28b0, 8); soundSamples = 0; }
 extern "C" u32 soundRead(u32 a, u32 n) { a &= 0x7fff; if (a == 0x2c00) return n == 1 ? armReset & 255 : armReset; if (a == 0x2c01) return armReset >> 8; return regRead(a, n == 1 ? 1 : 2); }

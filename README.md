@@ -6,7 +6,7 @@
 
 The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
 
-The game itself, its state and its sound are the original's, bit for bit. The picture comes in two kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Original" as the console did.
+The game itself, its state and its sound are the original's, bit for bit. The picture comes in two kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Original" as the console did. The motors, too, can be had in two ways: as recorded on the disc, or simulated live, cylinder by cylinder.
 
 ## Play
 
@@ -32,6 +32,7 @@ The new graphics need a real graphics card (without one the page falls back to t
 | Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
 | D-pad, A | I K, Z | pad, A | choose and confirm in it |
 | View | Esc | | pause, restart, quit |
+| | M | | motor sound: original or simulated |
 | | F2 | | speed display |
 
 Everything on the page except choosing the disc image works with a controller alone: connect it and press a button. "Assign buttons" is for wheels, pedals and controllers the browser has no layout for, or for other habits; the choice is kept for each model. Vibration is the original's: the game believes that it has a vibration pack ("Jump Pack") and its commands go to the controller's motors. Unplugging the controller pauses the race. One restriction comes from browsers: they allow sound only after a click or a key press on the page, a controller does not count; the page says so when it happens.
@@ -47,6 +48,7 @@ Practice, race and time trial run on all ten tracks with all 46 cars. Championsh
 | `verify/manual.cpp`, `tools/sh4/patches.mjs` | Functions written by hand because they cannot be expressed that way (division helpers, structure copies, double precision) |
 | `engine/platform.cpp`, `runtime.cpp` | Replacement for the console's system: disc, timers, tasks, controller, graphics library |
 | `engine/sound.cpp` | The AICA sound chip: 64 voices, ADPCM, filters, envelopes, effects processor |
+| `engine/motor/`, `web/motors.js`, `web/motor.js` | The simulated motors (see below) |
 | `engine/ta.cpp`, `web/ta.js`, `web/render.js` | Reads the lists of polygons the game writes for the graphics chip, hands them over in shared memory, and draws them with WebGL 2 |
 | `web/between.js` | The pictures between two steps, for screens faster than 30 pictures per second (see below) |
 | `web/scene.js`, `shaders.js`, `glsl.js` and others | The new graphics (see below) |
@@ -79,11 +81,17 @@ The original sends finished triangles to its graphics chip, already projected an
 
 `Scene.pace` measures the graphics card once per second and chooses the size at which the scene is drawn so that the screen's rate is kept. On an M3 Pro with a screen of 3024 x 1964 that gives 120 pictures per second.
 
+### The simulated motors
+
+"Motor sound" in the menu and in the pause dialog, or the M key during the race, switches between the original's motors, which are recordings that are played faster and slower, and [firing-order](https://github.com/Meenic/firing-order) by Meenic (MIT license): a simulation of the whole engine with the pressure in every cylinder, valves, and waves in the exhaust pipes. `engine/motor/firing-order.cpp` is its unchanged source; `cars.h` adds 19 engines for the 46 cars, among them the flat-six of the 911 GT2, the uneven V10 of the Viper, the V12s of Jaguar, BMW and Ferrari and the V10 of the Peugeot 905. Number of cylinders, displacement, bank angle and crankshaft follow the real engines as far as I know them (the crankshafts of the Toyota, the Audi and the Nissan R391 are guesses); pipes, valve timing and loudness are chosen, not measured.
+
+`web/motors.js` reads from the game's memory which motors can be heard, their revs, throttle and gear, and the distance, direction and Doppler shift that the game has calculated for them. Nothing is written there. The sound chip goes on as ever and only leaves the samples of the motors out of its output (`soundQuiet` in `sound.cpp`), so the game's memory is the same bit for bit with either sound; wind, tyres, crashes, gearbox and music stay the original's. Up to three workers simulate the motors, up to nine at once; one needs about a tenth of a processor core of an M3 Pro. If a computer cannot keep up, the quietest motors are left out. Two things differ on purpose: the original plays every car within 35 m equally loud, here the others get quieter from 10 m on; and distant cars sound duller.
+
 The memory layout is the console's: a 16 MB block with the original addresses. That is what makes the comparison below possible, word by word.
 
 ### Building
 
-The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
+The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`. `engine/motor/build.sh` builds the simulated motors and needs Node as well, to measure how loud each engine is.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
 
 The website: `site/` holds the small project for [Fling](https://www.npmjs.com/package/flingit). In that folder, `npm install`, then `npx flingit push` copies `web/` and puts it online, with the headers.
 
@@ -104,6 +112,9 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/between.mjs <ini> <pad script> <from> <to>` | The pictures in between: a whole step in a copy must give the game's next picture exactly, the others must lie on the way, the game's memory must not change |
 | `node verify/smoke.mjs` | Every car once, going round tracks, kinds of race, levels and times of day |
 | `node verify/marks.mjs <file>` | The tyre marks without a picture (file: `bystep.mjs` with `WHEELS=`): cost, limits, pause, new start, full buffers |
+| `node verify/motors.mjs` | The simulated motors one by one: pitch, loudness, cost |
+| `node verify/motors.mjs <ini> <pad script> <steps>` | A race with either motor sound: the game's memory must be the same; loudness of both, `OUT=` writes them as `.wav` |
+| `node verify/motorpage.mjs` | The simulated motors in the page at normal speed: whether the workers keep up, switching with M and in the pause dialog, restart (`CORES=4`: as on a smaller computer; needs an idle machine) |
 | `node verify/printf.mjs` | Number-to-text conversion |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
