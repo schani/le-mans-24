@@ -14,9 +14,9 @@ layout(std140) uniform Frame {
   vec4 uSunCol;     // its light on a surface that faces it; w: share of light that gets through the clouds
   vec4 uSky;        // average light from the sky; w: height of the clouds
   vec4 uGround;     // light that the ground sends back; w: height of the ground
-  vec4 uHaze;       // density of the haze at the ground, 1/height in which it thins out, distance scale, night 0..1
+  vec4 uHaze;       // density of the haze at the ground, 1/height in which it thins out, density at eye height, night 0..1
   vec4 uSize;       // width and height of the picture in pixels and their inverses
-  vec4 uMisc;       // exposure, wetness, wind, anisotropy bias of the textures
+  vec4 uMisc;       // exposure, normalized sun xz (y, z), anisotropy bias of the textures
   mat4 uShadow[4];  // camera-relative world to shadow map
   vec4 uCascade[4]; // size of a texel in metres, half width in metres, depth range in metres, 1 if in use
   vec4 uVolume;     // corner (x, z) of the map of the track, 1/size, height of its lowest layer
@@ -53,12 +53,12 @@ vec2 lossUv(float r, float mu) { float H = sqrt(R1 * R1 - R0 * R0), rho = sqrt(m
 // view direction to the place in the map of the sky: finer near the horizon
 export const SKYMAP = `
 uniform sampler2D uSkyMap; // the clear sky; sun at azimuth 0
-vec2 skyUv(vec3 d) { vec2 s = normalize(uSun.xz + 1e-5), h = d.xz / max(length(d.xz), 1e-5); float az = acos(clamp(dot(s, h), -1.0, 1.0)) / PI, el = asin(clamp(d.y, -1.0, 1.0)) / (0.5 * PI); return vec2((az * 191.0 + 0.5) / 192.0, 0.5 + 0.5 * sign(el) * sqrt(abs(el))); }
+vec2 skyUv(vec3 d) { vec2 h = d.xz / max(length(d.xz), 1e-5); float az = acos(clamp(dot(uMisc.yz, h), -1.0, 1.0)) / PI, el = asin(clamp(d.y, -1.0, 1.0)) / (0.5 * PI); return vec2((az * 191.0 + 0.5) / 192.0, 0.5 + 0.5 * sign(el) * sqrt(abs(el))); }
 vec3 clearSky(vec3 d) { return textureLod(uSkyMap, skyUv(d), 0.0).rgb; }
 `;
 // haze between the camera and a point: thins out with height; its colour is that of the sky low above the horizon in the same direction, brighter towards the sun
 export const HAZE = `
-vec4 haze(vec3 p) { float d = length(p); vec3 v = p / max(d, 1e-4); float k = v.y * uHaze.y * d, h = (uEye.y - uGround.w) * uHaze.y, t = uHaze.x * exp(-max(h, -1.0)) * d * (abs(k) > 1e-3 ? (1.0 - exp(-k)) / k : 1.0);
+vec4 haze(vec3 p) { float d = length(p), id = 1.0 / max(d, 1e-4); vec3 v = p * id; float k = p.y * uHaze.y, t = uHaze.z * d * (abs(k) > 1e-3 ? (1.0 - exp(-k)) / k : 1.0);
   float a = 1.0 - exp(-min(t, 40.0)); vec3 c = clearSky(normalize(vec3(v.x, max(v.y, 0.0) * 0.5 + 0.035, v.z))); return vec4(c * a, 1.0 - a); }
 vec3 hazed(vec3 c, vec3 p) { vec4 h = haze(p); return c * h.a + h.rgb; }
 `;

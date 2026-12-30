@@ -24,7 +24,7 @@ export const TRACK_VS = F + PLACE + `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec4 aNormal; layout(location = 2) in vec4 aCol; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; layout(location = 6) in vec2 aLine; layout(location = 7) in vec4 aWorn;
 uniform sampler2D uElements; out vec3 vP, vN; out vec4 vCol, vWorn; out vec2 vUv, vLine; flat out vec4 vE, vS, vR; flat out vec3 vTint; // vLine, vWorn: see wear() in wear.js
 void main() { vLine = aLine; vWorn = aWorn; ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vec4 c = texelFetch(uElements, at + ivec2(1, 0), 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0);
-  vR = texelFetch(uElements, at + ivec2(3, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; gl_Position = clip(vP); }`;
+  vR = texelFetch(uElements, at + ivec2(3, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; vTint = pow(vTint, vec3(2.2)); gl_Position = clip(vP); }`;
 // texture of an element: vE: number of the texture by day and by night, class, flags (1: opaque, 2 and 4: clamped, 8 and 16: mirrored, 32: soft edges); vS: size of the original texture, factor of the baked light
 export const TEXTURES = `
 uniform sampler2DArray uTex0, uTex1, uTex2;
@@ -38,13 +38,13 @@ export const TRACK_FS = F + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEX
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
-  int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; float mip = 0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)); vec2 uv = wrap(vUv, flags, level(vE.x, dx, dy)); mip = max(mip, 0.0);
+  int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; float mip = 0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)); vec2 uv = (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv; mip = max(mip, 0.0);
   vec4 t = layer(vE.x, uv, dx, dy); vec3 lit = vec3(0.0);
   if (vE.y != vE.x && uHaze.w > 0.0) { vec4 n = layer(vE.y, uv, dx, dy); lit = n.rgb * smoothstep(0.08, 0.5, lum(n.rgb)) * uHaze.w * 0.22; }
   float solid = t.a; if ((flags & 1) != 0) t.a = 1.0; // (of the asphalt: bare road, see paint.js)
   float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); } 
   vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
-  vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : pow(vTint, vec3(2.2))), alb = t.rgb * tone; float ao = 1.0;
+  vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0;
   if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
     vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
     int side = int(vR.x) & 7, code = int(vR.x) >> 5; bool v2 = (int(vR.x) & 8) != 0; float x = v2 ? uv.y : uv.x, lat = side == 0 ? 3.0 + 3.0 * big.b : (side == 1 || side == 3 ? x : 1.0 - x) * vR.y; vec2 way = vec2(lat, (v2 ? vUv.x : vUv.y) * vR.z); const vec2 THIN = vec2(0.16, 0.0042); float streaks = textureLod(uDetail, vec3(way * THIN, 4), max(far - 2.0, 0.0)).b; const vec2 LAID = vec2(0.085, 0.022); float laid = side == 0 ? 0.0 : textureLod(uDetail, vec3(way * LAID, 4), max(far - 1.0, 0.0)).g, soft = max(0.03, fwidth(laid)), seam = 1.0 - smoothstep(0.02, 0.02 + soft, abs(laid - 0.5)); laid = smoothstep(0.5 - soft, 0.5 + soft, laid);
@@ -61,7 +61,7 @@ void main() {
         float often = vWorn.z * (side == 0 ? 0.16 : 0.03 + 0.55 * smoothstep(2.8, 0.2, lat)) * (1.0 - 0.8 * exp(-off * off / 9.0)); if (often > 0.004) { vec2 l = leaf(q, often, wide * 1.2) * vec2(1.0 - smoothstep(20.0, 34.0, d), 1.0); vec3 hue = l.y < 0.4 ? vec3(0.21, 0.115, 0.035) : l.y < 0.75 ? vec3(0.34, 0.23, 0.05) : l.y < 0.9 ? vec3(0.12, 0.06, 0.03) : vec3(0.10, 0.15, 0.03); alb = mix(alb, hue * (0.7 + 0.6 * st.z), l.x); n = normalize(mix(n, normalize(n + vec3(hash12(floor(q / 0.4)) - 0.5, 0.0, l.y - 0.5) * 0.8), l.x)); } } }
   } else if (cl == 3 && vR.x > 16.5) { // gravel: stones of two sizes, raked in waves
     vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(10.0, 38.0, d); vec4 e = textureGrad(uDetail, vec3(q * 1.6, 2), qx * 1.6 * bias, qy * 1.6 * bias), e2 = textureGrad(uDetail, vec3(q.yx * 0.62 + 0.4, 2), qx.yx * 0.62 * bias, qy.yx * 0.62 * bias), big = textureGrad(uDetail, vec3(q * 0.018, 4), qx * 0.018, qy * 0.018), mid = textureGrad(uDetail, vec3(q.yx * 0.06, 3), qx.yx * 0.06, qy.yx * 0.06);
-    float way = q.x * 0.55 + q.y * 0.83 + 1.7 * big.b + 0.9 * mid.z, rake = way * 6.9, px = fwidth(rake), wave = 1.0 - smoothstep(1.2, 3.2, px); wave *= smoothstep(0.32, 0.46, big.b + 0.3 * (mid.z - 0.4)); float crest = sin(rake); vec3 base = layer(vE.x, uv, vec2(0.3, 0.0), vec2(0.0, 0.3)).rgb; base = mix(vec3(lum(base)), base, 0.62) * (vS.w > 0.5 ? vec3(1.0) : pow(vTint, vec3(2.2))) * mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75);
+    float way = q.x * 0.55 + q.y * 0.83 + 1.7 * big.b + 0.9 * mid.z, rake = way * 6.9, px = fwidth(rake), wave = 1.0 - smoothstep(1.2, 3.2, px); wave *= smoothstep(0.32, 0.46, big.b + 0.3 * (mid.z - 0.4)); float crest = sin(rake); vec3 base = layer(vE.x, uv, vec2(0.3, 0.0), vec2(0.0, 0.3)).rgb; base = mix(vec3(lum(base)), base, 0.62) * (vS.w > 0.5 ? vec3(1.0) : vTint) * mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75);
     alb = base * vec3(1.02, 0.99, 0.95) * (0.62 + 0.55 * big.b + 0.35 * (mid.z - 0.4)) * mix(1.0, 0.45 + 1.35 * e.z, 0.9 * near + 0.1) * mix(1.0, 0.72 + 0.7 * e2.z, 0.8) * (1.0 + 0.16 * crest * wave); alb = mix(alb, alb * vec3(0.92, 0.96, 1.06), step(0.62, e.z) * near); vec2 b = ((e.xy - 0.5) * 1.5 + (e2.xy - 0.5) * 0.8) * near + vec2(0.55, 0.83) * cos(rake) * min(0.34, 0.08 + 0.7 * max(uSun.y, 0.0)) * wave; /* (flatter when the sun is low, or every furrow would lie half in the dark) */
     n = normalize(n - vec3(b.x, 0.0, b.y)); rough = 0.92; ao = mix(1.0, clamp(0.35 + e.w * 1.1, 0.3, 1.0), near) * (1.0 - 0.22 * wave * (0.5 - 0.5 * crest));
   } else if (A.z >= 0.0 && d < 90.0) { vec3 w = vP + mod(uEye.xyz, 320.0); vec3 ag = abs(g); vec2 q = ag.y > 0.6 ? w.xz : ag.x > ag.z ? w.zy : w.xy; float fade = 1.0 - smoothstep(30.0, 90.0, d); vec2 mv = ag.y > 0.6 ? uLamps.yw : ag.x > ag.z ? uLamps.wz : uLamps.yz, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.125, A.z), qx.yx * A.w * 0.125, qy.yx * A.w * 0.125); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; vec3 tx = ag.y > 0.6 ? vec3(1, 0, 0) : ag.x > ag.z ? vec3(0, 0, 1) : vec3(1, 0, 0), ty = ag.y > 0.6 ? vec3(0, 0, 1) : vec3(0, 1, 0); n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7); }
@@ -79,8 +79,8 @@ void main() {
     c = alb * (uSunCol.rgb / PI * s * (front * 0.75 + back * B.z * vec3(1.05, 1.1, 0.6)) + amb * 0.8);
   } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = (nl > 0.0 || room) && gl > -0.02 ? sunlight(vP, g) : 0.0; if (room) nl *= mix(1.0, W.lit, W.is); if (cl == 7) nl = nl * 0.5 + 0.35;
     vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 share = envBrdf(f0, rough, nv), env = mirrored(r, rough * 6.0) * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); float dull = cl == 1 && PASS == 0 ? 0.3 : cl == 4 ? 0.45 : cl == 9 ? 0.3 : 1.0; // a dry road hardly shines, not even against the sun
-    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + (highlight(n, v, l, rough, f0) * uSunCol.rgb * s + env * share * ao) * dull; if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w)); }
-  if (uHaze.w > 0.0) c += alb * pow(vTint * vCol.rgb, vec3(2.2)) * uHaze.w * 0.02; if (uLamps.x > 0.5) c += alb * beams(vP, n); c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
+    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * uSunCol.rgb * s : vec3(0.0)) + env * share * ao) * dull; if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w)); }
+  if (uHaze.w > 0.0) c += alb * vTint * baked * uHaze.w * 0.02; if (uLamps.x > 0.5) c += alb * beams(vP, n); c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
 // depth only, for the shadow maps. uLight: from the world to the map
 export const CAST_VS = F + `
 layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform mat4 uLight; uniform vec3 uFrom; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS;
@@ -112,10 +112,9 @@ void main() {
   float open; vec3 l = uSun.xyz;
   if (uKind == 5) { float s = sunlight(vP, vec3(0, 1, 0)), g = pow(clamp(dot(-v, l), 0.0, 1.0), 6.0); c = mix(alb, vec3(lum(alb)), 0.3) * (uSunCol.rgb * s * (0.2 + 0.8 * g) + around(vP, vec3(0, 1, 0), open)); float behind = uProj.z / max(NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy * 0.5), 0)).r, 1e-7) - 1.0 / gl_FragCoord.w; o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a * clamp(behind * 1.6, 0.0, 1.0)); return; }
   vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = uKind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
-  float s = sunlight(vP, g), nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open), sun = uSunCol.rgb * s; if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
-  if (uKind == 4) { c = alb * (sun / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
-  if (uKind == 7) { c = alb * (sun / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
-  if (uKind == 3) { float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.0); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp(0.45 + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + highlight(n, v, l, 0.12, vec3(0.05)) * sun; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
+  float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
+  if (uKind == 4 || uKind == 7) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
+  if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.0); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp(0.45 + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0)); o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
   bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
   float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
@@ -133,8 +132,9 @@ void main() {
     // flakes of metal in the paint
     if (px < 0.01 && dark > 0.03) { vec3 i = floor(L / 0.0035); float a = hash3(i), b = hash3(i + 17.0); vec3 m = normalize(n + (vec3(a, b, hash3(i + 31.0)) - 0.5) * 0.7); gleam = pow(max(dot(m, normalize(v + l)), 0.0), 900.0) * (1.0 - dirt) * (1.0 - smoothstep(0.0015, 0.007, px)) * 0.45; }
     if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }
-  c = alb * (sun / PI * nl + amb) + (highlight(n, v, l, rough, f0) * sun + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up) + gleam * sun * (0.4 + alb) * 1.4;
-  c = c * (1.0 - f) + mirrored(r, level) * f * up + highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat;
+  float s = nl > 0.0 || gleam > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s;
+  c = alb * (sun / PI * nl + amb) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * sun : vec3(0.0)) + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up) + gleam * sun * (0.4 + alb) * 1.4;
+  c = c * (1.0 - f) + mirrored(r, level) * f * up + (s > 0.0 ? highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat : vec3(0.0));
   o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); }`;
 // ---- sky
 export const LOSS_FS = HEAD + AIR + `in vec2 uv; out vec4 o; void main() { float H = sqrt(R1 * R1 - R0 * R0), rho = H * uv.y, r = sqrt(rho * rho + R0 * R0), a = R1 - r, b = rho + H, d = a + uv.x * (b - a), mu = d == 0.0 ? 1.0 : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); vec3 t = vec3(0.0); float dt = d / 40.0; for (int i = 0; i < 40; i++) { float s = (float(i) + 0.5) * dt, h = sqrt(r * r + s * s + 2.0 * r * s * mu) - R0; vec3 ray, loss; float mie; air(h, ray, mie, loss); t += loss * dt; } o = vec4(exp(-t), 1.0); }`;
@@ -157,7 +157,7 @@ const FACE = `uniform int uFace; vec3 faceDir(vec2 uv) { vec2 q = uv * 2.0 - 1.0
 const CLOUD = DOME + `
 uniform sampler2D uClouds0, uClouds1, uFar0, uFar1; // light, squeezed, and share of the sky behind that gets through
 vec4 cloudMap(sampler2D map, sampler2D far, vec3 d, float age, float unit, float lod) { vec4 c = textureLod(map, domeUv(blown(far, d, age)), lod); return vec4(unit * c.rgb / max(1.0 - c.rgb, 0.002), c.a); }
-vec4 clouds(vec3 d, float lod) { return mix(cloudMap(uClouds0, uFar0, d, uClouds.x, uClouds.z, lod), cloudMap(uClouds1, uFar1, d, uClouds.y, uClouds.w, lod), uDome.x); }
+vec4 clouds(vec3 d, float lod) { if (uDome.x >= 0.999) return cloudMap(uClouds1, uFar1, d, uClouds.y, uClouds.w, lod); if (uDome.x <= 0.001) return cloudMap(uClouds0, uFar0, d, uClouds.x, uClouds.z, lod); return mix(cloudMap(uClouds0, uFar0, d, uClouds.x, uClouds.z, lod), cloudMap(uClouds1, uFar1, d, uClouds.y, uClouds.w, lod), uDome.x); }
 `;
 // the sky in all directions; WIDE: a little more than a side of the cube, FINE: many points for each place
 const ENV = F + SKYMAP + CLOUD + FACE + `in vec2 uv; out vec4 o; vec3 look(vec2 uv) { vec3 d = faceDir((uv - 0.5) * WIDE + 0.5), c = clearSky(d); if (d.y > 0.0) { vec4 k = clouds(d, LOD); c = c * k.a + k.rgb; } return mix(c, uGround.rgb, smoothstep(0.02, -0.03, d.y)); }
@@ -171,7 +171,7 @@ export const BACK_VS = F + `out vec3 vD; void main() { vec2 p = vec2(gl_VertexID
 export const BACK_FS = F + SKYMAP + CLOUD + `in vec3 vD; out vec4 o;
 void main() { vec3 d = normalize(vD), c = clearSky(d); float m = dot(d, uSun.xyz), night = uHaze.w;
   if (night > 0.0 && d.y > 0.0) { vec3 q = d * 190.0, i = floor(q), f = fract(q) - 0.5; float h = hash13(i); if (h > 0.985) { vec3 r = vec3(hash13(i + 7.0), hash13(i + 13.0), hash13(i + 19.0)) - 0.5; c += smoothstep(0.24, 0.0, length(f - r * 0.5)) * (h - 0.985) * 66.0 * 0.06 * night * smoothstep(0.0, 0.25, d.y); } }
-  float rad = uSun.w > 0.5 ? 0.99996 : 0.99998, e = fwidth(m); vec3 disc = uSunCol.rgb * (uSun.w > 0.5 ? 60.0 : 900.0); vec4 k = clouds(d, 0.0); c = c * k.a + k.rgb + disc * smoothstep(rad - e, rad + e, m) * k.a * k.a * k.a; c = mix(c, clearSky(normalize(vec3(d.x, max(d.y, 0.035), d.z))), smoothstep(0.02, -0.01, d.y)); c = mix(c, uGround.rgb * 0.8, smoothstep(-0.015, -0.1, d.y)); o = vec4(squeeze(c * uMisc.x), 1.0); }`; // below: colour of the ground, for the hairline gaps between the polygons of the track
+  if (d.y > -0.1) { float rad = uSun.w > 0.5 ? 0.99996 : 0.99998, e = fwidth(m); vec3 disc = uSunCol.rgb * (uSun.w > 0.5 ? 60.0 : 900.0); vec4 k = clouds(d, 0.0); c = c * k.a + k.rgb + disc * smoothstep(rad - e, rad + e, m) * k.a * k.a * k.a; } if (d.y < 0.02) c = mix(c, clearSky(normalize(vec3(d.x, max(d.y, 0.035), d.z))), smoothstep(0.02, -0.01, d.y)); c = mix(c, uGround.rgb * 0.8, smoothstep(-0.015, -0.1, d.y)); o = vec4(squeeze(c * uMisc.x), 1.0); }`; // below: colour of the ground, for the hairline gaps between the polygons of the track
 // ---- the finished picture
 export const TONE = `
 // AgX after Troy Sobotka, polynomial by Benjamin Wrensch: bright colours fade to white as on film. Then a little more contrast and colour
