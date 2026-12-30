@@ -71,7 +71,11 @@ export function green(px, w, h) { const N = 24, g = new Float32Array(N * N), lin
 export class Plants {
   constructor(s) { this.s = s; const { gl } = s; this.p = s.program(s.style?.plant.vs ?? VS, s.style?.plant.fs ?? FS, s.style?.units); this.kinds = Object.keys(KINDS); this.forms = {}; const V = [], I = []; let seed = 11; for (const k of this.kinds) { this.forms[k] = [0, 1].map(() => { const f = new Form(seed += 101); KINDS[k](f); f.done(); const base = V.length, first = I.length; V.push(...f.at); for (const [, a, b, c] of f.tri) I.push(base + a, base + b, base + c); return { first, count: f.tri.length * 3, share: RINGS.map(([d]) => { const m = keepAt(d); return f.tri.filter(t => t[0] <= m).length * 3; }) }; }); }
     const buf = new ArrayBuffer(V.length * 44), fl = new Float32Array(buf), by = new Uint8Array(buf); V.forEach(([p, o, n, c, part], i) => { fl.set([...p, ...o, ...n], i * 11); by.set(c.map(x => Math.max(0, Math.min(255, Math.round(x)))), i * 44 + 36); fl[i * 11 + 10] = part; }); this.corners = V.length;
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STATIC_DRAW); [[3, gl.FLOAT, 0], [3, gl.FLOAT, 12], [3, gl.FLOAT, 24], [4, gl.UNSIGNED_BYTE, 36], [1, gl.FLOAT, 40]].forEach(([n, t, at], k) => { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, n, t, t !== gl.FLOAT, 44, at); }); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW); this.places = gl.createBuffer(); for (const k of [5, 6]) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.known = new Map(); }
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STATIC_DRAW); [[3, gl.FLOAT, 0], [3, gl.FLOAT, 12], [3, gl.FLOAT, 24], [4, gl.UNSIGNED_BYTE, 36], [1, gl.FLOAT, 40]].forEach(([n, t, at], k) => { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, n, t, t !== gl.FLOAT, 44, at); }); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW); this.places = gl.createBuffer(); for (const k of [5, 6]) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.known = new Map();
+    // one group for each form at each distance, always drawn in this order, the farthest first: the poster look draws plants over each other without distances, and an order that changes from picture to picture would show
+    this.formId = new Map(); const fList = []; for (const k of this.kinds) for (let v = 0; v < 2; v++) { this.formId.set(k + v, fList.length); fList.push(this.forms[k][v]); }
+    this.nForms = fList.length; this.groups = []; for (let l = RINGS.length - 1; l >= 0; l--) for (let fi = 0; fi < fList.length; fi++) this.groups.push({ form: fList[fi], share: fList[fi].share[l], first2: fList[fi].first * 2, l, n: 0, at: 0, count: 0, list: [] });
+    this.shown = []; }
   // keeps what is needed to find out later what grows where: the ground, what lies over it, the edges of the road and the rails, all by squares. fields: per element green() of its picture, or null
   track(T, X, I, fields) { this.country = TRACKS[T.E.length] ?? 'france'; this.flora = FLORA[this.country]; this.known = new Map(); this.last = null; const G = this.ground = new Map(), put = (m, q, v) => { const l = m.get(q); if (l) l.push(v); else m.set(q, [v]); }, over = (m, x0, x1, z0, z1, v) => { for (let x = Math.floor(x0 / SQ); x <= Math.floor(x1 / SQ); x++) for (let z = Math.floor(z0 / SQ); z <= Math.floor(z1 / SQ); z++) put(m, x * 65536 + z, v); }; this.X = X;
     T.E.forEach((e, k) => { const c = T.classOf[k], soil = c === 2 && fields[k]; for (let i = e.first; i < e.first + (e.keep ?? e.count); i += 3) { const a = I[i] * 8, b = I[i + 1] * 8, d = I[i + 2] * 8, ux = X[b] - X[a], uy = X[b + 1] - X[a + 1], uz = X[b + 2] - X[a + 2], vx = X[d] - X[a], vy = X[d + 1] - X[a + 1], vz = X[d + 2] - X[a + 2], ny = uz * vx - ux * vz, l = Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx), up = Math.abs(ny) / (l || 1); if (l < 1e-3 || up < (soil ? 0.4 : 0.3)) continue; const x0 = Math.min(X[a], X[b], X[d]), x1 = Math.max(X[a], X[b], X[d]), z0 = Math.min(X[a + 2], X[b + 2], X[d + 2]), z1 = Math.max(X[a + 2], X[b + 2], X[d + 2]); if (Math.abs(ny) > 1e-6) over(G, x0, x1, z0, z1, [a, b, d, k, soil ? up : 0, c, x0, x1, z0, z1, 1 / ((X[b + 2] - X[d + 2]) * (X[a] - X[d]) + (X[d] - X[b]) * (X[a + 2] - X[d + 2]))]); } }); this.fields = fields; this.flags = k => T.D[(Math.floor(k / 256) * 1024 + k % 256 * 4) * 4 + 3];
@@ -90,9 +94,51 @@ export class Plants {
       else { const patch = Math.max(0, Math.min(1, (clump * 0.6 + wide * 0.6 - 0.52) * 5)); if (v < (0.14 + 0.62 * patch) * Math.min(1, dr / 0.9)) set(patch > 0.2 && w < 0.8 ? pick(flora.lawn, Math.max(0, Math.min(0.999, which))) : 'weed', x, z, (0.6 + 0.35 * (w * 7 % 1)) * Math.min(1, 0.5 + dr * 0.25), n); } }
     // more along the feet of the rails
     for (const r of rails) { const l = Math.hypot(r[3] - r[0], r[5] - r[2]); if (l < 0.5) continue; const mx = -(r[5] - r[2]) / l, mz = (r[3] - r[0]) / l; for (let t = 0.2; t < l; t += 0.36) { const px = r[0] + (r[3] - r[0]) * t / l, pz = r[2] + (r[5] - r[2]) * t / l; if (Math.floor(px / SQ) !== cx || Math.floor(pz / SQ) !== cz) continue; const a = Math.floor(px * 20), b = Math.floor(pz * 20), v = chance(a, b, 7), w = chance(a, b, 8), side = away(roads, px + mx, pz + mz) > away(roads, px - mx, pz - mz) ? 1 : -1, dens = 0.35 + 0.75 * noise(px / 6, pz / 6, 4), hedge = noise(px / 9, pz / 9, 11) > 0.6 && v < 0.3, off = side * (hedge ? 0.75 + 0.5 * w : 0.2 + 0.35 * w); if (v > dens) continue; const x = px + mx * off, z = pz + mz * off, n = v * 7 % 1; if (away(roads, x, z) < 0.5) continue; if (hedge) set(flora.hedge ?? 'shrub', x, z, 1.3 + 0.7 * n, 0.6 + 0.4 * n); else set(pick(flora.foot, (noise(x / 9, z / 9, 5) * 2.7 + w * 0.6) % 1), x, z, 1.15 + 0.5 * w, n); const g = 0.06 + 0.1 * w; if (chance(a, b, 9) < 0.75 * dens) set(w < 0.55 ? 'weed' : 'grass', px - mx * side * g, pz - mz * side * g, w < 0.55 ? 0.9 + n : 0.45 + 0.35 * n, n, true); } }
-    const kinds = Object.entries(of); return kinds.length ? { m: [x0 + SQ / 2, (lo + hi) / 2, z0 + SQ / 2], r: Math.hypot(SQ * 0.75, (hi - lo) / 2 + 1), of: kinds.map(([k, a]) => [k, new Float32Array(a)]) } : none; }
-  draw(eye, seen) { if (!this.ground) return; const { gl } = this.s, cx = Math.floor(eye[0] / SQ), cz = Math.floor(eye[2] / SQ), n = Math.ceil((REACH + SQ) / SQ), G = this.groups ??= new Map(); for (const g of G.values()) g.n = 0; const shown = []; let all = 0, next = 1e9, todo = null; const start = !this.last || Math.hypot(eye[0] - this.last[0], eye[2] - this.last[1]) > 30; /* (after a cut: everything at once) */ this.last = [eye[0], eye[2]];
-    for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) { const mx = (cx + i + 0.5) * SQ - eye[0], mz = (cz + j + 0.5) * SQ - eye[2], far = Math.hypot(mx, mz) - SQ * 0.71; if (far > REACH + SQ) continue; const q = (cx + i) * 65536 + cz + j; let s = this.known.get(q); if (!s) { if (!this.ground.has(q) || !this.roads.has(q)) this.known.set(q, s = { r: 0, of: [] }); else if (start || far < 30) this.known.set(q, s = this.grow(cx + i, cz + j)); else { if (far < next) { next = far; todo = [q, cx + i, cz + j]; } continue; } } if (!s.r || !seen(s.m[0], s.m[1], s.m[2], s.r)) continue; const d = Math.max(0, Math.hypot(...s.m.map((x, k) => x - eye[k])) - s.r), l = RINGS.findIndex(([, b]) => d < b); if (l >= 0) shown.push([d, l, s.of]); } if (todo) this.known.set(todo[0], this.grow(todo[1], todo[2])); /* (one new square per picture, the nearest) */ shown.sort((a, b) => b[0] - a[0]); for (const [, l, of] of shown) { for (const [kind, a] of of) { const key = kind + l; let g = G.get(key); if (!g) G.set(key, g = { form: this.forms[kind.slice(0, -1)][+kind.at(-1)], l, n: 0, list: [] }); g.list[g.n++] = a; all += a.length; } }
-    this.count = all / WORDS; if (!all) return; if (!this.data || this.data.length < all) this.data = new Float32Array(Math.ceil(all * 1.5)); let at = 0; for (const g of G.values()) { g.at = at; for (let i = 0; i < g.n; i++) { this.data.set(g.list[i], at); at += g.list[i].length; } g.count = (at - g.at) / WORDS; }
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, all), gl.STREAM_DRAW); gl.useProgram(this.p.p); this.corner = 0; for (const g of [...G.values()].sort((a, b) => b.l - a.l)) { if (!g.count || !g.n) continue; for (const k of [0, 1]) gl.vertexAttribPointer(5 + k, 4, gl.FLOAT, false, WORDS * 4, g.at * 4 + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, g.form.share[g.l], gl.UNSIGNED_SHORT, g.form.first * 2, g.count); this.s.stats.draws++; this.corner += g.form.share[g.l] * g.count; } gl.bindVertexArray(null); }
+    const kinds = Object.entries(of); return kinds.length ? { m: [x0 + SQ / 2, (lo + hi) / 2, z0 + SQ / 2], r: Math.hypot(SQ * 0.75, (hi - lo) / 2 + 1), of: kinds.map(([k, a]) => [this.formId.get(k), new Float32Array(a)]) } : none; }
+  draw(eye, seen) {
+    if (!this.ground) return;
+    const { gl } = this.s, ex = eye[0], ey = eye[1], ez = eye[2], cx = Math.floor(ex / SQ), cz = Math.floor(ez / SQ), n = Math.ceil((REACH + SQ) / SQ), G = this.groups, NF = this.nForms, RL = RINGS.length, shown = this.shown;
+    for (const g of G) g.n = 0;
+    let sn = 0, all = 0, next = 1e9, todoQ = 0, todoX = 0, todoZ = 0, hasTodo = false;
+    const start = !this.last || (ex - this.last[0]) * (ex - this.last[0]) + (ez - this.last[1]) * (ez - this.last[1]) > 900;
+    if (!this.last) this.last = [ex, ez]; else { this.last[0] = ex; this.last[1] = ez; }
+    const vf = seen.k === 1, ox = seen.ox, oy = seen.oy, oz = seen.oz, rx = seen.rx, ry = seen.ry, rz = seen.rz, ux = seen.ux, uy = seen.uy, uz = seen.uz, fx = seen.fx, fy = seen.fy, fz = seen.fz, tx = seen.tx, ty = seen.ty, sx = seen.sx, sy = seen.sy, fd = seen.d;
+    const maxFar = REACH + SQ + SQ * 0.71, maxFar2 = maxFar * maxFar, known = this.known;
+    for (let j = -n; j <= n; j++) {
+      const qz = cz + j, mz = (qz + 0.5) * SQ - ez, mz2 = mz * mz;
+      if (mz2 > maxFar2) continue;
+      for (let i = -n; i <= n; i++) {
+        const qx = cx + i, mx = (qx + 0.5) * SQ - ex, d2 = mx * mx + mz2;
+        if (d2 > maxFar2) continue;
+        const far = Math.sqrt(d2) - SQ * 0.71;
+        const q = qx * 65536 + qz;
+        let s = known.get(q);
+        if (!s) {
+          if (!this.ground.has(q) || !this.roads.has(q)) known.set(q, s = { r: 0, of: [] });
+          else if (start || far < 30) known.set(q, s = this.grow(qx, qz));
+          else { if (far < next) { next = far; todoQ = q; todoX = qx; todoZ = qz; hasTodo = true; } continue; }
+        }
+        const sr = s.r; if (!sr) continue;
+        const sm = s.m, smx = sm[0], smy = sm[1], smz = sm[2];
+        if (vf) { const px = smx - ox, py = smy - oy, pz = smz - oz, a = fx * px + fy * py + fz * pz; if (a < -sr || a > fd + sr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > sr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > sr * sy) continue; }
+        else if (!seen(smx, smy, smz, sr)) continue;
+        const dx = smx - ex, dy = smy - ey, dz = smz - ez, d = Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - sr);
+        const l = d < 16 ? 0 : d < 30 ? 1 : d < 52 ? 2 : d < REACH + 12 ? 3 : -1;
+        if (l >= 0) { const e = shown[sn] ?? (shown[sn] = { d: 0, l: 0, of: null }); e.d = d; e.l = l; e.of = s.of; sn++; }
+      }
+    }
+    if (hasTodo) known.set(todoQ, this.grow(todoX, todoZ)); // (one new square per picture, the nearest)
+    // insertion sort shown[0..sn) by d descending (sn is small, typically 10-40)
+    for (let i = 1; i < sn; i++) { const cur = shown[i], cd = cur.d; let j = i - 1; while (j >= 0 && shown[j].d < cd) { shown[j + 1] = shown[j]; j--; } shown[j + 1] = cur; }
+    for (let i = 0; i < sn; i++) {
+      const e = shown[i], l = e.l, base = (RL - 1 - l) * NF, of = e.of;
+      for (let j = 0, ol = of.length; j < ol; j++) { const pair = of[j], g = G[base + pair[0]]; g.list[g.n++] = pair[1]; all += pair[1].length; }
+    }
+    this.count = all / WORDS; if (!all) return;
+    if (!this.data || this.data.length < all) this.data = new Float32Array(Math.ceil(all * 1.5));
+    let at = 0; for (const g of G) { g.at = at; for (let j = 0; j < g.n; j++) { const a = g.list[j]; this.data.set(a, at); at += a.length; } g.count = (at - g.at) / WORDS; }
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, all), gl.STREAM_DRAW); gl.useProgram(this.p.p); this.corner = 0;
+    for (const g of G) { if (!g.count) continue; const base = g.at * 4; gl.vertexAttribPointer(5, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawElementsInstanced(gl.TRIANGLES, g.share, gl.UNSIGNED_SHORT, g.first2, g.count); this.s.stats.draws++; this.corner += g.share * g.count; }
+    gl.bindVertexArray(null);
+  }
 }
