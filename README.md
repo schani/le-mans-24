@@ -6,7 +6,7 @@
 
 The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
 
-The game itself, its state and its sound are the original's, bit for bit. The picture comes in three kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Poster" as a vintage race poster in a few flat inks, with other colours for every circuit, "Original" as the console did. The motors, too, can be had in two ways: as recorded on the disc, or simulated live, cylinder by cylinder.
+The game itself, its state and its sound are the original's, bit for bit. The picture comes in three kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Poster" as a vintage race poster in a few flat inks, with other colours for every circuit, "Original" as the console did, down to its 640 × 480 points and 30 pictures per second. The motors, too, can be had in two ways: as recorded on the disc, or simulated live, cylinder by cylinder.
 
 ## Play
 
