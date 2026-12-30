@@ -23,7 +23,7 @@ export class Lists {
 export class Hand {
   constructor(port, slots, full = true) { this.port = port; this.slots = Array.from({ length: slots }, () => new Uint8Array(new SharedArrayBuffer(SIZE))); this.state = new Int32Array(new SharedArrayBuffer(4 * (slots + 2))); // in use or not; the graphics memory; how early the pictures arrive (painter.js)
     this.vram = full ? new Uint8Array(new SharedArrayBuffer(0x800000)) : null; port.postMessage({ slots: this.slots.map(s => s.buffer), state: this.state.buffer, vram: this.vram?.buffer }); }
-  send(ta, info, wait) { const S = this.state, F = this.slots.length, l = ta.e.u32; const free = () => { for (let k = 0; k < F; k++) if (!Atomics.load(S, k)) return k; return -1; };
-    let k = free(); for (let i = 0; k < 0 && wait && i < 25; i++) { Atomics.wait(S, 0, 1, 20); k = free(); } if (k < 0) return false; // all in use: leave this picture out
-    const full = this.vram && l[ta.l + 1] ? 1 : 0; if (full) { for (let i = 0; Atomics.load(S, F) && i < 50; i++) Atomics.wait(S, F, 1, 20); this.vram.set(ta.e.u8.subarray(VRAM, VRAM + 0x800000)); Atomics.store(S, F, 1); }
+  send(ta, info, wait) { const S = this.state, F = this.slots.length, l = ta.e.u32, lim = wait === true ? 3000 : wait || 0; const free = () => { for (let k = 0; k < F; k++) if (!Atomics.load(S, k)) return k; return -1; };
+    let k = free(); for (let i = 0; k < 0 && i < lim; i++) { Atomics.wait(S, 0, 1, 20); k = free(); } if (k < 0) return false; // all in use: leave this picture out
+    const full = this.vram && l[ta.l + 1] ? 1 : 0; if (full) { for (let i = 0; Atomics.load(S, F) && i < lim; i++) Atomics.wait(S, F, 1, 20); if (Atomics.load(S, F)) return false; this.vram.set(ta.e.u8.subarray(VRAM, VRAM + 0x800000)); Atomics.store(S, F, 1); }
     ta.write(this.slots[k], { ...info, full }); Atomics.store(S, k, 1); this.port.postMessage(k); return true; } }
