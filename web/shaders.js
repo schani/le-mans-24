@@ -1,8 +1,8 @@
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
 import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js';
-const F = HEAD + FRAME + COMMON;
+export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
-const AROUND = VOLUME + MIRRORS + `
+export const AROUND = VOLUME + MIRRORS + `
 #define CORNER corner()
 
 uniform sampler2D uOcclusion, uNear; // shade in corners, worked out at half the size of the picture; how far away things are there
@@ -20,9 +20,9 @@ const vec4 MB[14] = vec4[14](vec4(0), vec4(0.16, 0.5, 0, 0), vec4(0.5, 0.7, 0, 0
 // ---- the track
 export const TRACK_VS = F + PLACE + `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec4 aNormal; layout(location = 2) in vec4 aCol; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement;
-uniform sampler2D uElements; out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 vE, vS; flat out vec3 vTint;
-void main() { ivec2 at = ivec2(int(aElement & 255u) * 3, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vec4 c = texelFetch(uElements, at + ivec2(1, 0), 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0);
-  vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; gl_Position = clip(vP); }`;
+uniform sampler2D uElements; out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 vE, vS, vR; flat out vec3 vTint;
+void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vec4 c = texelFetch(uElements, at + ivec2(1, 0), 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0);
+  vR = texelFetch(uElements, at + ivec2(3, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; gl_Position = clip(vP); }`;
 // texture of an element: vE: number of the texture by day and by night, class, flags (1: opaque, 2 and 4: clamped, 8 and 16: mirrored, 32: soft edges); vS: size of the original texture, factor of the baked light
 export const TEXTURES = `
 uniform sampler2DArray uTex0, uTex1, uTex2;
@@ -31,7 +31,7 @@ vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c =
 vec2 wrap(vec2 uv, int f, vec2 size) { vec2 h = min(0.5 / size, 0.5); if ((f & 10) != 0) uv.x = clamp((f & 2) != 0 ? uv.x : 1.0 - abs(1.0 - mod(uv.x, 2.0)), h.x, 1.0 - h.x); if ((f & 20) != 0) uv.y = clamp((f & 4) != 0 ? uv.y : 1.0 - abs(1.0 - mod(uv.y, 2.0)), h.y, 1.0 - h.y); return uv; }
 `;
 export const TRACK_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + `
-in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 vE, vS; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
+in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
   int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; float mip = 0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)); vec2 uv = wrap(vUv, flags, vS.xy / exp2(ceil(max(mip, -2.0)))); mip = max(mip, 0.0);
@@ -41,19 +41,28 @@ void main() {
   float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); } 
   vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
   vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 alb = t.rgb * mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : pow(vTint, vec3(2.2))); float ao = 1.0;
-  if (A.z >= 0.0 && d < 90.0) { vec3 w = vP + mod(uEye.xyz, 64.0); vec3 ag = abs(g); vec2 q = ag.y > 0.6 ? w.xz : ag.x > ag.z ? w.zy : w.xy; float fade = 1.0 - smoothstep(30.0, 90.0, d); vec2 mv = ag.y > 0.6 ? uLamps.yw : ag.x > ag.z ? uLamps.wz : uLamps.yz, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.13, A.z), qx.yx * A.w * 0.13, qy.yx * A.w * 0.13); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; vec3 tx = ag.y > 0.6 ? vec3(1, 0, 0) : ag.x > ag.z ? vec3(0, 0, 1) : vec3(1, 0, 0), ty = ag.y > 0.6 ? vec3(0, 0, 1) : vec3(0, 1, 0); n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7); }
+  if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
+    vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
+    int side = int(vR.x) & 7; bool v2 = vR.x >= 8.0; float x = v2 ? uv.y : uv.x, lat = side == 0 ? 3.0 + 3.0 * big.b : (side == 1 || side == 3 ? x : 1.0 - x) * vR.y; vec2 way = vec2(lat, (v2 ? vUv.x : vUv.y) * vR.z); const vec2 THIN = vec2(0.16, 0.0042); float streaks = textureLod(uDetail, vec3(way * THIN, 4), max(far - 2.0, 0.0)).b; const vec2 LAID = vec2(0.085, 0.022); float laid = side == 0 ? 0.0 : textureLod(uDetail, vec3(way * LAID, 4), max(far - 1.0, 0.0)).g, soft = max(0.03, fwidth(laid)), seam = 1.0 - smoothstep(0.02, 0.02 + soft, abs(laid - 0.5)); laid = smoothstep(0.5 - soft, 0.5 + soft, laid);
+    float L = lum(t.rgb), mean = pow(max(vR.w, 0.05), 2.2), hue = max(t.r, max(t.g, t.b)) - min(t.r, min(t.g, t.b)), paint = max(smoothstep(1.7, 2.6, L / mean) * smoothstep(0.12, 0.25, L), smoothstep(0.10, 0.2, hue)); float chips = smoothstep(0.1, 0.34, st.w * 0.45 + big.b * 0.35 + wear.b * 0.35 - 0.12); paint *= mix(1.0, 0.35 + 0.65 * chips, near);
+    float line = side == 0 ? 0.35 : smoothstep(0.8, 2.6, lat), rubber = line * smoothstep(0.35, 0.75, streaks * 0.8 + 0.25 * big.b), tar = max(wear.r * 0.6 * (1.0 - laid), seam * 0.35) * (1.0 - smoothstep(25.0, 90.0, d));
+    vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber; grey *= 1.0 - 0.26 * laid; grey *= 1.0 - 0.62 * tar; float dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b); grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, alb * (0.8 + 0.25 * st.z), paint);
+    rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
+    n = normalize(n - vec3(b.x, 0.0, b.y)); ao = mix(1.0, clamp(st.w * 1.6, 0.55, 1.0), near * 0.7);
+  } else if (A.z >= 0.0 && d < 90.0) { vec3 w = vP + mod(uEye.xyz, 320.0); vec3 ag = abs(g); vec2 q = ag.y > 0.6 ? w.xz : ag.x > ag.z ? w.zy : w.xy; float fade = 1.0 - smoothstep(30.0, 90.0, d); vec2 mv = ag.y > 0.6 ? uLamps.yw : ag.x > ag.z ? uLamps.wz : uLamps.yz, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.125, A.z), qx.yx * A.w * 0.125, qy.yx * A.w * 0.125); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; vec3 tx = ag.y > 0.6 ? vec3(1, 0, 0) : ag.x > ag.z ? vec3(0, 0, 1) : vec3(1, 0, 0), ty = ag.y > 0.6 ? vec3(0, 0, 1) : vec3(0, 1, 0); n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7); }
   float noise = dither(gl_FragCoord.xy), open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
-  if (cl == 6) { // leaves: they stand in all directions and let light through
+  if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
+    if (vR.x > 0.5) alb *= 0.75;
     vec3 r = normalize(vec3(n.x, 0.35, n.z) + vec3(0, 0.4, 0)); float s = sunlight(vP + l * 7.0, vec3(0, 1, 0), noise), front = clamp(dot(r, l) * 0.6 + 0.4, 0.0, 1.0), back = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 1.2 + 0.25;
     c = alb * (uSunCol.rgb / PI * s * (front * 0.75 + back * B.z * vec3(1.05, 1.1, 0.6)) + amb * 0.8);
   } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = nl > 0.0 && gl > -0.02 ? sunlight(vP, g, noise) : 0.0; if (cl == 7) nl = nl * 0.5 + 0.35;
-    vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 env = mirrored(r, rough * 6.0);
-    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + highlight(n, v, l, rough, f0) * uSunCol.rgb * s + env * envBrdf(f0, rough, nv) * ao * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); }
+    vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 share = envBrdf(f0, rough, nv), env = mirrored(r, rough * 6.0) * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); float dull = cl == 1 && PASS == 0 ? 0.3 : cl == 4 ? 0.45 : 1.0; // a dry road hardly shines, not even against the sun
+    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + (highlight(n, v, l, rough, f0) * uSunCol.rgb * s + env * share * ao) * dull; }
   if (uHaze.w > 0.0) c += alb * pow(vTint * vCol.rgb, vec3(2.2)) * uHaze.w * 0.02; if (uLamps.x > 0.5) c += alb * beams(vP, n); c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
 // depth only, for the shadow maps. uLight: from the world to the map
 export const CAST_VS = F + `
 layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform mat4 uLight; uniform vec3 uFrom; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS;
-void main() { ivec2 at = ivec2(int(aElement & 255u) * 3, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; vec4 q = uLight * vec4(aPos - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
+void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; vec4 q = uLight * vec4(aPos - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; uniform bool uHoles; void main() { if (uHoles) { int f = int(vE.w); vec2 uv = wrap(vUv, f, vS.xy); if ((f & 1) == 0 && layer(vE.x, uv, dFdx(vUv), dFdy(vUv)).a < 0.4) discard; } }`;
 // ---- what comes from the game's own polygon stream: cars, people, smoke. Corners: x and y in 640 x 480, z = 1 / w; normal seen from the camera
 const STREAM = `
@@ -67,9 +76,12 @@ export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; uniform boo
 export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
 uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
+uniform vec4 uCar[3], uShape[2]; uniform sampler2DArray uDetail; // from the camera's place to the car's: ahead, up, to the right; how far the car reaches back and ahead, half its width, height | places of the front and rear wheels along the car, across, 1: open racing car (cut into a nose, a middle and a tail)
+float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
+float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 void main() {
   vec4 k = uFlat ? fCol : vCol; if (uBase.a > 0.0) k.rgb = uBase.rgb; if (uMode.z == 0) k.a = 1.0; vec4 t = vec4(1.0);
-  if (uMode.x == 1) { t = texture(uTex, vUv); if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
+  if (uMode.x == 1) { t = texture(uTex, vUv); if (uKind == 0 && uMode.w == 0) { vec2 n = vec2(textureSize(uTex, 0)), dx = dFdx(vUv) * n, dy = dFdy(vUv) * n; float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)); if (lod < 1.5) { vec4 b = textureLod(uTex, vUv, 2.0) * 0.5 + textureLod(uTex, vUv, 3.0) * 0.5; float a = b.a; t.a = clamp((a - 0.47) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0); } } if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
   if (uHoles) { k.a = clamp((k.a - 0.5) / max(fwidth(k.a), 0.05) + 0.5, 0.0, 1.0); }
   vec3 alb = pow(k.rgb, vec3(2.2)), v = -normalize(vP), c;
   if (uKind == 6) { o = vec4(squeeze(alb * haze(vP).a * 1.6) * min(k.a * 1.2, 1.0), 0.0); return; } // lights: as bright in the picture as in the original, but the brighter what is behind them, the less they add to it, see mixing() in scene.js
@@ -84,8 +96,23 @@ void main() {
   if (uKind == 3) { float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.0); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp(0.45 + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + highlight(n, v, l, 0.12, vec3(0.05)) * sun; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
   bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
-  c = alb * (sun / PI * nl + amb) + (highlight(n, v, l, rough, f0) * sun + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up);
-  c = c * (1.0 - f) + mirrored(r, part ? 2.0 : 0.6) * f * up + highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat;
+  float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
+    vec3 L = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0))), G = vec3(dot(uCar[0].xyz, g), dot(uCar[1].xyz, g), dot(uCar[2].xyz, g)); float px = 0.5 * (length(dFdx(vP)) + length(dFdy(vP))), near = 1.0 - smoothstep(0.006, 0.02, px), high = uShape[0].w, across = abs(L.z); vec3 bent = vec3(0.0);
+    vec4 spots = texture(uDetail, vec3(L.x * 0.22, (L.y - across) * 0.45, 4)), fine = texture(uDetail, vec3(L.x * 0.9, (L.y - across) * 1.3, 4));
+    float dark = max(alb.r, max(alb.g, alb.b)); // black parts are made of carbon fibre
+    if (dark < 0.05 && dark - min(alb.r, min(alb.g, alb.b)) < 0.012 && px < 0.008) { vec2 q = (abs(G.y) > 0.6 ? L.xz : abs(G.z) > 0.6 ? L.xy : L.zy) / 0.011; vec2 i = floor(q); float over = mod(i.x + i.y, 4.0) < 2.0 ? 1.0 : -1.0, show = 1.0 - smoothstep(0.2, 0.62, px / 0.011); vec2 h = fract(q) - 0.5; bent += (over > 0.0 ? uCar[0].xyz * h.x : uCar[2].xyz * h.y) * 0.13 * show; alb += vec3(0.007, 0.0074, 0.0085) * (1.0 + over * 0.8 * show); f0 = mix(f0, vec3(0.055), show); }
+    // where nose, middle and tail meet: a gap, with fasteners on both sides
+    if (near > 0.0 && uShape[1].w > 0.5) { float slant = inversesqrt(max(1.0 - G.x * G.x, 0.04)); float s1 = abs(G.z) > 0.65 ? L.y : L.z; for (int i = 0; i < 2; i++) { float d = (L.x - (i == 0 ? uShape[1].x - 0.47 : uShape[1].y + 0.47)) * slant, gap = cover(d, 0.0032, px); alb *= 1.0 - 0.92 * gap * near; f *= 1.0 - gap * near; bent += uCar[0].xyz * clamp(d / 0.006, -1.0, 1.0) * cover(d, 0.008, px) * 0.35 * near; vec2 q = vec2(abs(d) - 0.03, (fract(s1 / 0.125) - 0.5) * 0.125); float pin = clamp((0.0075 - length(q)) / px + 0.5, 0.0, 1.0) * near; alb = mix(alb, vec3(0.10), pin); f0 = mix(f0, vec3(0.6), pin); f *= 1.0 - pin; }
+      // slits that let the air out above the wheels
+      vec2 q = vec2(L.x - (L.x > 0.5 * (uShape[1].x + uShape[1].y) ? uShape[1].x + 0.02 : uShape[1].y - 0.02), across - uShape[1].z); if (G.y > 0.55 && abs(q.x) < 0.17 && abs(q.y) < 0.12) { float in1 = clamp((0.105 - abs(q.y)) / px + 0.5, 0.0, 1.0) * clamp((0.15 - abs(q.x)) / px + 0.5, 0.0, 1.0), x = fract(q.x / 0.05 + 0.5) - 0.5, slit = cover((x + 0.12) * 0.05, 0.0085, px) * in1 * near; alb *= 1.0 - 0.95 * slit; f *= 1.0 - slit; f0 *= 1.0 - slit; bent += uCar[0].xyz * smoothstep(-0.05, 0.3, x) * smoothstep(0.5, 0.3, x) * 0.5 * in1 * near; } }
+    // dirt that the wheels throw up, rubber on the nose, soot at the tail
+    vec2 back = uShape[1].xy - L.x; vec2 spray = smoothstep(vec2(0.05), vec2(0.35), back) * smoothstep(vec2(1.5), vec2(0.4), back); float low = smoothstep(0.36, 0.05, L.y), dirt = max(low * 0.6, max(spray.x, spray.y) * smoothstep(0.62, 0.12, L.y) * step(0.3, abs(G.z))); dirt = max(dirt, smoothstep(-0.5, -0.9, G.x) * 0.45); dirt = clamp(dirt * (0.35 + 1.1 * spots.b) - 0.10 + 0.25 * (fine.b - 0.5) * dirt, 0.0, 1.0);
+    float speck = smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * near; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
+    // flakes of metal in the paint
+    if (px < 0.01 && dark > 0.03) { vec3 i = floor(L / 0.0035); float a = hash3(i), b = hash3(i + 17.0); vec3 m = normalize(n + (vec3(a, b, hash3(i + 31.0)) - 0.5) * 0.7); gleam = pow(max(dot(m, normalize(v + l)), 0.0), 900.0) * (1.0 - dirt) * (1.0 - smoothstep(0.0015, 0.007, px)) * 0.45; }
+    if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }
+  c = alb * (sun / PI * nl + amb) + (highlight(n, v, l, rough, f0) * sun + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up) + gleam * sun * (0.4 + alb) * 1.4;
+  c = c * (1.0 - f) + mirrored(r, level) * f * up + highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat;
   o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); }`;
 // ---- sky
 export const LOSS_FS = HEAD + AIR + `in vec2 uv; out vec4 o; void main() { float H = sqrt(R1 * R1 - R0 * R0), rho = H * uv.y, r = sqrt(rho * rho + R0 * R0), a = R1 - r, b = rho + H, d = a + uv.x * (b - a), mu = d == 0.0 ? 1.0 : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); vec3 t = vec3(0.0); float dt = d / 40.0; for (int i = 0; i < 40; i++) { float s = (float(i) + 0.5) * dt, h = sqrt(r * r + s * s + 2.0 * r * s * mu) - R0; vec3 ray, loss; float mie; air(h, ray, mie, loss); t += loss * dt; } o = vec4(exp(-t), 1.0); }`;
@@ -128,16 +155,16 @@ export const TONE = `
 // AgX after Troy Sobotka, polynomial by Benjamin Wrensch: bright colours fade to white as on film. Then a little more contrast and colour
 vec3 agx(vec3 c) { const mat3 A = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051, 0.0784335999999992, 0.878468636469772, 0.0784336, 0.0792237451477643, 0.0791661274605434, 0.879142973793104), B = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438, -0.0980208811401368, 1.15190312990417, -0.0980434501171241, -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
   c = clamp((log2(max(A * c, 1e-10)) + 12.47393) / 16.5, 0.0, 1.0); vec3 x2 = c * c, x4 = x2 * x2; c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-  c = pow(max(c, 0.0), vec3(1.22)); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = l + 1.28 * (c - l); return clamp(B * c, 0.0, 1.0); }
+  c = pow(max(c, 0.0), vec3(1.42)) * 1.1; float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = l + 1.34 * (c - l); c = B * c; return clamp(c - max(c - 0.8, 0.0) * 0.25, 0.0, 1.0); }
 `;
 export const FINAL_FS = F + TONE + `in vec2 uv; out vec4 o; uniform sampler2D uPicture, uBloom; uniform float uGlow, uGain;
 // from the size at which the scene was drawn to that of the screen: Catmull-Rom over 4 x 4 points, kept between the four nearest ones; then a little sharper
 vec3 enlarged(vec2 u) { vec2 n = vec2(textureSize(uPicture, 0)), x = u * n, c = floor(x - 0.5) + 0.5, f = x - c, w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w = w1 + w2, p0 = (c - 1.0) / n, p3 = (c + 2.0) / n, p = (c + w2 / w) / n;
   vec3 m = texture(uPicture, p).rgb, a = texture(uPicture, vec2(p.x, p0.y)).rgb, b = texture(uPicture, vec2(p0.x, p.y)).rgb, d = texture(uPicture, vec2(p3.x, p.y)).rgb, e = texture(uPicture, vec2(p.x, p3.y)).rgb; vec4 r = vec4(m, 1.0) * w.x * w.y + vec4(a, 1.0) * w.x * w0.y + vec4(b, 1.0) * w0.x * w.y + vec4(d, 1.0) * w3.x * w.y + vec4(e, 1.0) * w.x * w3.y; vec3 low = min(m, min(min(a, b), min(d, e))), high = max(m, max(max(a, b), max(d, e))); return clamp(r.rgb / r.a + (m * 4.0 - a - b - d - e) * uGain, low, high); }
-void main() { vec4 g = texture(uBloom, uv); vec3 c = unsqueeze(enlarged(uv)); c = mix(c, g.rgb, uGlow) * g.a; vec2 q = uv - 0.5; c *= 1.0 - dot(q, q) * 0.45; c = agx(c); c += (dither(gl_FragCoord.xy + 17.0) - 0.5) / 128.0; o = vec4(c, 1.0); }`;
+void main() { vec4 g = texture(uBloom, uv); vec3 c = unsqueeze(enlarged(uv)); c = mix(c, g.rgb, uGlow) * g.a; vec2 q = uv - 0.5; c *= 1.0 - dot(q, q) * 0.45; c = agx(c * 1.7); c += (dither(gl_FragCoord.xy + 17.0) - 0.5) / 128.0; o = vec4(c, 1.0); }`;
 
 // ---- things near and far at half size, for the shade in corners and for soft smoke
-export const NEAR_VS = F + PLACE + `layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS; void main() { ivec2 at = ivec2(int(aElement & 255u) * 3, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; gl_Position = clip(aPos - uEye.xyz); }`;
+export const NEAR_VS = F + PLACE + `layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS; void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; gl_Position = clip(aPos - uEye.xyz); }`;
 export const CAR_NEAR_VS = F + PLACE + STREAM + `out vec2 vUv; void main() { vUv = aUv; gl_Position = clip(place()); }`;
 // after Jimenez et al., "Practical Realtime Strategies for Accurate Indirect Occlusion": how far the sky is covered by what is near, along two lines through each point
 export const CORNER_FS = F + `in vec2 uv; out vec4 o; uniform sampler2D uNear; vec3 at(vec2 u) { float z = uProj.z / max(NEAR(textureLod(uNear, u, 0.0)).r, 1e-7); return vec3((u * 2.0 - 1.0) / uProj.xy, 1.0) * z; }
@@ -148,7 +175,7 @@ void main() { vec2 px = uSize.zw * 2.0; vec3 P = at(uv); if (P.z > 160.0) { o = 
 export const SMOOTH_FS = F + `in vec2 uv; out vec4 o; uniform sampler2D uRaw, uNear; void main() { ivec2 c = ivec2(gl_FragCoord.xy), m = textureSize(uRaw, 0) - 1; float z = uProj.z / max(NEAR(texelFetch(uNear, c, 0)).r, 1e-7), s = 0.0, w = 0.0; for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) { ivec2 q = clamp(c + ivec2(x, y), ivec2(0), m); float d = uProj.z / max(NEAR(texelFetch(uNear, q, 0)).r, 1e-7), k = max(0.02, 1.0 - abs(d / z - 1.0) * 24.0); s += texelFetch(uRaw, q, 0).r * k; w += k; } o = vec4(s / w); }`;
 // ---- surroundings as the car's paint mirrors them: the track once more, simply lit, on the sides of a cube
 export const MIRROR_VS = F + `layout(location = 0) in vec3 aPos; layout(location = 1) in vec4 aNormal; layout(location = 2) in vec4 aCol; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform sampler2D uElements; uniform vec3 uFrom; uniform int uFace; out vec3 vP, vN; out vec2 vUv; flat out vec4 vE, vS;
-void main() { ivec2 at = ivec2(int(aElement & 255u) * 3, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vUv = aUv; vec3 d = aPos - uFrom; vec3 q = uFace == 0 ? vec3(-d.z, -d.y, d.x) : uFace == 1 ? vec3(d.z, -d.y, -d.x) : uFace == 2 ? vec3(d.x, d.z, d.y) : uFace == 3 ? vec3(d.x, -d.z, -d.y) : uFace == 4 ? vec3(d.x, -d.y, d.z) : vec3(-d.x, -d.y, -d.z); const float n = 0.4; q.xy *= ${(1 - 4 / SIDE).toFixed(6)}; gl_Position = vec4(q.xy, uProj.w > 0.5 ? n : q.z - 2.0 * n, q.z); }`;
+void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vUv = aUv; vec3 d = aPos - uFrom; vec3 q = uFace == 0 ? vec3(-d.z, -d.y, d.x) : uFace == 1 ? vec3(d.z, -d.y, -d.x) : uFace == 2 ? vec3(d.x, d.z, d.y) : uFace == 3 ? vec3(d.x, -d.z, -d.y) : uFace == 4 ? vec3(d.x, -d.y, d.z) : vec3(-d.x, -d.y, -d.z); const float n = 0.4; q.xy *= ${(1 - 4 / SIDE).toFixed(6)}; gl_Position = vec4(q.xy, uProj.w > 0.5 ? n : q.z - 2.0 * n, q.z); }`;
 export const MIRROR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND.replace(MIRRORS, '').replace('corner()', '1.0').replace(/uniform sampler2D uOcclusion.*\nfloat corner.*\n/, '') + TEXTURES + `in vec3 vP, vN; in vec2 vUv; flat in vec4 vE, vS; layout(location = 0) out vec4 o; uniform bool uHoles; void main() { int f = int(vE.w); vec2 uv = wrap(vUv, f, vS.xy); vec4 t = layer(uHaze.w > 0.5 ? vE.y : vE.x, uv, dFdx(vUv) * 1.5, dFdy(vUv) * 1.5); if (uHoles && (f & 1) == 0 && t.a < 0.5) discard; vec3 n = normalize(vN); float open, s = sunlight(vP, n, 0.5); vec3 c = t.rgb * (uSunCol.rgb / PI * s * clamp(int(vE.z) == 6 ? 0.55 : abs(dot(n, uSun.xyz)), 0.0, 1.0) + around(vP, n.y < -0.3 ? -n : n, open)); if (vE.y != vE.x) c += t.rgb * smoothstep(0.08, 0.5, lum(t.rgb)) * uHaze.w * 0.22; if (uLamps.x > 0.5) c += t.rgb * beams(vP, n); o = vec4(hazed(c, vP), 1.0); }`;
 // ---- glow around bright things: the picture made smaller three times by 4, then put together again; and light that the air scatters between shadows
 export const SMALL_FS = F + `in vec2 uv; out vec4 o; uniform sampler2D uSource; uniform bool uFirst; vec3 get(vec2 u) { vec3 c = textureLod(uSource, u, 0.0).rgb; if (uFirst) { c = unsqueeze(c); c /= 1.0 + lum(c) * 0.04; } return c; }
