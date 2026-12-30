@@ -68,11 +68,11 @@ uniform sampler2DArrayShadow uShadowMap; uniform sampler2D uCloudShade;
 float soft(vec3 c, float layer) { const float S = 2048.0; vec2 uv = c.xy * S, b = floor(uv + 0.5); vec2 st = uv + 0.5 - b; b = (b - 0.5) / S; const float T = 1.0 / S;
   vec3 w0 = vec3(4.0 - 3.0 * st.x, 7.0, 1.0 + 3.0 * st.x), u = vec3((3.0 - 2.0 * st.x) / w0.x - 2.0, (3.0 + st.x) / 7.0, st.x / w0.z + 2.0) * T, w1 = vec3(4.0 - 3.0 * st.y, 7.0, 1.0 + 3.0 * st.y), v = vec3((3.0 - 2.0 * st.y) / w1.x - 2.0, (3.0 + st.y) / 7.0, st.y / w1.z + 2.0) * T;
   float s = 0.0; for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) s += w0[i] * w1[j] * texture(uShadowMap, vec4(b + vec2(u[i], v[j]), layer, c.z)); return s / 144.0; }
-// p: relative to the camera, n: surface normal, both in the world; noise mixes neighbouring maps where they meet
-float bySun(vec3 p, vec3 n, float noise) { float slope = clamp(1.0 - dot(n, uSun.xyz), 0.0, 1.0);
-  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495 - 0.03 * noise) continue; if (c.z <= 0.0 || c.z >= 1.0) return 1.0; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; return soft(c, float(k)); }
-  return 1.0; }
-float sunlight(vec3 p, vec3 n, float noise) { float s = bySun(p, n, noise); if (s > 0.0) s *= mix(1.0, textureLod(uCloudShade, (p.xz + uEye.xz + uDome.yz) / 9000.0 + 0.5, 0.0).r, uSunCol.w); return s; }
+// p: relative to the camera, n: surface normal, both in the world. Towards its rim each map gives way to the next one little by little: the edge of the sharp one moves along with the car, and must not be seen
+float bySun(vec3 p, vec3 n) { float slope = clamp(1.0 - dot(n, uSun.xyz), 0.0, 1.0), sum = 0.0, left = 1.0;
+  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.24 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }
+  return sum + left; }
+float sunlight(vec3 p, vec3 n) { float s = bySun(p, n); if (s > 0.0) s *= mix(1.0, textureLod(uCloudShade, (p.xz + uEye.xz + uDome.yz) / 9000.0 + 0.5, 0.0).r, uSunCol.w); return s; }
 `;
 // ---- light on a surface
 export const LIGHT = `
