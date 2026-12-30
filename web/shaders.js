@@ -2,15 +2,17 @@
 import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js';
 export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
+export const BEAMS = `
+// lights of the cars: two beams of the player's car, one of each car nearby, red light behind them
+vec3 beams(vec3 p, vec3 n) { vec3 c = vec3(0.0); int k = int(uLamps.x); for (int i = 0; i < k; i++) { vec4 at = uLamp[i * 3], to = uLamp[i * 3 + 1]; vec3 d = p - at.xyz; float r2 = dot(d, d); if (r2 > at.w * at.w) continue; float r = sqrt(r2); d /= r; float f = clamp(dot(n, -d) * 0.9 + 0.1, 0.0, 1.0) * sq(1.0 - r / at.w) / (r2 + (to.w == 1.0 ? 170.0 : to.w == 1.25 ? 600.0 : to.w > 1.5 ? 4.0 : 1.5)); if (to.w > 1.5) f *= smoothstep(-0.1, 0.95, dot(d, to.xyz)); else if (to.w > 0.5) { float m = dot(d, to.xyz); f *= smoothstep(0.86, 0.998, m) * 0.9 + 0.1 * smoothstep(0.5, 0.95, m); } c += uLamp[i * 3 + 2].rgb * f; } return c / PI; }
+`;
 export const AROUND = VOLUME + MIRRORS + `
 #define CORNER corner()
 
 uniform sampler2D uOcclusion, uNear; // shade in corners, worked out at half the size of the picture; how far away things are there
 float corner() { vec2 q = gl_FragCoord.xy * 0.5 - 0.5; ivec2 c = ivec2(floor(q)), m = textureSize(uNear, 0) - 1; vec2 f = q - vec2(c); vec4 a, d, k = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) + 0.02; for (int i = 0; i < 4; i++) { ivec2 e = clamp(c + ivec2(i & 1, i >> 1), ivec2(0), m); a[i] = texelFetch(uOcclusion, e, 0).r; d[i] = uProj.z / max(NEAR(texelFetch(uNear, e, 0).r), 1e-7); } vec4 w = k / (0.01 + abs(d * gl_FragCoord.w - 1.0)); return dot(a, w) / dot(w, vec4(1.0)); }
 vec3 around(vec3 p, vec3 n, out float open) { vec3 c = cell(p); open = skyShare(textureLod(uVolumeMap, c, 0.0), n); vec3 e = ambient(n) * mix(vec3(0.16, 0.14, 0.12), vec3(1.0), open); if (uHaze.w > 0.0) e += textureLod(uLampMap, c, 0.0).rgb * uHaze.w * (0.55 + 0.45 * n.y); open *= CORNER; return e * CORNER; }
-// lights of the cars: two beams of the player's car, one of each car nearby, red light behind them
-vec3 beams(vec3 p, vec3 n) { vec3 c = vec3(0.0); int k = int(uLamps.x); for (int i = 0; i < k; i++) { vec4 at = uLamp[i * 3], to = uLamp[i * 3 + 1]; vec3 d = p - at.xyz; float r2 = dot(d, d); if (r2 > at.w * at.w) continue; float r = sqrt(r2); d /= r; float f = clamp(dot(n, -d) * 0.9 + 0.1, 0.0, 1.0) * sq(1.0 - r / at.w) / (r2 + (to.w == 1.0 ? 170.0 : to.w == 1.25 ? 600.0 : to.w > 1.5 ? 4.0 : 1.5)); if (to.w > 1.5) f *= smoothstep(-0.1, 0.95, dot(d, to.xyz)); else if (to.w > 0.5) { float m = dot(d, to.xyz); f *= smoothstep(0.86, 0.998, m) * 0.9 + 0.1 * smoothstep(0.5, 0.95, m); } c += uLamp[i * 3 + 2].rgb * f; } return c / PI; }
-`;
+${BEAMS}`;
 // ---- materials. Classes: see materials.js. Two rows per class: roughness, reflectance, layer of the detail texture (-1: none), repeats of it per metre | strength of its bumps, of its shades, light that shines through, coat
 
 export const MATERIALS = `
