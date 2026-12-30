@@ -86,8 +86,8 @@ export class Scene extends Renderer {
     // the light: the sun, or at night the moon
     const { L, light, night, byMoon, lit, sun, power } = this.lightOf(s);
     const air = { y: sun[1] < -0.06 ? Math.max(sun[1], -0.3) : sun[1], power, night }, cascades = this.fit(cam, L), eye0 = this.lastEye; this.constants(pic, cam, cars, L, light, night, byMoon, cascades);
-    // the very first picture: the clouds need the light of the sky, so the sky is made once without them
-    if (this.skyAt === null) { this.sky(air); this.skyAt = null; this.lastEye = eye0; this.constants(pic, cam, cars, L, light, night, byMoon, cascades); }
+    // the first picture of a race: the clouds need the light of the sky, so the sky is made once without them
+    if (this.skyAt === null || this.clouds.next < 0) { if (this.clouds.next < 0) this.clouds.clear(); this.skyAt = null; this.sky(air); this.skyAt = null; this.lastEye = eye0; this.constants(pic, cam, cars, L, light, night, byMoon, cascades); }
     this.sort(pic); this.wheels?.find(pic, this.lists3, cars, cam, this.time); gl.depthMask(true); gl.colorMask(true, true, true, true);
     this.mark?.('clouds'); if (turn < 0 || turn === 1) this.clouds.update(lit(2.2), L); this.mark?.('sky'); if (turn < 0 || turn === 3) this.sky(air);
     const seen = this.view(cam); this.game = [1 / cam.px, 1 / cam.py, 1 / cam.w, 0];
