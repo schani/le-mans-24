@@ -1,5 +1,5 @@
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
-import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { WEAR } from './wear.js';
+import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { ROOMS } from './rooms.js'; import { WEAR } from './wear.js';
 export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
 export const BEAMS = `
@@ -34,7 +34,7 @@ vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c =
 vec2 level(float id, vec2 dx, vec2 dy) { float S = float(256 << (int(id) >> 9)); dx *= S; dy *= S; float a = dot(dx, dx), b = dot(dy, dy); vec2 far = abs(a > b ? dx : dy); a = sqrt(max(max(a, b), 1e-9)); return S / (exp2(ceil(max(0.0, log2(max(a / 16.0, abs(dx.x * dy.y - dx.y * dy.x) / a)) + 0.2))) + far); }
 vec2 wrap(vec2 uv, int f, vec2 size) { vec2 h = min(0.5 / size, 0.5); if ((f & 10) != 0) uv.x = clamp((f & 2) != 0 ? uv.x : 1.0 - abs(1.0 - mod(uv.x, 2.0)), h.x, 1.0 - h.x); if ((f & 20) != 0) uv.y = clamp((f & 4) != 0 ? uv.y : 1.0 - abs(1.0 - mod(uv.y, 2.0)), h.y, 1.0 - h.y); return uv; }
 `;
-export const TRACK_FS = F + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + `
+export const TRACK_FS = F + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
@@ -70,15 +70,16 @@ void main() {
     float run = textureLod(uDetail, vec3(vLine * vec2(1.4, 14.0 / 270.0), 4), max(lod, 0.0)).b, rub = smoothstep(0.30, 0.72, run + 0.22 * k - 0.05 * max(abs(vLine.x) - 4.0, 0.0)), chip = smoothstep(0.60, 0.72, textureLod(uDetail, vec3(w.xz * 0.9, 4), lod + 1.0).b * 0.6 + textureLod(uDetail, vec3(w.zx * 3.1, 3), lod + 3.0).z * 0.45);
     alb = mix(alb, vec3(0.19, 0.185, 0.175), 0.75 * chip); alb *= 1.0 - 0.62 * rub; alb *= 1.0 - 0.22 * rib * (0.5 - 0.5 * sin(turn)); n = normalize(n + way * 0.32 * rib * cos(turn)); }
   if (cl == 7 && vR.x > 0.5) { vec3 w = vP + mod(uEye.xyz, 320.0); vec4 e = textureLod(uDetail, vec3((abs(g.x) > abs(g.z) ? w.zy : w.xy) * 0.21, 3), log2(max(d * 0.35, 1.0))); alb = vec3(0.30, 0.295, 0.285) * (0.55 + 0.9 * e.z) * (0.45 + 0.55 * smoothstep(0.0, 0.5, fract(vUv.y * -2.0))); } // steps of a stand: the people on them are drawn by crowd.js
-  float pane = 0.0; if (cl == 10 && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L); pane = clamp(pane, 0.0, 1.0); vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
+  Pane W; bool room = PASS < 2 && (flags & 64) != 0 && window(vUv, dFdx(vUv), dFdy(vUv), vP, dFdx(vP), dFdy(vP), g, uSun.xyz, flags, int(vR.x), int(vR.y), vR.z, uHaze.w, W); if (room) { float solid = W.is * (1.0 - W.glass), glass = W.is * W.glass; lit *= 1.0 - W.is; alb = mix(alb, W.alb, W.is) * (1.0 - glass); n = normalize(mix(n, W.n, W.is)); rough = mix(mix(rough, 0.55, W.is), 0.03, glass); f0 = mix(f0, vec3(0.055), glass); ao = mix(ao, 1.0, W.is); } // (see rooms.js)
+  float pane = 0.0; if (cl == 10 && !room && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L); pane = clamp(pane, 0.0, 1.0); vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
   if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
     if (vR.x > 0.5) alb *= 0.75;
     vec3 r = normalize(vec3(n.x, 0.35, n.z) + vec3(0, 0.4, 0)); float s = vR.x > 0.5 ? 0.15 : sunlight(vP + l * 7.0, vec3(0, 1, 0)), front = clamp(dot(r, l) * 0.6 + 0.4, 0.0, 1.0), back = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 1.2 + 0.25;
     c = alb * (uSunCol.rgb / PI * s * (front * 0.75 + back * B.z * vec3(1.05, 1.1, 0.6)) + amb * 0.8);
-  } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = nl > 0.0 && gl > -0.02 ? sunlight(vP, g) : 0.0; if (cl == 7) nl = nl * 0.5 + 0.35;
+  } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = (nl > 0.0 || room) && gl > -0.02 ? sunlight(vP, g) : 0.0; if (room) nl *= mix(1.0, W.lit, W.is); if (cl == 7) nl = nl * 0.5 + 0.35;
     vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 share = envBrdf(f0, rough, nv), env = mirrored(r, rough * 6.0) * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); float dull = cl == 1 && PASS == 0 ? 0.3 : cl == 4 ? 0.45 : cl == 9 ? 0.3 : 1.0; // a dry road hardly shines, not even against the sun
-    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + (highlight(n, v, l, rough, f0) * uSunCol.rgb * s + env * share * ao) * dull; }
+    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + (highlight(n, v, l, rough, f0) * uSunCol.rgb * s + env * share * ao) * dull; if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w)); }
   if (uHaze.w > 0.0) c += alb * pow(vTint * vCol.rgb, vec3(2.2)) * uHaze.w * 0.02; if (uLamps.x > 0.5) c += alb * beams(vP, n); c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
 // depth only, for the shadow maps. uLight: from the world to the map
 export const CAST_VS = F + `
