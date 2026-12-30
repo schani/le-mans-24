@@ -16,6 +16,8 @@ const KNOWN = { // eight digits for each texture
   tyre: '79f265f4112aed18966880fde705f44ea35d3e0cdc508e481d0364b41fd35624e8f1e24415111f91c7331760',
   water: 'e48c7e11' };
 const table = new Map(); for (const c in KNOWN) for (let i = 0; i < KNOWN[c].length; i += 8) table.set(parseInt(KNOWN[c].slice(i, i + 8), 16), CLASSES.indexOf(c));
+// beds of gravel beside the road, among the textures of the class soil
+export const GRAVEL = new Set(['4bf9c8d6', 'f7056850', 'dfdac5a3', '95834cb7', '4c528d54', 'c6d6d07f', '5f61ff29', '35891087'].map(x => parseInt(x, 16)));
 // class of a texture (print: its fingerprint, taken before anything was done to it); one that is not in the table is judged by its colour and by how the surface lies (up: 1 for level ground)
 export function material(px, { holes, up, mean: [r, g, b], print }) { const k = table.get(print ?? fingerprint(px)); if (k !== undefined) return k; if (holes) return g > r * 0.98 && g > b ? 6 : 8; if (up < 0.7) return 0; const grey = Math.max(r, g, b) - Math.min(r, g, b) < 0.09; return grey ? 1 : g >= r ? 2 : 3; }
 // Is this the asphalt of the race track itself? 0: no, otherwise which side of the texture has the line: 1: u = 0, 2: u = 1, 3: v = 0, 4: v = 1. On every circuit its texture has a painted white line along one side; paddocks, run-off areas and most roads for the service cars have none
