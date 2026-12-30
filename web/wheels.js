@@ -55,49 +55,205 @@ function shape(n) { const V = [], I = [], ring = (P, part, smooth = true) => { c
   { const A = [0.35, 1.25], k = 6, lo = 0.44, hi = 0.885, z = 0.42, face = (P, N) => { const f = V.length / 7; P.forEach(([r, y, t]) => V.push(r, y, t, 5, ...N)); I.push(f, f + 1, f + 2, f + 2, f + 1, f + 3); }; for (let i = 0; i < k; i++) { const a = A[0] + (A[1] - A[0]) * i / k, b = A[0] + (A[1] - A[0]) * (i + 1) / k; face([[lo + 0.05, z, a], [hi - 0.03, z, a], [lo + 0.05, z, b], [hi - 0.03, z, b]], [0, 1, 0]); face([[hi - 0.03, z, a], [hi, z - 0.06, a], [hi - 0.03, z, b], [hi, z - 0.06, b]], [0.7, 0.7, 0]); face([[hi, z - 0.06, a], [hi, 0, a], [hi, z - 0.06, b], [hi, 0, b]], [1, 0, 0]); face([[lo + 0.05, z, a], [lo, z - 0.06, a], [lo + 0.05, z, b], [lo, z - 0.06, b]], [-0.7, 0.7, 0]); face([[lo, z - 0.06, a], [lo, 0.29, a], [lo, z - 0.06, b], [lo, 0.29, b]], [-1, 0, 0]); } for (const [t, s] of [[A[0], -1], [A[1], 1]]) face([[lo + 0.03, z, t], [hi - 0.02, z, t], [lo, 0.29, t], [hi, 0.29, t]], [0, 0, s]); }
   const solid = I.length; for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.16 * q * q - s * 0.038; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.32 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
 export class Wheels {
-  constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = [];
+  constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];
     const A = shape(64), B = shape(28); this.parts = [A, B].map((x, k) => ({ solid: x.solid, spokes: x.I.length - x.solid, first: k ? A.I.length : 0 })); const add = A.V.length / 7; this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...A.V, ...B.V]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([...A.I, ...B.I.map(i => i + add)]), gl.STATIC_DRAW); this.at = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);
     // what is written on the tyres
     const c = new OffscreenCanvas(2048, 128), x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 2048, 128); x.fillStyle = '#fff'; x.textBaseline = 'middle'; const put = (t, font, at, wide) => { x.font = font; x.save(); x.translate(at, 68); x.scale(wide / x.measureText(t).width, 1); x.fillText(t, 0, 0); x.restore(); }; put('LE MANS 24', 'italic 900 118px Arial, Helvetica, sans-serif', 60, 1080); put('RACING SLICK', '700 62px Arial, Helvetica, sans-serif', 1330, 480); x.fillRect(1235, 30, 10, 74); x.fillRect(1905, 30, 10, 74); this.letters = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.texStorage2D(gl.TEXTURE_2D, 12, gl.R8, 2048, 128); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); if (s.aniso) gl.texParameterf(gl.TEXTURE_2D, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.bindTexture(gl.TEXTURE_2D, null); }
   // finds the wheels in the picture; marks what they replace (`skip` in the lists of scene.js)
-  find(pic, lists, cars, cam, time) { const R = pic.recs, C = pic.corners, X = this.floats?.buffer === C.buffer && this.floats.byteOffset === C.byteOffset && this.floats.length === C.length ? this.floats : this.floats = new Float32Array(C.buffer, C.byteOffset, C.length), { M } = cam, gx = 1 / cam.px, gy = 1 / cam.py, gz = 1 / cam.w, idx = pic.idx; this.list.length = 0; this.frames = null; const near = cars.filter(c => c.d < FAR); if (!near.length) return; const ids = new Map(near.map(c => [c.id, c]));
-    const P = i => { const q = i * 8, w = gz / Math.max(X[q + 2], 1e-9), a = (X[q] / 320 - 1) * w * gx, b = (1 - X[q + 1] / 240) * w * gy; return [M[0] * a + M[1] * b + M[2] * w, M[3] * a + M[4] * b + M[5] * w, M[6] * a + M[7] * b + M[8] * w]; }, all = [], sign = q => { const f = R[q + 4]; let h = R[q + 5]; for (let k = 0; k < 3; k++) { const i = idx[f + k] * 8; h = Math.imul(h ^ C[i + 3], 0x01000193) ^ C[i + 4]; } return h; }, seen = new Map();
-    for (const list of [lists.solid, lists.glass]) for (const r of list) if (r.c === 2 || r.c === 4) { const t = R[r.q + 10] & 0x1fffff; if (t === TABLES[0] || t === TABLES[1]) all.push(r); } this.round = (this.round ?? 0) + 1;
+  find(pic, lists, cars, cam, time) {
+    const R = pic.recs, C = pic.corners, X = this.floats?.buffer === C.buffer && this.floats.byteOffset === C.byteOffset && this.floats.length === C.length ? this.floats : this.floats = new Float32Array(C.buffer, C.byteOffset, C.length);
+    const M = cam.M, m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8], gx = 1 / cam.px, gy = 1 / cam.py, gz = 1 / cam.w, idx = pic.idx;
+    this.n = 0; this.frames = null;
+    const near = this._near; near.length = 0;
+    const ids = this._ids; ids.clear();
+    for (let i = 0, L = cars.length; i < L; i++) { const c = cars[i]; if (c.d < FAR) { near.push(c); ids.set(c.id, c); } }
+    if (!near.length) return;
+    const P = i => { const q = i * 8, w = gz / Math.max(X[q + 2], 1e-9), a = (X[q] / 320 - 1) * w * gx, b = (1 - X[q + 1] / 240) * w * gy; return [m0 * a + m1 * b + m2 * w, m3 * a + m4 * b + m5 * w, m6 * a + m7 * b + m8 * w]; };
+    const all = this._all; all.length = 0;
+    for (let li = 0; li < 2; li++) { const list = li ? lists.glass : lists.solid; for (let i = 0, L = list.length; i < L; i++) { const r = list[i]; if (r.c === 2 || r.c === 4) { const t = R[r.q + 10] & 0x1fffff; if (t === TABLES[0] || t === TABLES[1]) all.push(r); } } }
+    this.round = (this.round ?? 0) + 1;
+    const seen = this._seen, seenList = this._seenList, laterR = this._laterR, laterK = this._laterK, laterS = this._laterS, laterO = this._laterO;
+    seen.clear(); seenList.length = 0; let nl = 0;
     // tyres first; what turns out to be nothing is looked at again after a while only
-    const later = []; for (const r of all) { const { q } = r, key = R[q + 11] * 4096 + R[q + 5], sig = sign(q); let k = this.known.get(key); if (!k || k.sig !== sig || k.until < this.round) { k = this.study(r, pic, P, near); if (k === undefined) { later.push([r, key, sig]); continue; } k.sig = sig; k.until = 1e12; this.known.set(key, k); } if (k.tyre) { const w = this.follow(k, q, pic, P, near, cam, time); if (w) { r.skip = true; seen.set(k, w); } } else later.push([r, key, sig, k]); }
+    for (let i = 0, L = all.length; i < L; i++) {
+      const r = all[i], q = r.q, n = R[q + 5], key = R[q + 11] * 4096 + n, f = R[q + 4];
+      let sig = n;
+      const i0 = idx[f] * 8, i1 = idx[f + 1] * 8, i2 = idx[f + 2] * 8;
+      sig = Math.imul(sig ^ C[i0 + 3], 0x01000193) ^ C[i0 + 4];
+      sig = Math.imul(sig ^ C[i1 + 3], 0x01000193) ^ C[i1 + 4];
+      sig = Math.imul(sig ^ C[i2 + 3], 0x01000193) ^ C[i2 + 4];
+      let k = this.known.get(key);
+      if (!k || k.sig !== sig || k.until < this.round) {
+        k = this.study(r, pic, P, near);
+        if (k === undefined) { laterR[nl] = r; laterK[nl] = key; laterS[nl] = sig; laterO[nl] = null; nl++; continue; }
+        k.sig = sig; k.until = 1e12; this.known.set(key, k);
+      }
+      if (k.tyre) {
+        const w = this.follow(k, q, pic, X, M, gx, gy, gz, near, cam, time);
+        if (w) { r.skip = true; seen.set(k, w); seenList.push(w); }
+      } else { laterR[nl] = r; laterK[nl] = key; laterS[nl] = sig; laterO[nl] = k; nl++; }
+    }
     // then what belongs to them
-    for (const [r, key, sig, old] of later) { let k = old; if (!k) { k = this.belongs(r, pic, P, seen); k.sig = sig; k.until = k.of ? 1e12 : this.round + 90 + (key & 63); this.known.set(key, k); } if (k.of && seen.has(k.of)) r.skip = true; } this.measure(pic, lists, ids, cam, P); if (this.known.size > 4000) this.known.clear(); this.list.sort((a, b) => a.d - b.d); }
+    for (let i = 0; i < nl; i++) {
+      const r = laterR[i]; let k = laterO[i];
+      if (!k) { const key = laterK[i]; k = this.belongs(r, pic, X, M, gx, gy, gz, P, seenList); k.sig = laterS[i]; k.until = k.of ? 1e12 : this.round + 90 + (key & 63); this.known.set(key, k); }
+      if (k.of && seen.has(k.of)) r.skip = true;
+    }
+    this.measure(pic, lists, ids, cam, X, M, gx, gy, gz);
+    if (this.known.size > 4000) this.known.clear();
+    const order = this._order; order.length = this.n;
+    for (let i = 0; i < this.n; i++) order[i] = this.list[i];
+    order.sort((a, b) => a.d - b.d);
+  }
   // looks at a new object: a tyre? undefined: may be part of one
   study({ q, t }, pic, P, near) { const R = pic.recs, n = R[q + 5], f = R[q + 4]; if (t !== 4 || n < 120 || n > 1200) return undefined; const idx = pic.idx.subarray(f, f + n), set = [...new Set(idx)], V = new Map(set.map(i => [i, P(i)])), mid = [0, 1, 2].map(k => set.reduce((a, i) => a + V.get(i)[k], 0) / set.length); let car = null, best = 3.2; for (const c of near) { const d = Math.hypot(...sub(c.at, mid)); if (d < best) { best = d; car = c; } } if (!car) return undefined; const off = dot(sub(mid, car.at), car.right), side = Math.sign(off); if (Math.abs(off) < 0.4) return undefined;
     let a = [0, 0, 0]; for (let k = 0; k < n; k += 3) { const A = V.get(idx[k]), m = cross(sub(V.get(idx[k + 1]), A), sub(V.get(idx[k + 2]), A)), l = Math.hypot(...m) || 1, z = dot(m, car.right) / l; if (Math.abs(z) > 0.7) { const s = Math.sign(z) * side; a = [a[0] + m[0] * s, a[1] + m[1] * s, a[2] + m[2] * s]; } } if (!Math.hypot(...a)) return undefined; a = unit(a); const e1 = unit(sub(car.ahead, a.map(x => x * dot(car.ahead, a)))), e2 = cross(a, e1), L = set.map(i => { const p = sub(V.get(i), mid); return { i, x: dot(p, e1), y: dot(p, e2), z: dot(p, a) }; });
     let cx = 0, cy = 0; for (let k = 0; k < 8; k++) { const w = k * Math.PI / 8, c = Math.cos(w), s = Math.sin(w), D = L.map(p => p.x * c + p.y * s), m = (Math.max(...D) + Math.min(...D)) / 2; cx += m * c / 4; cy += m * s / 4; } for (const p of L) { p.x -= cx; p.y -= cy; p.r = Math.hypot(p.x, p.y); } const big = Math.max(...L.map(p => p.r)), rim = L.filter(p => p.r > big * 0.85), z0 = Math.min(...rim.map(p => p.z)), z1 = Math.max(...rim.map(p => p.z)), H = (z1 - z0) / 2; if (big < 0.24 || big > 0.48 || H < 0.08 || H > 0.28) return undefined; const zc = (z0 + z1) / 2; for (const p of L) p.z -= zc; const inner = Math.min(...L.filter(p => p.z > 0.3 * H).map(p => p.r));
     // three corners far from each other tell later where the wheel is
     const A = L.reduce((b, p) => p.r > b.r ? p : b), D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), B = L.reduce((b, p) => D(p, A) > D(b, A) ? p : b, A), area = p => Math.hypot(...cross([B.x - A.x, B.y - A.y, B.z - A.z], [p.x - A.x, p.y - A.y, p.z - A.z])), E = L.reduce((b, p) => area(p) > area(b) ? p : b, A), at = p => idx.indexOf(p.i), v = p => [p.x, p.y, p.z];
-    return { tyre: true, corners: [A, B, E].map(at), a: v(A), base: base3(v(A), v(B), v(E)), long: D(A, B), R: big, H, rim: inner > big * 0.45 && inner < big * 0.86 ? inner : big * 0.7, side, front: dot(sub(mid, car.at), car.ahead) > 0, car: car.id }; }
+    const b3 = base3(v(A), v(B), v(E));
+    return { tyre: true, c0: idx.indexOf(A.i), c1: idx.indexOf(B.i), c2: idx.indexOf(E.i), ax: A.x, ay: A.y, az: A.z, b0x: b3[0][0], b0y: b3[0][1], b0z: b3[0][2], b1x: b3[1][0], b1y: b3[1][1], b1z: b3[1][2], b2x: b3[2][0], b2y: b3[2][1], b2z: b3[2][2], long: D(A, B), R: big, R106_2: (big * 1.06) ** 2, H, Hlim: H * 1.35 + 0.03, rim: inner > big * 0.45 && inner < big * 0.86 ? inner : big * 0.7, side, front: dot(sub(mid, car.at), car.ahead) > 0, car: car.id, heat: 0, speed: 0, spin: 0, brake: 0, hasLast: false, lx: 0, ly: 0, lz: 0, la: 0, lt: 0 }; }
   // where a known tyre is now
-  follow(k, q, pic, P, near, cam, time) { if (this.list.length >= MOST) return null; const f = pic.recs[q + 4], [A, B, E] = k.corners.map(i => P(pic.idx[f + i])); if (Math.abs(Math.hypot(...sub(A, B)) - k.long) > 0.02) { k.sig = null; return null; } const f3 = base3(A, B, E), turn = v => { const l = k.base.map(b => dot(b, v)); return [0, 1, 2].map(i => f3[0][i] * l[0] + f3[1][i] * l[1] + f3[2][i] * l[2]); }, C = sub(A, turn(k.a)), axis = turn([0, 0, 1]), first = turn([1, 0, 0]), d = Math.hypot(...C); if (d > FAR) return null; const car = near.reduce((b, c) => Math.hypot(...sub(c.at, C)) < Math.hypot(...sub(b.at, C)) ? c : b), up = car.up, e2 = unit(sub(up, axis.map(x => x * dot(up, axis)))), e1 = cross(axis, e2), angle = Math.atan2(dot(first, e2), dot(first, e1));
+  follow(k, q, pic, X, M, gx, gy, gz, near, cam, time) {
+    if (this.n >= MOST) return null;
+    const f = pic.recs[q + 4], idx = pic.idx, m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8];
+    let p = idx[f + k.c0] * 8, ww = gz / Math.max(X[p + 2], 1e-9), pa = (X[p] / 320 - 1) * ww * gx, pb = (1 - X[p + 1] / 240) * ww * gy;
+    const Ax = m0 * pa + m1 * pb + m2 * ww, Ay = m3 * pa + m4 * pb + m5 * ww, Az = m6 * pa + m7 * pb + m8 * ww;
+    p = idx[f + k.c1] * 8; ww = gz / Math.max(X[p + 2], 1e-9); pa = (X[p] / 320 - 1) * ww * gx; pb = (1 - X[p + 1] / 240) * ww * gy;
+    const Bx = m0 * pa + m1 * pb + m2 * ww, By = m3 * pa + m4 * pb + m5 * ww, Bz = m6 * pa + m7 * pb + m8 * ww;
+    const abx = Bx - Ax, aby = By - Ay, abz = Bz - Az, abL = Math.sqrt(abx * abx + aby * aby + abz * abz);
+    if (Math.abs(abL - k.long) > 0.02) { k.sig = null; return null; }
+    p = idx[f + k.c2] * 8; ww = gz / Math.max(X[p + 2], 1e-9); pa = (X[p] / 320 - 1) * ww * gx; pb = (1 - X[p + 1] / 240) * ww * gy;
+    const Ex = m0 * pa + m1 * pb + m2 * ww, Ey = m3 * pa + m4 * pb + m5 * ww, Ez = m6 * pa + m7 * pb + m8 * ww;
+    // base3(A, B, E)
+    const invAB = abL || 1, x0 = abx / invAB, x1 = aby / invAB, x2 = abz / invAB;
+    const aex = Ex - Ax, aey = Ey - Ay, aez = Ez - Az;
+    const cz0 = x1 * aez - x2 * aey, cz1 = x2 * aex - x0 * aez, cz2 = x0 * aey - x1 * aex, zL = Math.sqrt(cz0 * cz0 + cz1 * cz1 + cz2 * cz2) || 1;
+    const z0 = cz0 / zL, z1 = cz1 / zL, z2 = cz2 / zL;
+    const y0 = z1 * x2 - z2 * x1, y1 = z2 * x0 - z0 * x2, y2 = z0 * x1 - z1 * x0;
+    // turn(k.a), turn([0,0,1]), turn([1,0,0])
+    const la0 = k.b0x * k.ax + k.b0y * k.ay + k.b0z * k.az, la1 = k.b1x * k.ax + k.b1y * k.ay + k.b1z * k.az, la2 = k.b2x * k.ax + k.b2y * k.ay + k.b2z * k.az;
+    const cx = Ax - (x0 * la0 + y0 * la1 + z0 * la2), cy = Ay - (x1 * la0 + y1 * la1 + z1 * la2), cz = Az - (x2 * la0 + y2 * la1 + z2 * la2);
+    const d2 = cx * cx + cy * cy + cz * cz; if (d2 > FAR * FAR) return null;
+    const d = Math.sqrt(d2);
+    const ax = x0 * k.b0z + y0 * k.b1z + z0 * k.b2z, ay = x1 * k.b0z + y1 * k.b1z + z1 * k.b2z, az = x2 * k.b0z + y2 * k.b1z + z2 * k.b2z;
+    const fx = x0 * k.b0x + y0 * k.b1x + z0 * k.b2x, fy = x1 * k.b0x + y1 * k.b1x + z1 * k.b2x, fz = x2 * k.b0x + y2 * k.b1x + z2 * k.b2x;
+    let car = near[0], bestD = 1e18;
+    for (let i = 0, L = near.length; i < L; i++) { const c = near[i], ca = c.at, dx = ca[0] - cx, dy = ca[1] - cy, dz = ca[2] - cz, cd = dx * dx + dy * dy + dz * dz; if (cd < bestD) { bestD = cd; car = c; } }
+    const up = car.up, uDotA = up[0] * ax + up[1] * ay + up[2] * az;
+    const r2x = up[0] - ax * uDotA, r2y = up[1] - ay * uDotA, r2z = up[2] - az * uDotA, r2L = Math.sqrt(r2x * r2x + r2y * r2y + r2z * r2z) || 1;
+    const e2x = r2x / r2L, e2y = r2y / r2L, e2z = r2z / r2L;
+    const e1x = ay * e2z - az * e2y, e1y = az * e2x - ax * e2z, e1z = ax * e2y - ay * e2x;
+    const angle = Math.atan2(fx * e2x + fy * e2y + fz * e2z, fx * e1x + fy * e1y + fz * e1z);
     // how fast it turns, from how far it has come and how far it has turned; the disc gets hot when the car slows down hard
-    const at = C.map((x, i) => x + cam.eye[i]), l = k.last, dt = l ? time - l.time : 0; k.heat ??= 0; k.speed ??= 0; k.spin ??= 0; if (dt > 0 && dt < 0.1) { const v = dot(sub(at, l.at), car.ahead) / dt; if (Math.abs(v) < 130) { const slow = Math.max(0, (k.speed - v) / dt); k.brake = (k.brake ?? 0) + (Math.min(slow, 30) - (k.brake ?? 0)) * Math.min(1, dt * 8); k.speed = v; const guess = -v * dot(e1, car.ahead) / k.R * dt, turned = angle - l.angle; k.spin = (turned + Math.round((guess - turned) / 6.2831853) * 6.2831853) / dt; k.heat = Math.min(1, Math.max(0, k.heat + Math.max(0, k.brake - 5) * v * 0.0011 * dt - k.heat * dt * 0.42)); } } else if (dt > 1 || dt < 0) k.heat = 0; if (!l || dt) k.last = { at, angle, time };
-    const w = { d, C, axis, up: e2, angle, k }; this.list.push(w); return w; }
+    const eye = cam.eye, atx = cx + eye[0], aty = cy + eye[1], atz = cz + eye[2], dt = k.hasLast ? time - k.lt : 0;
+    if (dt > 0 && dt < 0.1) {
+      const ah = car.ahead, v = ((atx - k.lx) * ah[0] + (aty - k.ly) * ah[1] + (atz - k.lz) * ah[2]) / dt;
+      if (Math.abs(v) < 130) {
+        const slow = Math.max(0, (k.speed - v) / dt);
+        k.brake += (Math.min(slow, 30) - k.brake) * Math.min(1, dt * 8);
+        k.speed = v;
+        const guess = -v * (e1x * ah[0] + e1y * ah[1] + e1z * ah[2]) / k.R * dt, turned = angle - k.la;
+        k.spin = (turned + Math.round((guess - turned) / 6.2831853) * 6.2831853) / dt;
+        k.heat = Math.min(1, Math.max(0, k.heat + Math.max(0, k.brake - 5) * v * 0.0011 * dt - k.heat * dt * 0.42));
+      }
+    } else if (dt > 1 || dt < 0) k.heat = 0;
+    if (!k.hasLast || dt) { k.hasLast = true; k.lx = atx; k.ly = aty; k.lz = atz; k.la = angle; k.lt = time; }
+    const w = this.list[this.n++]; w.d = d; w.cx = cx; w.cy = cy; w.cz = cz; w.ax = ax; w.ay = ay; w.az = az; w.ux = e2x; w.uy = e2y; w.uz = e2z; w.angle = angle; w.k = k; return w;
+  }
   // is this the brake disc, the rim, …: lies wholly within one of the wheels?
-  belongs(r, pic, P, seen) { const { q } = r, R = pic.recs, f = R[q + 4], n = R[q + 5]; if (!seen.size) return { }; const V = [...new Set(pic.idx.subarray(f, f + n))].map(P); for (const [k, w] of seen) if (V.every(p => { const o = sub(p, w.C), z = dot(o, w.axis), r2 = dot(o, o) - z * z; return r2 < (k.R * 1.06) ** 2 && Math.abs(z) < k.H * 1.35 + 0.03; })) { if (n >= 60) this.picture(r, pic, P, k, w); return { of: k }; } return { }; }
+  belongs(r, pic, X, M, gx, gy, gz, P, seenList) {
+    const sl = seenList.length; if (!sl) return {};
+    const q = r.q, R = pic.recs, f = R[q + 4], n = R[q + 5], idx = pic.idx; if (!n) return {};
+    const m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8];
+    // test first vertex against every wheel; rejects 99% of non-wheel meshes immediately without allocations
+    const p0 = idx[f] * 8, w0 = gz / Math.max(X[p0 + 2], 1e-9), a0 = (X[p0] / 320 - 1) * w0 * gx, b0 = (1 - X[p0 + 1] / 240) * w0 * gy;
+    const x0 = m0 * a0 + m1 * b0 + m2 * w0, y0 = m3 * a0 + m4 * b0 + m5 * w0, z0 = m6 * a0 + m7 * b0 + m8 * w0;
+    for (let wi = 0; wi < sl; wi++) {
+      const w = seenList[wi], k = w.k, cx = w.cx, cy = w.cy, cz = w.cz, ax = w.ax, ay = w.ay, az = w.az, r2Max = k.R106_2, zMax = k.Hlim;
+      let ox = x0 - cx, oy = y0 - cy, oz = z0 - cz, zz = ox * ax + oy * ay + oz * az;
+      if (ox * ox + oy * oy + oz * oz - zz * zz >= r2Max || (zz < 0 ? -zz : zz) >= zMax) continue;
+      let ok = true;
+      for (let i = f + 1, e = f + n; i < e; i++) {
+        const pi = idx[i] * 8, ww = gz / Math.max(X[pi + 2], 1e-9), pa = (X[pi] / 320 - 1) * ww * gx, pb = (1 - X[pi + 1] / 240) * ww * gy;
+        ox = m0 * pa + m1 * pb + m2 * ww - cx; oy = m3 * pa + m4 * pb + m5 * ww - cy; oz = m6 * pa + m7 * pb + m8 * ww - cz;
+        zz = ox * ax + oy * ay + oz * az;
+        if (ox * ox + oy * oy + oz * oz - zz * zz >= r2Max || (zz < 0 ? -zz : zz) >= zMax) { ok = false; break; }
+      }
+      if (ok) { if (n >= 60) this.picture(r, pic, P, k, w); return { of: k }; }
+    }
+    return {};
+  }
   // what the rims of a car look like: colour, number and width of the spokes, read from the game's picture of the rim (r: the part of the wheel that shows it)
   look(k) { return this.cars.get(k.car) ?? { kind: 0, count: 10, col: [0.3, 0.3, 0.31], paint: 0.1 }; }
   picture({ q }, pic, P, k, w) { const { s } = this, R = pic.recs, f = R[q + 4], n = R[q + 5], X = this.floats; if (k.shown >= n || !(R[q] >>> 3 & 1)) return; let t; try { t = decode(s.vram, R[q + 2], R[q + 3], { palette: s.palette, palFormat: s.palFormat, textControl: s.textControl }); } catch { return; } k.shown = n;
     // from the place on the wheel to that in the picture: least squares over the corners
-    const e1 = cross(w.axis, w.up), V = [...new Set(pic.idx.subarray(f, f + n))].map(i => { const o = sub(P(i), w.C); return [dot(o, e1), dot(o, w.up), X[i * 8 + 3], X[i * 8 + 4]]; }), N = V.length, m = [0, 1, 2, 3].map(j => V.reduce((a, v) => a + v[j], 0) / N); let xx = 0, xy = 0, yy = 0; const B = [[0, 0], [0, 0]]; for (const v of V) { const x = v[0] - m[0], y = v[1] - m[1]; xx += x * x; xy += x * y; yy += y * y; for (const j of [0, 1]) { B[j][0] += x * (v[2 + j] - m[2 + j]); B[j][1] += y * (v[2 + j] - m[2 + j]); } } const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return; const G = B.map(b => [(b[0] * yy - b[1] * xy) / D, (b[1] * xx - b[0] * xy) / D]), at = (x, y) => { const c = G.map((g, j) => m[2 + j] + g[0] * (x - m[0]) + g[1] * (y - m[1])), u = Math.floor((c[0] - Math.floor(c[0])) * t.w), v = Math.floor((c[1] - Math.floor(c[1])) * t.h); return t.out[Math.min(t.h - 1, v) * t.w + Math.min(t.w - 1, u)]; };
+    const wAxis = [w.ax, w.ay, w.az], wUp = [w.ux, w.uy, w.uz], wC = [w.cx, w.cy, w.cz], e1 = cross(wAxis, wUp), V = [...new Set(pic.idx.subarray(f, f + n))].map(i => { const o = sub(P(i), wC); return [dot(o, e1), dot(o, wUp), X[i * 8 + 3], X[i * 8 + 4]]; }), N = V.length, m = [0, 1, 2, 3].map(j => V.reduce((a, v) => a + v[j], 0) / N); let xx = 0, xy = 0, yy = 0; const B = [[0, 0], [0, 0]]; for (const v of V) { const x = v[0] - m[0], y = v[1] - m[1]; xx += x * x; xy += x * y; yy += y * y; for (const j of [0, 1]) { B[j][0] += x * (v[2 + j] - m[2 + j]); B[j][1] += y * (v[2 + j] - m[2 + j]); } } const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return; const G = B.map(b => [(b[0] * yy - b[1] * xy) / D, (b[1] * xx - b[0] * xy) / D]), at = (x, y) => { const c = G.map((g, j) => m[2 + j] + g[0] * (x - m[0]) + g[1] * (y - m[1])), u = Math.floor((c[0] - Math.floor(c[0])) * t.w), v = Math.floor((c[1] - Math.floor(c[1])) * t.h); return t.out[Math.min(t.h - 1, v) * t.w + Math.min(t.w - 1, u)]; };
     // which number of spokes fits best
     const A = 128, power = new Float64Array(25), L = []; let duty = 0, holes = false; const rings = [0.5, 0.6, 0.7, 0.8].map(r => Array.from({ length: A }, (_, i) => { const a = i / A * 2 * Math.PI, p = at(Math.cos(a) * r * k.rim, Math.sin(a) * r * k.rim), c = [p & 255, p >>> 8 & 255, p >>> 16 & 255], l = (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1) * (p >>> 24) / 255; if (p >>> 24 < 100) holes = true; L.push([l, ...c]); return l; })); for (const ring of rings) for (let n = 3; n < 25; n++) { let c = 0, d = 0; ring.forEach((l, i) => { c += l * Math.cos(n * i / A * 2 * Math.PI); d += l * Math.sin(n * i / A * 2 * Math.PI); }); power[n] += Math.hypot(c, d); }
     L.sort((a, b) => b[0] - a[0]); const top = L[L.length >> 5][0], cut = top * 0.45; duty = L.filter(p => p[0] > cut).length / L.length; let count = 5; for (let n = 3; n < 25; n++) if (power[n] > power[count]) count = n; const M = L.slice(0, Math.max(1, L.length >> 2)); let col = [1, 2, 3].map(j => (M.reduce((a, p) => a + p[j], 0) / M.length / 255) ** 2.2); const high = Math.max(...col, 0.01), want = Math.min(0.85, Math.max(0.10, high * 1.5)); col = col.map(x => x / high * want);
     let kind = count >= 8 ? 0 : duty > 0.5 ? 3 : 1; if (count >= 12) { count = Math.round(count / 2); kind = 1; } this.cars.set(k.car, { kind, count: count < 5 ? 5 : count, col, paint: (count * 7 + Math.round(duty * 16) & 3) / 4 + 0.1, duty, holes }); }
   // how large a car is and where its wheels are, for the details that its body gets (CAR_FS)
-  measure(pic, lists, cars, cam, P) { const R = pic.recs, S = this.shapes ??= new Map(), again = this.round % 32 === 1; let open = false; for (const id of cars.keys()) if (!S.has(id)) open = true; if (again || open) { for (const [id, o] of S) if (o.none && again) S.delete(id); for (const { q, c } of lists.solid) { if (c > 1) continue; const id = R[q + 11], s = S.get(id); if (s?.done) continue; const car = cars.get(id); if (!car) continue; const n = R[q + 5], o = s ?? { lo: [9, 9, 9], hi: [-9, -9, -9], seen: 0 }; if (!s) S.set(id, o); for (let k = 0; k < n; k += 2) { const p = sub(P(pic.idx[R[q + 4] + k]), car.at); [car.ahead, car.up, car.right].forEach((a, j) => { const x = dot(a, p); o.lo[j] = Math.min(o.lo[j], x); o.hi[j] = Math.max(o.hi[j], x); }); } o.seen++; }
-    for (const [id, o] of S) if (!o.done && cars.has(id)) { const car = cars.get(id), W = this.list.filter(w => w.k.car === id).map(w => { const p = sub(w.C, car.at); return [dot(p, car.ahead), dot(p, car.right), dot(p, car.up) - w.k.R]; }); if (W.length < 4) { o.done = o.none = true; continue; } W.sort((a, b) => b[0] - a[0]); const floor = W.reduce((a, w) => a + w[2], 0) / W.length; o.floor = floor; o.done = true; o.high = o.hi[1] - floor; o.shape = [o.lo[0], o.hi[0], Math.max(-o.lo[2], o.hi[2]), o.high, (W[0][0] + W[1][0]) / 2, (W[2][0] + W[3][0]) / 2, (Math.abs(W[0][1]) + Math.abs(W[1][1])) / 2, o.high < 1.1 ? 1 : 0]; } }
-    this.frames = new Map(); for (const [id, car] of cars) { const o = S.get(id); if (o?.shape) this.frames.set(id, { m: [...car.ahead, -dot(car.ahead, car.at), ...car.up, -dot(car.up, car.at) - o.floor, ...car.right, -dot(car.right, car.at)], shape: o.shape }); } }
+  measure(pic, lists, cars, cam, X, M, gx, gy, gz) {
+    const R = pic.recs, S = this.shapes ??= new Map(), again = this.round % 32 === 1;
+    let open = false; for (const id of cars.keys()) if (!S.has(id)) { open = true; break; }
+    if (again || open) {
+      if (again) for (const [id, o] of S) if (o.none) S.delete(id);
+      const m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8], idx = pic.idx, solid = lists.solid;
+      for (let si = 0, sl = solid.length; si < sl; si++) {
+        const rec = solid[si]; if (rec.c > 1) continue;
+        const q = rec.q, id = R[q + 11], s = S.get(id); if (s?.done) continue;
+        const car = cars.get(id); if (!car) continue;
+        const o = s ?? { lo: [9, 9, 9], hi: [-9, -9, -9], seen: 0 }; if (!s) S.set(id, o);
+        const lo = o.lo, hi = o.hi, ca = car.at, cax = ca[0], cay = ca[1], caz = ca[2], ah = car.ahead, up = car.up, rt = car.right;
+        const f = R[q + 4], n = R[q + 5];
+        for (let k = 0; k < n; k += 2) {
+          const pi = idx[f + k] * 8, ww = gz / Math.max(X[pi + 2], 1e-9), pa = (X[pi] / 320 - 1) * ww * gx, pb = (1 - X[pi + 1] / 240) * ww * gy;
+          const px = m0 * pa + m1 * pb + m2 * ww - cax, py = m3 * pa + m4 * pb + m5 * ww - cay, pz = m6 * pa + m7 * pb + m8 * ww - caz;
+          const d0 = ah[0] * px + ah[1] * py + ah[2] * pz, d1 = up[0] * px + up[1] * py + up[2] * pz, d2 = rt[0] * px + rt[1] * py + rt[2] * pz;
+          if (d0 < lo[0]) lo[0] = d0; if (d0 > hi[0]) hi[0] = d0;
+          if (d1 < lo[1]) lo[1] = d1; if (d1 > hi[1]) hi[1] = d1;
+          if (d2 < lo[2]) lo[2] = d2; if (d2 > hi[2]) hi[2] = d2;
+        }
+        o.seen++;
+      }
+      for (const [id, o] of S) if (!o.done && cars.has(id)) {
+        const car = cars.get(id), W = [];
+        for (let i = 0; i < this.n; i++) { const w = this.list[i]; if (w.k.car !== id) continue; const px = w.cx - car.at[0], py = w.cy - car.at[1], pz = w.cz - car.at[2]; W.push([px * car.ahead[0] + py * car.ahead[1] + pz * car.ahead[2], px * car.right[0] + py * car.right[1] + pz * car.right[2], px * car.up[0] + py * car.up[1] + pz * car.up[2] - w.k.R]); }
+        if (W.length < 4) { o.done = o.none = true; continue; }
+        W.sort((a, b) => b[0] - a[0]); const floor = W.reduce((a, w) => a + w[2], 0) / W.length; o.floor = floor; o.done = true; o.high = o.hi[1] - floor;
+        o.shape = new Float32Array([o.lo[0], o.hi[0], Math.max(-o.lo[2], o.hi[2]), o.high, (W[0][0] + W[1][0]) / 2, (W[2][0] + W[3][0]) / 2, (Math.abs(W[0][1]) + Math.abs(W[1][1])) / 2, o.high < 1.1 ? 1 : 0]);
+      }
+    }
+    const frames = this._frames, pool = this._framePool; frames.clear();
+    for (const [id, car] of cars) {
+      const o = S.get(id); if (!o?.shape) continue;
+      let fr = pool.get(id); if (!fr) pool.set(id, fr = { m: new Float32Array(12), shape: o.shape });
+      const m = fr.m, ah = car.ahead, up = car.up, rt = car.right, ca = car.at;
+      m[0] = ah[0]; m[1] = ah[1]; m[2] = ah[2]; m[3] = -(ah[0] * ca[0] + ah[1] * ca[1] + ah[2] * ca[2]);
+      m[4] = up[0]; m[5] = up[1]; m[6] = up[2]; m[7] = -(up[0] * ca[0] + up[1] * ca[1] + up[2] * ca[2]) - o.floor;
+      m[8] = rt[0]; m[9] = rt[1]; m[10] = rt[2]; m[11] = -(rt[0] * ca[0] + rt[1] * ca[1] + rt[2] * ca[2]);
+      fr.shape = o.shape; frames.set(id, fr);
+    }
+    this.frames = frames;
+  }
   // for the body of car `id`
   body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
   clear() { this.known.clear(); this.cars.clear(); this.shapes?.clear(); }
-  draw() { const { list, data } = this, { gl } = this.s, n = list.length; if (!n) return; let close = 0; list.forEach((w, i) => { const { k } = w, look = this.look(k); if (w.d < NEARBY) close = i + 1; data.set([...w.C, k.R, ...w.axis, k.H, ...w.up, k.rim, w.angle, Math.min(6, Math.abs(this.still ?? k.spin) / 110), look.kind * 64 + look.count, this.hot ?? k.heat, ...look.col, look.paint * k.side], i * WORDS); });
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE); const go = (p, what) => { gl.useProgram(p.p); [[0, close], [close, n]].forEach(([a, b], j) => { if (b <= a) return; const g = this.parts[j]; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, (a * WORDS + k * 4) * 4); gl.drawElementsInstanced(gl.TRIANGLES, what ? g.spokes : g.solid, gl.UNSIGNED_SHORT, (g.first + (what ? g.solid : 0)) * 2, b - a); this.s.stats.draws++; }); };
-    go(this.p, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.colorMask(true, true, true, false); if (!this.bare) go(this.q, 1); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.bindVertexArray(null); }
+  draw() {
+    const order = this._order, data = this.data, { gl } = this.s, n = this.n; if (!n) return;
+    let close = 0;
+    for (let i = 0; i < n; i++) {
+      const w = order[i], k = w.k, look = this.look(k), o = i * WORDS;
+      if (w.d < NEARBY) close = i + 1;
+      data[o] = w.cx; data[o + 1] = w.cy; data[o + 2] = w.cz; data[o + 3] = k.R;
+      data[o + 4] = w.ax; data[o + 5] = w.ay; data[o + 6] = w.az; data[o + 7] = k.H;
+      data[o + 8] = w.ux; data[o + 9] = w.uy; data[o + 10] = w.uz; data[o + 11] = k.rim;
+      data[o + 12] = w.angle; data[o + 13] = Math.min(6, Math.abs(this.still ?? k.spin) / 110); data[o + 14] = look.kind * 64 + look.count; data[o + 15] = this.hot ?? k.heat;
+      const col = look.col; data[o + 16] = col[0]; data[o + 17] = col[1]; data[o + 18] = col[2]; data[o + 19] = look.paint * k.side;
+    }
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE);
+    const go = (p, what) => { gl.useProgram(p.p); for (let j = 0; j < 2; j++) { const a = j ? close : 0, b = j ? n : close; if (b <= a) continue; const g = this.parts[j], base = a * WORDS * 4; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, what ? g.spokes : g.solid, gl.UNSIGNED_SHORT, (g.first + (what ? g.solid : 0)) * 2, b - a); this.s.stats.draws++; } };
+    go(this.p, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.colorMask(true, true, true, false); if (!this.bare) go(this.q, 1); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+  }
 }
