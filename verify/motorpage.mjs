@@ -1,7 +1,7 @@
 // motorpage.mjs: the simulated motors in the page, at normal speed: chosen in the menu, switched during the race with M and in the pause dialog, restart, quit; whether the workers keep up, and what really comes out. env INI, TIME (seconds, 12), OUT=file.wav: the sound that comes out; ANGLE as for the others; CORES=n: what the page believes the computer has; SITE=address and DISC=the .7z: the published page instead of web/
 import fs from 'node:fs'; import { browser } from './frame/cdp.mjs'; import { server } from '../web/serve.mjs'; await new Promise(r => server.listen(0, '127.0.0.1', r)); const b = await browser(['--window-size=1280,1000', '--autoplay-policy=no-user-gesture-required']), sleep = ms => new Promise(r => setTimeout(r, ms)); let bad = 0; const ok = (t, v) => { console.log(v ? 'ok  ' : 'BAD ', t); if (!v) bad++; };
 const key = (c, t = 'keydown') => b.eval(`dispatchEvent(new KeyboardEvent('${t}', { code: '${c}' }))`), T = +(process.env.TIME ?? 12);
-await b.goto(process.env.SITE ?? `http://127.0.0.1:${server.address().port}/`); await sleep(process.env.SITE ? 4000 : 500);
+await b.goto(process.env.SITE ?? `http://127.0.0.1:${server.address().port}/?form`); await sleep(process.env.SITE ? 4000 : 500);
 if (process.env.DISC) { await b.send('DOM.enable'); const doc = (await b.send('DOM.getDocument')).result.root.nodeId, nodeId = (await b.send('DOM.querySelector', { nodeId: doc, selector: '#pick' })).result.nodeId; await b.send('DOM.setFileInputFiles', { nodeId, files: [process.env.DISC] }); }
 await b.until(`!document.getElementById('setup').hidden`, 120000);
 // everything that the page sends to the loudspeaker goes through this node as well, which adds it up

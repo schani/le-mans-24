@@ -47,7 +47,7 @@
       <label title="The game itself always calculates 30 steps per second, exactly like the original. Smooth draws more pictures in between.">Pictures <select id="rate"><option value="max" selected>Smooth, as fast as the screen<option value="30">30 per second (original)</select></label>
       <label title="Original: the recordings from the disc, as on the console. Simulated: every motor is calculated live, cylinder by cylinder, with the engine of the real car (firing-order by Meenic). Needs two or three free processor cores. M switches during the race.">Motor sound <select id="motors"><option value="original" selected>Original<option value="simulated">Simulated</select></label>
     </fieldset>
-    <div class="go" data-section><button id="start" type="submit">Start the race</button><p id="padMenu" hidden></p></div>
+    <div class="go" data-section><button id="start" type="submit">Start the race</button><button id="toPosters" type="button" class="quiet" hidden>Choose on the posters</button><p id="padMenu" hidden></p></div>
     <fieldset id="controller" data-section><legend>Controller</legend>
       <p id="padName">No controller found. Connect one and press a button on it.</p>
       <div id="padView" hidden aria-hidden="true"><div class="bar brake"><i id="padBrake"></i></div><div class="bar steer"><i id="padSteer"></i></div><div class="bar gas"><i id="padGas"></i></div></div>
@@ -67,8 +67,10 @@
   <p id="error" role="alert" hidden></p>
 </main>
 <div id="assign" role="dialog" aria-labelledby="assignTitle" hidden><div><h2 id="assignTitle">Assign buttons</h2><p>Choose a line, then press the button or move the stick, trigger or pedal, and let go. Esc cancels.</p><div id="assignList"></div><div class="row"><button id="assignDone" type="button">Done</button><button id="assignReset" type="button" class="quiet">Standard layout</button></div></div></div>
+<div id="posters" hidden></div><p id="spoken" class="spoken" aria-live="polite"></p>
 <div id="race" hidden>
   <canvas id="screen" width="1280" height="960" tabindex="0" aria-label="Race"></canvas>
+  <canvas id="still" hidden aria-hidden="true"></canvas>
   <p id="loading">Loading the track…</p>
   <p id="soundHint" hidden>Click or press any key once to turn on the sound. The browser does not let a controller do that.</p>
   <p id="hint" role="status" hidden></p>

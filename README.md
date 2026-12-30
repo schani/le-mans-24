@@ -22,6 +22,10 @@ This server offers a disc image that lies in the folder of this repository (pack
 
 The new graphics need a real graphics card (without one the page falls back to the original's by itself). In the first race on a track the textures are sharpened in the background, which takes about a minute; the browser keeps the result (about 45 MB for one track with its cars).
 
+![Three racing posters: the circuit of Suzuka, a Porsche in front of the sun, and the cars on the grid](docs/posters.jpg)
+
+Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc on the first poster leads to a plain page with the same choices as a form, the assignment of buttons and the removal of the disc from the browser; `?form` in the address opens only that page.
+
 | Controller | Key | Dreamcast | In the race |
 |---|---|---|---|
 | RT / LT | ↑ / ↓ | R / L trigger | accelerate / brake, reverse |
@@ -101,6 +105,18 @@ The original sends finished triangles to its graphics chip, already projected an
 
 From 100 miles per hour on, speed shows in lines, as in drawn films (`speed.js`): pointed strokes on a wide tunnel around the way of the camera. They stay at the edge of the picture, run to its vanishing point and shoot outwards, and become more, longer and wider up to 175. They are worked out from the way of the camera and the player's car; the game itself knows nothing of them.
 
+### The posters of the menu
+
+| Part | What it does |
+|---|---|
+| `select.js` | The page's side: keys, mouse, fingers and controllers go to the posters, what was chosen comes back into the form of the page, which keeps all settings. The text of the poster is also there for screen readers |
+| `stage.js`, `sign.js` | The worker that draws: titles, lists and bars as cards in the letters of the displays, strokes of ink from one poster to the next, grain |
+| `circuits.js`, `circuit.js`, `scenery.js`, `view.js` | The first poster. The whole track is read from its file, the place for the camera is searched so that much of the lap can be seen, and the lap lies in the landscape as a ribbon |
+| `showroom.js`, `race.js`, `parade.js` | The second and third poster: cars in a few flat inks with drawn outlines, sun, trees, grandstands, boards and flags in the colours of the circuit |
+| `scout.js`, `models.js`, `car.js` | Reads the models straight from the disc in a second worker, without the engine: packed files, textures, other paintings of the same car (`.CLONE`), wheels, rounded bodies |
+
+The game's own table gives five cars another number than they wear; the posters show the painted one.
+
 ### Manual gears
 
 The program on the disc can do them, but starts races from its settings file (`LEMANS.INI`), which is how this page starts them, always with automatic gears. The original's menu changes one word in the set-up of the player's car; the engine does the same before the race is loaded if the settings contain the line `# gears manual`, a comment for the game (`gears()` in `web/engine.js`). The comparison below sets the same word in the emulator, so races with manual gears are compared like the others, gear changes, finish and replay included (`verify/ini/gears*.ini`).
@@ -142,6 +158,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/printf.mjs` | Number-to-text conversion |
 | `node verify/gears.mjs` | Manual gears in the page: chosen in the menu, shifted with very short presses of keys and controller buttons |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
+| `node verify/posters.mjs` | The posters in the page: all three with keys, mouse and a (simulated) controller, a race that must have the chosen circuit, car and settings, and back |
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
 | `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |
 | `node verify/pick.mjs <file>` | The page with nothing but a `.7z` or `.zip`: choosing, unpacking, a race with the checksum of the unpacked image, coming back without choosing, removing, wrong files |
