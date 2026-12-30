@@ -5,14 +5,15 @@ const ENVIRONMENT = 0x8c27a898, SWITCH = [0x8c1f03a4, 0x8c1f03bc]; // lmWorldEnv
 const TIMED = [0x8c1ea508, 0x8c1edc3c]; // lmTrackMeshSurfaceDayTransitionTimer, lmMultipleMaterialsMeshSurface: their colours depend on the time of day
 const GREY = 0x8c1ec7bc, COLOURED = 0x8c1ec5d4; // vlKamuiGeometrySet_PIT: corners with a brightness; vlKamuiGeometrySet_PCT: with a colour
 // Notes of one picture: N: word positions. SCENES: up to 6 cameras of 32 floats: view and projection (for row vectors); CARS: up to 32 of 16 words: address, scene, method table, free, 4 x 3 matrix model to view
-export const N = { SCENES: 0, GROUPS: 1, CARS: 2, LAMPS: 3, SUN: 4, MOON: 7, SECONDS: 10, DAY: 11, LIGHTS: 12, FOG: 13, GROUP: 16, SCENE: 32, PLAYER: 224, CAR: 256 };
+export const N = { SCENES: 0, GROUPS: 1, CARS: 2, LAMPS: 3, SUN: 4, MOON: 7, SECONDS: 10, DAY: 11, LIGHTS: 12, FOG: 13, GROUP: 16, SCENE: 32, PLAYER: 224, REVS: 228, CAR: 256 };
+// REVS: how fast the player's motor turns, from 0 to 1, the top of its rev counter
 // where the player's car is, also when no camera sees it: the lmPlayerCar among the blocks of the game's heap, and from there its plPhysics, as in verify/drive.mjs. x, y, height, 1.
 // On the same walk: the lmSkidder of every car, which knows the car's wheels.
 const PLAYER = 0x8c1e8e68, PHYSICS = 0x8c1e9538, SKIDDER = 0x8c1e9720, BLOCKS = 0x8c2d1ac8;
 function survey(e) { const { u32 } = e, w = a => u32[HEAP + (a & 0xffffff) >> 2]; e.player = 0; e.skidders = []; for (let a = BLOCKS, n = 0; a >= BLOCKS && a < 0x8d000000 && n < 400000; n++) { const z = w(a + 4) | 0; if (z === 0x7fffffff) break; if (z < 0) { const v = w(a + 8); if (v === PLAYER) e.player ||= a + 8; else if (v === SKIDDER && e.skidders.length < CARS) e.skidders.push(a + 8); } a += 8 + Math.abs(z); } }
 function player(e, out, U) { const { u32 } = e, w = a => u32[HEAP + (a & 0xffffff) >> 2], known = () => { const p = e.player && w(e.player) === PLAYER ? w(e.player + 0x190) : 0, c = p >>> 24 === 0x8c ? w(p + 0x24) : 0; return c >>> 24 === 0x8c && w(c) === PHYSICS ? c : 0; }; let c = known();
   if (!(e.looked > 0) || c && !e.cars) { e.looked = 200; survey(e); c = known(); e.cars = !!c; } e.looked--;
-  if (c) { for (let k = 0; k < 3; k++) out[N.PLAYER + k] = e.rf(c + 4 + k * 4); U[N.PLAYER + 3] = 1; } }
+  if (c) { for (let k = 0; k < 3; k++) out[N.PLAYER + k] = e.rf(c + 4 + k * 4); U[N.PLAYER + 3] = 1; out[N.REVS] = e.rf(w(e.player + 0x190) + 0x3a4); } }
 // The wheels of all cars, for the marks they leave (marks.js). Word 0: number of cars; from word 4 on 24 words for each: for each wheel (front left, front right, rear left, rear right) x, y, height of the point where it touches the ground, and how much it slides there with
 // what it stands on; width of the front and of the rear tyres; direction ahead and direction up of the car. As the game's own lmSkidder::v1 (0x8c0774b0) has it: the car at +0x48, its measures at +4, plPhysics at +0x24 with the 3 x 4 matrix at +0x80, wheels at +0x58, 172 bytes each
 export const GROUND = { AIR: 0, ROAD: 1, KERB: 2, GRASS: 3, SAND: 4 };
