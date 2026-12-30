@@ -106,9 +106,9 @@ void main() { float az = clamp((uv.x * 192.0 - 0.5) / 191.0, 0.0, 1.0) * PI, y =
 // direction of a point on a side of a cube map
 const FACE = `uniform int uFace; vec3 faceDir(vec2 uv) { vec2 q = uv * 2.0 - 1.0; return normalize(uFace == 0 ? vec3(1, -q.y, -q.x) : uFace == 1 ? vec3(-1, -q.y, q.x) : uFace == 2 ? vec3(q.x, 1, q.y) : uFace == 3 ? vec3(q.x, -1, -q.y) : uFace == 4 ? vec3(q.x, -q.y, 1) : vec3(-q.x, -q.y, -1)); }`;
 const CLOUD = DOME + `
-uniform sampler2D uClouds0, uClouds1; // light, squeezed, and share of the sky behind that gets through
-vec4 cloudMap(sampler2D map, vec3 d, float age, float unit, float lod) { vec3 way = d * 2600.0 / (max(d.y, 0.0) + 0.25); way.xz -= WIND * age; vec4 c = textureLod(map, domeUv(normalize(way)), lod); return vec4(unit * c.rgb / max(1.0 - c.rgb, 0.002), c.a); } // (moved with the wind, as things at about this distance do)
-vec4 clouds(vec3 d, float lod) { return mix(cloudMap(uClouds0, d, uClouds.x, uClouds.z, lod), cloudMap(uClouds1, d, uClouds.y, uClouds.w, lod), uDome.x); }
+uniform sampler2D uClouds0, uClouds1, uFar0, uFar1; // light, squeezed, and share of the sky behind that gets through
+vec4 cloudMap(sampler2D map, sampler2D far, vec3 d, float age, float unit, float lod) { vec4 c = textureLod(map, domeUv(blown(far, d, age)), lod); return vec4(unit * c.rgb / max(1.0 - c.rgb, 0.002), c.a); }
+vec4 clouds(vec3 d, float lod) { return mix(cloudMap(uClouds0, uFar0, d, uClouds.x, uClouds.z, lod), cloudMap(uClouds1, uFar1, d, uClouds.y, uClouds.w, lod), uDome.x); }
 `;
 // the sky in all directions; WIDE: a little more than a side of the cube, FINE: many points for each place
 const ENV = F + SKYMAP + CLOUD + FACE + `in vec2 uv; out vec4 o; vec3 look(vec2 uv) { vec3 d = faceDir((uv - 0.5) * WIDE + 0.5), c = clearSky(d); if (d.y > 0.0) { vec4 k = clouds(d, LOD); c = c * k.a + k.rgb; } return mix(c, uGround.rgb, smoothstep(0.02, -0.03, d.y)); }
