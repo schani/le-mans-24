@@ -26,6 +26,11 @@ export class Scene extends Renderer {
     const vf = (x, y, z, r) => { x -= vf.ox; y -= vf.oy; z -= vf.oz; const a = vf.fx * x + vf.fy * y + vf.fz * z; if (a < -r || a > vf.d + r) return false; return Math.abs(vf.rx * x + vf.ry * y + vf.rz * z) - a * vf.tx <= r * vf.sx && Math.abs(vf.ux * x + vf.uy * y + vf.uz * z) - a * vf.ty <= r * vf.sy; }; vf.k = 1; vf.d = 1e9; this._view = vf;
     const sf = (px, py, pz, pr) => Math.abs(px * sf.x0 + py * sf.x1 + pz * sf.x2 - sf.a) < sf.r + pr && Math.abs(px * sf.y0 + py * sf.y1 + pz * sf.y2 - sf.b) < sf.r + pr && px * sf.z0 + py * sf.z1 + pz * sf.z2 > sf.dr - pr; sf.k = 2; this._sh = sf;
     this._mir = { k: 3, f: 0, ax: 0, ay: 0, az: 0 };
+    this._own0 = new Int32Array(2048); this._own4 = new Int32Array(2048); this._own2 = new Int32Array(2048); this._ownAll = new Int32Array(4096);
+    this._spStamp = new Uint32Array(65536); this._spPart = new Int32Array(65536); this._spGen = 0;
+    this._spX0 = new Float32Array(2048); this._spX1 = new Float32Array(2048); this._spY0 = new Float32Array(2048); this._spY1 = new Float32Array(2048);
+    this._spGlow = new Uint8Array(2048); this._spS = new Int32Array(2048); this._spE = new Int32Array(2048); this._spV = new Int32Array(16384);
+    this._spOrd = new Int32Array(2048); this._spPar = new Int32Array(2048); this._spG0 = new Float32Array(2048); this._spG1 = new Float32Array(2048);
   }
   program(vs, fs, units) { const { gl } = this, p = gl.createProgram(), fix = s => s.replaceAll('DEPTH(q.z)', this.control ? 'q.z' : 'q.z * 2.0 - 1.0').replaceAll('NEAR(', this.control ? '(' : '(1.0 - '); for (const [t, s] of [[gl.VERTEX_SHADER, fix(vs)], [gl.FRAGMENT_SHADER, fix(fs)]]) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) { const l = gl.getShaderInfoLog(o), n = +(l.match(/0:(\d+)/)?.[1] ?? 0); throw new Error(l + '\n' + s.split('\n').slice(Math.max(0, n - 2), n + 1).map(x => x.slice(0, 600)).join('\n')); } gl.attachShader(p, o); }
     gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); const u = {}; gl.useProgram(p); for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name.replace('[0]', ''), l = gl.getUniformLocation(p, n); if (!l) continue; u[n] = l; const at = units?.[n] ?? UNIT[n]; if (at !== undefined) gl.uniform1i(l, at); } const b = gl.getUniformBlockIndex(p, 'Frame'); if (b !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, b, 0); return { p, u }; }
@@ -221,10 +226,77 @@ export class Scene extends Renderer {
   // the displays: everything that is not part of the scene, drawn as the game does, but with drawn pictures (hud.js) in place of the game's own, known by their content
   decoded(t, px) { t.sheet = this.displays.known(px); }
   texture(tsp, tcw) { super.texture(tsp, tcw); const { sheet } = this.tex.get(tcw * 64 + (tsp & 63)); if (sheet) this.displays.bind(sheet, tsp, this.canvas.height); }
-  hud(pic) { const { recs: R, n } = pic, keep = [], own = []; let q = 0; for (let t = 0; t < 5; t++) for (let k = 0; k < n[t]; k++, q += 12) { const kind = R[q + 10]; if (!R[q + 5]) continue; if (kind & 0x1fffff && !(kind >>> 21 & 7)) { keep.push(q, R[q + 5]); R[q + 5] = 0; } else own.push(q); } this.spread(pic, own); super.draw(pic, true); for (let i = 0; i < keep.length; i += 2) R[keep[i] + 5] = keep[i + 1]; }
+  hud(pic) {
+    const { recs: R, n } = pic;
+    let o0 = this._own0, o4 = this._own4, o2 = this._own2, oa = this._ownAll;
+    let n0 = 0, n4 = 0, n2 = 0, na = 0, q = 0;
+    for (let t = 0; t < 5; t++) {
+      const nt = n[t];
+      for (let k = 0; k < nt; k++, q += 12) {
+        if (!R[q + 5]) continue;
+        const kind = R[q + 10];
+        if (kind & 0x1fffff && !(kind >>> 21 & 7)) continue;
+        if (na >= oa.length) { const nb = new Int32Array(oa.length * 2); nb.set(oa); oa = this._ownAll = nb; }
+        oa[na++] = q;
+        if (t === 0) { if (n0 >= o0.length) { const nb = new Int32Array(o0.length * 2); nb.set(o0); o0 = this._own0 = nb; } o0[n0++] = q; }
+        else if (t === 4) { if (n4 >= o4.length) { const nb = new Int32Array(o4.length * 2); nb.set(o4); o4 = this._own4 = nb; } o4[n4++] = q; }
+        else if (t === 2) { if (n2 >= o2.length) { const nb = new Int32Array(o2.length * 2); nb.set(o2); o2 = this._own2 = nb; } o2[n2++] = q; }
+      }
+    }
+    if (na) this.spread(pic, oa, na);
+    this.drawOver(pic, o0, n0, o4, n4, o2, n2);
+  }
   // in a picture wider than 4:3 the displays keep their shape: what stands on the left stays at the left edge, and so on. Things that touch or nearly touch move together; a glow (light added to the picture, as around the start lights) reaches far beyond its lamp and joins nothing
-  spread(pic, own) { const w = this.canvas.width / this.canvas.height * 0.75; if (Math.abs(w - 1) < 0.01 || pic.spread) return; pic.spread = true; const { recs: R, idx: I } = pic, C = new Float32Array(pic.corners.buffer, pic.corners.byteOffset, pic.corners.length), parts = [], known = new Map(), GAP = 26;
-    for (const q of own) { let last = null; for (let i = R[q + 4]; i < R[q + 4] + R[q + 5]; i += 3) { const c = [I[i], I[i + 1], I[i + 2]]; let p = c.some(x => known.get(x) === last) ? last : null; if (!p) parts.push(p = last = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, c: [], g: null, glow: (R[q + 2] >>> 26 & 7) === 1 }); for (const x of c) if (!known.has(x)) { known.set(x, p); p.c.push(x); const X = C[x * 8], Y = C[x * 8 + 1]; p.x0 = Math.min(p.x0, X); p.x1 = Math.max(p.x1, X); p.y0 = Math.min(p.y0, Y); p.y1 = Math.max(p.y1, Y); } } }
-    const small = parts.filter(p => p.x1 - p.x0 < 600 && p.c.length).sort((a, b) => a.x0 - b.x0), root = g => { while (g.to) g = g.to; return g; }; small.forEach((p, k) => { p.g = { x0: p.x0, x1: p.x1 }; for (let j = k - 1; j >= 0; j--) { const o = small[j]; if (p.glow || o.glow || o.x1 + GAP < p.x0 || o.y1 + 2 < p.y0 || p.y1 + 2 < o.y0) continue; const a = root(o.g), b = root(p.g); if (a !== b) { a.x0 = Math.min(a.x0, b.x0); a.x1 = Math.max(a.x1, b.x1); b.to = a; } } });
-    for (const p of small) { const g = root(p.g), mid = (g.x0 + g.x1) / 2, at = p.glow ? mid < 230 ? 0 : mid > 410 ? 640 : 320 : g.x1 < 250 ? 0 : g.x0 > 390 ? 640 : 320; for (const x of p.c) C[x * 8] = at + (C[x * 8] - at) / w; } }
+  spread(pic, own, na = own.length) {
+    const w = this.canvas.width / this.canvas.height * 0.75;
+    if (Math.abs(w - 1) < 0.01 || pic.spread) return;
+    pic.spread = true;
+    const { recs: R, idx: I } = pic, Vc = pic.corners;
+    const C = this._spF?.buffer === Vc.buffer && this._spF.byteOffset === Vc.byteOffset && this._spF.length === Vc.length ? this._spF : this._spF = new Float32Array(Vc.buffer, Vc.byteOffset, Vc.length);
+    const stamp = this._spStamp, partOf = this._spPart, GAP = 26;
+    let gen = ++this._spGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this._spGen = 1; }
+    let x0 = this._spX0, x1 = this._spX1, y0 = this._spY0, y1 = this._spY1, glow = this._spGlow, pS = this._spS, pE = this._spE, pv = this._spV;
+    let np = 0, nv = 0;
+    const growP = () => { const c = x0.length * 2, g = (a, T) => { const b = new T(c); b.set(a); return b; }; x0 = this._spX0 = g(x0, Float32Array); x1 = this._spX1 = g(x1, Float32Array); y0 = this._spY0 = g(y0, Float32Array); y1 = this._spY1 = g(y1, Float32Array); glow = this._spGlow = g(glow, Uint8Array); pS = this._spS = g(pS, Int32Array); pE = this._spE = g(pE, Int32Array); this._spOrd = new Int32Array(c); this._spPar = new Int32Array(c); this._spG0 = new Float32Array(c); this._spG1 = new Float32Array(c); };
+    for (let oi = 0; oi < na; oi++) {
+      const q = own[oi], isGlow = (R[q + 2] >>> 26 & 7) === 1 ? 1 : 0;
+      let last = -1;
+      for (let i = R[q + 4], end = i + R[q + 5]; i < end; i += 3) {
+        const c0 = I[i], c1 = I[i + 1], c2 = I[i + 2];
+        let pid = last >= 0 && ((stamp[c0] === gen && partOf[c0] === last) || (stamp[c1] === gen && partOf[c1] === last) || (stamp[c2] === gen && partOf[c2] === last)) ? last : -1;
+        if (pid < 0) {
+          if (np >= x0.length) growP();
+          pid = last = np++; x0[pid] = 1e9; x1[pid] = -1e9; y0[pid] = 1e9; y1[pid] = -1e9; glow[pid] = isGlow; pS[pid] = nv; pE[pid] = nv;
+        }
+        if (nv + 3 > pv.length) { const b = new Int32Array(pv.length * 2); b.set(pv); pv = this._spV = b; }
+        let px0 = x0[pid], px1 = x1[pid], py0 = y0[pid], py1 = y1[pid];
+        if (stamp[c0] !== gen) { stamp[c0] = gen; partOf[c0] = pid; pv[nv++] = c0; const X = C[c0 * 8], Y = C[c0 * 8 + 1]; if (X < px0) px0 = X; if (X > px1) px1 = X; if (Y < py0) py0 = Y; if (Y > py1) py1 = Y; }
+        if (stamp[c1] !== gen) { stamp[c1] = gen; partOf[c1] = pid; pv[nv++] = c1; const X = C[c1 * 8], Y = C[c1 * 8 + 1]; if (X < px0) px0 = X; if (X > px1) px1 = X; if (Y < py0) py0 = Y; if (Y > py1) py1 = Y; }
+        if (stamp[c2] !== gen) { stamp[c2] = gen; partOf[c2] = pid; pv[nv++] = c2; const X = C[c2 * 8], Y = C[c2 * 8 + 1]; if (X < px0) px0 = X; if (X > px1) px1 = X; if (Y < py0) py0 = Y; if (Y > py1) py1 = Y; }
+        x0[pid] = px0; x1[pid] = px1; y0[pid] = py0; y1[pid] = py1; pE[pid] = nv;
+      }
+    }
+    const ord = this._spOrd, par = this._spPar, g0 = this._spG0, g1 = this._spG1;
+    let ns = 0;
+    for (let pid = 0; pid < np; pid++) if (x1[pid] - x0[pid] < 600 && pE[pid] > pS[pid]) ord[ns++] = pid;
+    for (let i = 1; i < ns; i++) { const cur = ord[i], cx = x0[cur]; let j = i - 1; while (j >= 0 && x0[ord[j]] > cx) { ord[j + 1] = ord[j]; j--; } ord[j + 1] = cur; }
+    for (let k = 0; k < ns; k++) {
+      const p = ord[k]; par[p] = p; g0[p] = x0[p]; g1[p] = x1[p];
+      if (glow[p]) continue;
+      const px0 = x0[p], py0 = y0[p], py1 = y1[p];
+      for (let j = k - 1; j >= 0; j--) {
+        const o = ord[j];
+        if (glow[o] || x1[o] + GAP < px0 || y1[o] + 2 < py0 || py1 + 2 < y0[o]) continue;
+        let a = o; while (par[a] !== a) a = par[a];
+        let b = p; while (par[b] !== b) b = par[b];
+        if (a !== b) { if (g0[b] < g0[a]) g0[a] = g0[b]; if (g1[b] > g1[a]) g1[a] = g1[b]; par[b] = a; }
+      }
+    }
+    for (let k = 0; k < ns; k++) {
+      const p = ord[k]; let r = p; while (par[r] !== r) r = par[r];
+      const gx0 = g0[r], gx1 = g1[r], mid = (gx0 + gx1) * 0.5;
+      const at = glow[p] ? (mid < 230 ? 0 : mid > 410 ? 640 : 320) : (gx1 < 250 ? 0 : gx0 > 390 ? 640 : 320);
+      for (let i = pS[p], e = pE[p]; i < e; i++) { const vx = pv[i] * 8; C[vx] = at + (C[vx] - at) / w; }
+    }
+  }
 }

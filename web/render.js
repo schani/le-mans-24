@@ -60,7 +60,9 @@ export class Renderer {
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); this.vb = gl.createBuffer(); this.ib = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.vb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ib); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
     this.mvao = gl.createVertexArray(); gl.bindVertexArray(this.mvao); this.mb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.mb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.enableVertexAttribArray(0);
     this.fogTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.fogTex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); this.fogKey = new Uint32Array(128).fill(1 << 31); this.palette = new Uint32Array(1025); this.palVer = 0; this.tex = new Map(); this.pages = new Uint32Array(2048); this.changes = 1; this.aniso = gl.getExtension('EXT_texture_filter_anisotropic'); this.stats = { uploads: 0, draws: 0 };
-    this.fn = FN.map(n => gl[n]); this.src = SRC.map(n => gl[n]); this.dst = DST.map(n => gl[n]); this.order = new Uint16Array(8192); this.sorted = new Uint32Array(1 << 17); }
+    this.fn = FN.map(n => gl[n]); this.src = SRC.map(n => gl[n]); this.dst = DST.map(n => gl[n]); this.order = new Uint16Array(8192); this.sorted = new Uint32Array(1 << 17);
+    this.hudVao = gl.createVertexArray(); gl.bindVertexArray(this.hudVao); this.hudVb = gl.createBuffer(); this.hudIb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i); gl.bindVertexArray(null);
+    this.hudStamp = new Uint32Array(65536); this.hudMap = new Uint32Array(65536); this.hudGen = 0; this.hudV = new Uint32Array(4096 * 8); this.hudI = new Uint32Array(16384); this.hudOrd = new Int32Array(4096); }
   // bytes a to a + n of the graphics memory have changed
   touch(a, n) { this.changes++; for (let p = a >> 12, e = a + n - 1 >> 12; p <= e; p++) this.pages[p & 2047] = this.changes; }
   version(a, n) { let v = 0; for (let p = a >> 12, e = a + n - 1 >> 12; p <= e; p++) { const x = this.pages[p & 2047]; if (x > v) v = x; } return v; }
@@ -86,6 +88,68 @@ export class Renderer {
     const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.last = {};
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(0x80); gl.disable(gl.BLEND); for (const [t, pass] of [[0, 0], [4, 1]]) { let at = 0, len = 0, s = -1; for (let k = start[t], e = k + n[t]; k < e; k++) { const r = k * 12, c = recs[r + 5]; if (!c) continue; if (s >= 0 && at + len === recs[r + 4] && this.same(recs, s, r)) { len += c; continue; } if (len) this.run(recs, s, pass, at, len); s = r; at = recs[r + 4]; len = c; } if (len) this.run(recs, s, pass, at, len); }
     gl.stencilMask(0); if (n[1] && !over && !this.noShadow) this.shadows(pic, start[1]); gl.disable(gl.STENCIL_TEST); gl.bindVertexArray(this.vao); gl.useProgram(M.p); this.last = {}; gl.enable(gl.BLEND); { let at = pic.ni, len = 0, s = -1; for (let k = 0; k < count; k++) { const r = order[k] * 12, c = recs[r + 5]; if (s >= 0 && this.same(recs, s, r)) { len += c; continue; } if (len) this.run(recs, s, 2, at, len); at += len; len = c; s = r; } if (len) this.run(recs, s, 2, at, len); } gl.disable(gl.BLEND); gl.depthMask(true); this.stats.vertices = pic.nv; }
+  // compact overlay draw (for Scene.hud): uploads only the vertices and indices used by the given record lists (t = 0, 4, 2)
+  drawOver(pic, own0, n0, own4, n4, own2, n2) {
+    const gl = this.gl, { recs, zs, idx, corners } = pic;
+    gl.depthMask(true); gl.stencilMask(255); gl.colorMask(true, true, true, true); gl.clearDepth(0); gl.clearStencil(0); gl.clear(gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    if (!pic.nv || !(n0 | n4 | n2)) return;
+    // sort translucent records (t = 2) back-to-front
+    const ord = this.hudOrd;
+    if (n2) {
+      for (let i = 0; i < n2; i++) ord[i] = own2[i];
+      if (!(pic.regs[0x98 >> 2] & 1)) {
+        for (let i = 1; i < n2; i++) {
+          const cur = ord[i], cz = (recs[cur + 10] & 0x1fffff) === HILLS ? 0 : zs[cur + 8];
+          let j = i - 1;
+          while (j >= 0) { const oj = ord[j], oz = (recs[oj + 10] & 0x1fffff) === HILLS ? 0 : zs[oj + 8]; if (oz < cz || (oz === cz && oj < cur)) break; ord[j + 1] = oj; j--; }
+          ord[j + 1] = cur;
+        }
+      }
+    }
+    const stamp = this.hudStamp, map = this.hudMap; let gen = ++this.hudGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this.hudGen = 1; }
+    let nv = 0, ni = 0, V = this.hudV, I = this.hudI;
+    const growV = need => { let cap = V.length; while (cap < need) cap <<= 1; const nvBuf = new Uint32Array(cap); nvBuf.set(V.subarray(0, nv * 8)); V = this.hudV = nvBuf; };
+    const growI = need => { let cap = I.length; while (cap < need) cap <<= 1; const niBuf = new Uint32Array(cap); niBuf.set(I.subarray(0, ni)); I = this.hudI = niBuf; };
+    const pack = (list, len) => {
+      const start = ni;
+      for (let k = 0; k < len; k++) {
+        const r = list[k], a = recs[r + 4], c = recs[r + 5];
+        if (ni + c > I.length) growI(ni + c);
+        for (let i = a, e = a + c; i < e; i++) {
+          const v = idx[i];
+          if (stamp[v] !== gen) {
+            stamp[v] = gen; const id = nv++; map[v] = id;
+            const dst = id * 8; if (dst + 8 > V.length) growV(dst + 8);
+            const src = v * 8; V[dst] = corners[src]; V[dst + 1] = corners[src + 1]; V[dst + 2] = corners[src + 2]; V[dst + 3] = corners[src + 3]; V[dst + 4] = corners[src + 4]; V[dst + 5] = corners[src + 5]; V[dst + 6] = corners[src + 6]; V[dst + 7] = corners[src + 7];
+          }
+          I[ni++] = map[v];
+        }
+      }
+      return start;
+    };
+    const s0 = pack(own0, n0), s4 = pack(own4, n4), s2 = pack(ord, n2);
+    if (!ni) return;
+    gl.bindVertexArray(this.hudVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bufferData(gl.ARRAY_BUFFER, V.subarray(0, nv * 8), gl.STREAM_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I.subarray(0, ni), gl.STREAM_DRAW);
+    const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.last = {};
+    gl.enable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(0x80); gl.disable(gl.BLEND);
+    const emit = (list, count, pass, off) => {
+      let at = off, len = 0, s = -1;
+      for (let k = 0; k < count; k++) {
+        const r = list[k], c = recs[r + 5];
+        if (s >= 0 && this.same(recs, s, r)) { len += c; continue; }
+        if (len) this.run(recs, s, pass, at, len);
+        at += len; len = c; s = r;
+      }
+      if (len) this.run(recs, s, pass, at, len);
+    };
+    if (n0) emit(own0, n0, 0, s0);
+    if (n4) emit(own4, n4, 1, s4);
+    gl.stencilMask(0); gl.disable(gl.STENCIL_TEST);
+    if (n2) { this.last = {}; gl.enable(gl.BLEND); emit(ord, n2, 2, s2); gl.disable(gl.BLEND); }
+    gl.depthMask(true); this.stats.vertices = pic.nv;
+  }
   same(R, a, b) { return R[a + 3] === R[b + 3] && R[a + 2] === R[b + 2] && !((R[a + 1] ^ R[b + 1]) >>> 26) && !((R[a] ^ R[b]) & 0x8e); } // the bits that `run` looks at
   run(R, r, pass, at, n) { const gl = this.gl, u = this.main.u, L = this.last, pcw = R[r], isp = R[r + 1], tsp = R[r + 2], tcw = R[r + 3], tex = pcw >>> 3 & 1;
     const df = pass ? 6 : isp >>> 29; if (L.df !== df) gl.depthFunc(this.fn[L.df = df]); const zw = pass === 2 ? 0 : isp >>> 26 & 1 ^ 1; if (L.zw !== zw) gl.depthMask(!!(L.zw = zw)); const cu = isp >>> 27 & 3; if (L.cu !== cu) { L.cu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
