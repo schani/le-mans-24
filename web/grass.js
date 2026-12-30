@@ -1,6 +1,7 @@
 // Blades of grass around the camera. Patches of blades are drawn many times over; each blade looks up in a small map of the ground (height, colour, kind of surface, drawn from the track itself) whether and how it grows there.
 import { HEAD, FRAME, COMMON, PLACE, SKYMAP, HAZE, SHADOW, LIGHT } from './glsl.js'; import { VOLUME, CELLS } from './surround.js';
 const MAP = 1024, WIDE = 110, BLADES = 220; // texels and metres of the map; blades in a patch
+const RINGS = [[0.8, 0, 13, 2, 0.8], [1.6, 0, 20, 0, 1], [1.6, 20, 27, 0, 0.92], [1.6, 27, 36, 0, 0.66], [4.2, 26, 52, 1, 1], [4.2, 52, 66, 1, 0.97], [4.2, 66, 80, 1, 0.62]];
 const VS = HEAD + FRAME + COMMON + PLACE + SKYMAP + HAZE + SHADOW.replace('soft(c, float(k))', 'texture(uShadowMap, vec4(c.xy, float(k), c.z))') + LIGHT + VOLUME + ` // (one look at the shadow map is enough for a blade)
 layout(location = 0) in vec4 aBlade; layout(location = 1) in vec3 aShape; layout(location = 2) in vec4 aPatch; uniform sampler2D uGroundY, uGroundC; uniform vec4 uNearArea; out vec3 vC; out float vT;
 // aBlade: place in the patch, direction, size; aShape: side, height along the blade, number; aPatch: place, size, kind
@@ -14,13 +15,43 @@ const FS = HEAD + `in vec3 vC; in float vT; layout(location = 0) out vec4 o; voi
 export class Grass {
   constructor(s) { this.s = s; const { gl } = s; this.p = s.program(VS, FS); const T = gl.TEXTURE_2D; this.y = s.make(T, gl.R32F, MAP, MAP, { filter: gl.NEAREST }); this.c = s.make(T, gl.RGBA8, MAP, MAP, { filter: gl.NEAREST }); this.d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, this.d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, MAP, MAP); this.f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, T, this.y, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, T, this.c, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.d); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); gl.bindFramebuffer(gl.FRAMEBUFFER, null); s.bind('uGroundY', T, this.y); s.bind('uGroundC', T, this.c);
     let seed = 1; const rnd = () => (seed = Math.imul(seed, 48271) & 0x7fffffff) / 0x7fffffff; const shape = [[-1, 0], [1, 0], [-1, 0.45], [1, 0.45], [0, 1]], V = [], I = []; for (let b = 0; b < BLADES; b++) { const r = [rnd(), rnd(), rnd() * 6.283, rnd()], at = V.length / 7; for (const [x, t] of shape) V.push(...r, x, t, b); I.push(at, at + 1, at + 2, at + 1, at + 3, at + 2, at + 2, at + 3, at + 4); } this.n = I.length;
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW); this.patches = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.patches); this.list = new Float32Array(4 * 4096); gl.bufferData(gl.ARRAY_BUFFER, this.list.byteLength, gl.DYNAMIC_DRAW); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0); gl.vertexAttribDivisor(2, 1); for (let k = 0; k < 3; k++) gl.enableVertexAttribArray(k); gl.bindVertexArray(null); }
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW); this.patches = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.patches); this.list = new Float32Array(4 * 4096); this.runs = new Int32Array(RINGS.length * 3); this.counts = RINGS.map(r => Math.round(this.n / 9 * r[4]) * 9); gl.bufferData(gl.ARRAY_BUFFER, this.list.byteLength, gl.DYNAMIC_DRAW); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0); gl.vertexAttribDivisor(2, 1); for (let k = 0; k < 3; k++) gl.enableVertexAttribArray(k); gl.bindVertexArray(null); }
   // which squares of the track hold grass at all; from the map of the whole track
   track(T) { const { s } = this, { gl } = s, f = gl.createFramebuffer(), v = new Uint8Array(CELLS * CELLS * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.surround.colour, 0); gl.readPixels(0, 0, CELLS, CELLS, gl.RGBA, gl.UNSIGNED_BYTE, v); gl.deleteFramebuffer(f); const m = this.where = new Uint8Array(CELLS * CELLS); for (let y = 0; y < CELLS; y++) for (let x = 0; x < CELLS; x++) { const c = v[(y * CELLS + x) * 4 + 3] >> 4; if (c >= 2 && c <= 4) for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const a = x + i, b = y + j; if (a >= 0 && b >= 0 && a < CELLS && b < CELLS) m[b * CELLS + a] = 1; } } this.ground = T.E.map((_, k) => k).filter(k => T.flat[k] && T.classOf[k] >= 1 && T.classOf[k] <= 4); this.at = null; }
   // the map around the camera, drawn anew when the camera has moved on
   map(eye, ahead) { const { s } = this, { gl, track: T } = s, c = [eye[0] + ahead[0] * 38, eye[2] + ahead[2] * 38]; if (this.at && Math.hypot(c[0] - this.at[0], c[1] - this.at[1]) < 7) return; const step = WIDE / MAP, x = Math.round((c[0] - WIDE / 2) / step) * step, z = Math.round((c[1] - WIDE / 2) / step) * step; this.at = c; this.area = [x, z, 1 / WIDE, 0]; const p = s.surround.p.height; gl.bindFramebuffer(gl.FRAMEBUFFER, this.f); s.plain(); gl.viewport(0, 0, MAP, MAP); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.clearDepth(1); gl.clearBufferfv(gl.COLOR, 0, [-9999, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(p.p); gl.uniform4fv(p.u.uArea, this.area); gl.bindVertexArray(T.vao); s.elements(this.ground, (a, _, b, r) => Math.abs(a - x - WIDE / 2) < WIDE / 2 + r && Math.abs(b - z - WIDE / 2) < WIDE / 2 + r); }
-  draw(eye, ahead, seen) { const { s } = this, { gl } = s, L = this.list, [ax, az, k] = s.surround.area; let n = 0; const has = (x, z, w) => { const i = Math.floor((x + w / 2 - ax) * k * CELLS), j = Math.floor((z + w / 2 - az) * k * CELLS); return i >= 0 && j >= 0 && i < CELLS && j < CELLS && this.where[j * CELLS + i]; };
+  draw(eye, ahead, seen) { const { s, where, runs, counts } = this, { gl, surround } = s, L = this.list, area = surround.area, ax = area[0], az = area[1], kc = area[2] * CELLS, H = surround.h, ex = eye[0], ey = eye[1], ez = eye[2], ahx = ahead[0], ahz = ahead[2];
+    const vf = seen.k === 1, ox = seen.ox, oy = seen.oy, oz = seen.oz, rx = seen.rx, ry = seen.ry, rz = seen.rz, ux = seen.ux, uy = seen.uy, uz = seen.uz, fx = seen.fx, fy = seen.fy, fz = seen.fz, tx = seen.tx, ty = seen.ty, sx = seen.sx, sy = seen.sy, fd = seen.d;
+    let n = 0, nr = 0;
     // rings of patches: size, from, to, kind, share of the blades that is still seen there (`keep` in the shader; they are in random order)
-    const runs = []; for (const [size, r0, r1, kind, share] of [[0.8, 0, 13, 2, 0.8], [1.6, 0, 20, 0, 1], [1.6, 20, 27, 0, 0.92], [1.6, 27, 36, 0, 0.66], [4.2, 26, 52, 1, 1], [4.2, 52, 66, 1, 0.97], [4.2, 66, 80, 1, 0.62]]) { const first = n, c = Math.ceil(r1 / size), bx = Math.floor(eye[0] / size), bz = Math.floor(eye[2] / size); for (let j = -c; j <= c; j++) for (let i = -c; i <= c; i++) { const x = (bx + i) * size, z = (bz + j) * size, dx = x + size / 2 - eye[0], dz = z + size / 2 - eye[2], d = Math.hypot(dx, dz); if (d >= r1 || d < r0 || dx * ahead[0] + dz * ahead[2] < -size || !has(x, z, size)) continue; const y = s.surround.ground(x + size / 2, z + size / 2); if (!seen(x + size / 2, y, z + size / 2, size + 1.5) || n >= 4096) continue; L.set([x, z, size, kind], n++ * 4); } if (n > first) runs.push([first, n - first, Math.round(this.n / 9 * share) * 9]); }
-    if (!n) return; gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.patches); gl.bufferSubData(gl.ARRAY_BUFFER, 0, L, 0, n * 4); gl.useProgram(this.p.p); gl.uniform4fv(this.p.u.uNearArea, this.area); for (const [first, m, count] of runs) { gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, first * 16); gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0, m); } this.count = n; }
+    for (let rk = 0; rk < RINGS.length; rk++) {
+      const ring = RINGS[rk], size = ring[0], r0 = ring[1], r1 = ring[2], kind = ring[3], r02 = r0 * r0, r12 = r1 * r1, half = size * 0.5, rad = size + 1.5, rsx = rad * sx, rsy = rad * sy;
+      const first = n, c = Math.ceil(r1 / size), bx = Math.floor(ex / size), bz = Math.floor(ez / size);
+      for (let j = -c; j <= c; j++) {
+        const z = (bz + j) * size, cz = z + half, dz = cz - ez, dz2 = dz * dz;
+        if (dz2 >= r12) continue;
+        const cj = Math.floor((cz - az) * kc);
+        if (cj < 0 || cj >= CELLS) continue;
+        const row = cj * CELLS, dzAh = dz * ahz, ozOff = cz - oz;
+        for (let i = -c; i <= c; i++) {
+          const x = (bx + i) * size, cx = x + half, dx = cx - ex, d2 = dx * dx + dz2;
+          if (d2 >= r12 || d2 < r02 || dx * ahx + dzAh < -size) continue;
+          const ci = Math.floor((cx - ax) * kc);
+          if (ci < 0 || ci >= CELLS) continue;
+          const idx = row + ci;
+          if (!where[idx]) continue;
+          const y = H[idx];
+          if (vf) {
+            const px = cx - ox, py = y - oy, pz = ozOff, a = fx * px + fy * py + fz * pz;
+            if (a < -rad || a > fd + rad) continue;
+            const axv = rx * px + ry * py + rz * pz; if ((axv < 0 ? -axv : axv) - a * tx > rsx) continue;
+            const ayv = ux * px + uy * py + uz * pz; if ((ayv < 0 ? -ayv : ayv) - a * ty > rsy) continue;
+          } else if (!seen(cx, y, cz, rad)) continue;
+          if (n >= 4096) continue;
+          const o = n++ * 4; L[o] = x; L[o + 1] = z; L[o + 2] = size; L[o + 3] = kind;
+        }
+      }
+      if (n > first) { runs[nr++] = first; runs[nr++] = n - first; runs[nr++] = counts[rk]; }
+    }
+    if (!n) return; gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.patches); gl.bufferSubData(gl.ARRAY_BUFFER, 0, L, 0, n * 4); gl.useProgram(this.p.p); gl.uniform4fv(this.p.u.uNearArea, this.area); for (let i = 0; i < nr; i += 3) { gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, runs[i] * 16); gl.drawElementsInstanced(gl.TRIANGLES, runs[i + 2], gl.UNSIGNED_SHORT, 0, runs[i + 1]); } this.count = n; }
 }
