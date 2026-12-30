@@ -10,7 +10,7 @@ const vec2 WIND = vec2(${WIND});
 vec2 domeUv(vec3 d) { float e = asin(clamp(d.y, 0.0, 1.0)) / (0.5 * PI); return vec2(atan(d.z, d.x) / (2.0 * PI), e * 1.6 / (e + 0.6)); }
 // How far away the clouds are is in a second map (800 m / distance; where there is none, as far as some would be). With it one finds where that which is seen in this direction now was some seconds ago: moved with the wind, and in the towers upwards
 float farAt(vec3 d) { return 2600.0 / (max(d.y, 0.0) + 0.25); }
-vec3 blown(sampler2D far, vec3 d, float age) { vec3 q = d; float r = farAt(d); for (int i = 0; i < 3; i++) { if (i > 0) r = 800.0 / max(textureLod(far, domeUv(q), 3.0).r, 0.02); vec3 p = d * r; p.xz -= WIND * age; p.y -= ${RISE.toFixed(1)} * age * smoothstep(500.0, 1100.0, p.y); q = normalize(p); } return q; }
+vec3 blown(sampler2D far, vec3 d, float age) { if (abs(age) < 1e-4) return d; vec3 q = d; float r = farAt(d); for (int i = 0; i < 3; i++) { if (i > 0) r = 800.0 / max(textureLod(far, domeUv(q), 3.0).r, 0.02); vec3 p = d * r; p.xz -= WIND * age; p.y -= ${RISE.toFixed(1)} * age * smoothstep(500.0, 1100.0, p.y); q = normalize(p); } return q; }
 vec3 domeDir(vec2 uv) { float e = 0.6 * uv.y / (1.6 - uv.y) * 0.5 * PI, a = uv.x * 2.0 * PI; return vec3(cos(a) * cos(e), sin(e), sin(a) * cos(e)); }
 `;
 const MAP_FS = HEAD + FRAME + COMMON + SKYMAP + DOME + NETWORK + `in vec2 uv; layout(location = 0) out vec4 o; layout(location = 1) out vec4 oFar; uniform vec4 uTile; uniform samplerCube uDiffuse; uniform sampler3D uField, uFine, uGap, uShape, uDepth, uSoft; uniform vec3 uSunHigh, uTo; uniform vec4 uWhen; // sunlight at the height of the clouds, direction to it; seconds, unit of brightness, noise, length of the steps
