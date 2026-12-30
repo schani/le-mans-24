@@ -2,7 +2,7 @@
 // cars, people and advertisements keep their own colours and are only shaded with the track's ink.
 export const NAMES = ['SKY0', 'SKY1', 'SKY2', 'SOL', 'CLOUD', 'ROAD', 'ROAD2', 'STROKE', 'ROADB', 'ROADC', 'FIELD', 'FIELD2', 'BLADE', 'FIELDB', 'FIELDC', 'LEAF', 'LEAFB', 'LEAFC', 'WALL', 'WALL2', 'WALLC', 'SOIL', 'SOILC', 'FAR', 'DARK', 'SHADE', 'NIGHT0', 'NIGHT1', 'NIGHT2', 'NIGHT3', 'NIGHT4', 'NIGHT5', 'GRAIN', 'EDGE'];
 // sky from the horizon up (3), sun, clouds | road: lit, patches, strokes, half lit, in the shade | grass: lit, patches, blades, half lit, shade | trees: lit, half, shade | walls: lit, stains, shade | sand: lit, shade | far away, lines and darkest shade, what shade does to other colours (a factor)
-// by night: sky from the horizon up (3) and what no lamp reaches, from dark to bright (3); red: how far the bands of the sky run into each other, in grains (ff: all the way); the line where the road ends (edge.js).
+// by night: sky from the horizon up (3) and what no lamp reaches, from dark to bright (3); red: how far the bands of the sky run into each other (ff: all the way); the line where the road ends (edge.js).
 // The driver must see at a glance where the road ends: so the road is always dark, and grass and sand are always clearly brighter, each in the light, half lit and in the shade
 const SETS = {
   pop: ['Popsicle', 'ffd6e4 ff8052 2f52f4 ffe552 fff0f4  20246f 2e3494 c9bd6c 1a1d5c 100f42  ff5690 e4367e ffc6dc c03c9c 8a2f94  00b094 0a7674 121c60  fff7ea ffcebe 5e38ac  ffdf9a d0583c  9e6ee4 14114a 8458b0 ff5690 5a2ab0 131048 15124e 4c36b8 ffb4d4  ff0000 fffdf4'],
