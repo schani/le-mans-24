@@ -33,6 +33,10 @@ export function notes(e, out) {
   const vec = (p, at) => { if (p >>> 24 === 0x8c) for (let k = 0; k < 3; k++) out[at + k] = e.rf(p + 0x38 + k * 4); }; vec(e.r32(E + 0x56c), N.SUN); vec(e.r32(E + 0x570), N.MOON);
   out[N.SECONDS] = e.rf(E + 0x38); out[N.DAY] = e.rf(E + 0xb4); const l = e.r32(E + 0x5d8); U[N.LIGHTS] = l >>> 24 === 0x8c ? e.r8(l) : 0;
 }
+// The lines that the game's own drivers follow around the circuit (its class Raceline). It has room for four and uses numbers 0 and 2; a line is a list of points, 80 bytes each, of which the first ones go all the way round and the others through the pits: +4 x, y, height, +0x10 the speed to have there (metres per second, 100: any).
+// Result: for each line x, height, z, speed of the points of the round, turned as the track is
+const LINES = 0x8c1f6bb8; // for each of the four: number of parts (8 bytes apart), at +0x10 number of points, +0x20 the points, +0x30 the parts, each beginning with its number of points
+export function lines(e) { const out = [], ptr = p => p >>> 24 === 0x8c; for (let k = 0; k < 2; k++) { const a = LINES + k * 8, n = e.r32(a + 0x10), p = e.r32(a + 0x20) >>> 0, q = e.r32(a + 0x30) >>> 0; if (!(n > 7 && n < 4096) || !ptr(p) || !ptr(q)) continue; const m = e.r32(q); if (!(m > 7 && m <= n)) continue; const L = []; for (let i = 0; i < m; i++) { const o = p + i * 80; L.push(e.rf(o + 4), e.rf(o + 12), -e.rf(o + 8), e.rf(o + 16)); } if (L.every(x => Math.abs(x) < 1e5)) out.push(L); } return out; }
 // The track: { corners (as floats and words: x, y, z, colour RGBA8, u, v, element, 0), triangles, elements }. An element is a group of triangles with one state of the graphics chip and one texture (by day, by night);
 // its colour depends on the time of day (`colours`: from midday on?). Coordinates are the world's, with y up: the game's (x, y, z) is (x, z, -y) here, see `turn` in scene.js.
 export function track(e, groups, set = 0) {
@@ -65,5 +69,5 @@ export function track(e, groups, set = 0) {
   // lights beside the track (lmTrackCaronaSet): place, size, 16 more words of each
   const lamps = []; if (ptr(set)) { const n = e.r32(set + 0x3c), p = e.r32(set + 0x5c) >>> 0, o = e.r32(set + 0x40) >>> 0; for (let k = 0; k < n && k < 512; k++) { const a = e.r32(o + k * 4) >>> 0; lamps.push({ at: [0, 4, 8].map(d => e.rf(p + k * 16 + d)), raw: Array.from({ length: 36 }, (_, j) => +e.rf(a + j * 4).toPrecision(4)) }); } }
   // the groups' own place in the world: as they stand in the picture, without the camera
-  return { vertices: new Uint32Array(V), indices: new Uint32Array(I), elements, colours, lamps, place: groups.map(g => Array.from({ length: 12 }, (_, k) => e.rf(g + 0x48 + k * 4))) };
+  return { vertices: new Uint32Array(V), indices: new Uint32Array(I), elements, colours, lamps, lines: lines(e), place: groups.map(g => Array.from({ length: 12 }, (_, k) => e.rf(g + 0x48 + k * 4))) };
 }
