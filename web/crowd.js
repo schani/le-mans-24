@@ -76,6 +76,27 @@ export class Crowd {
       if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; } });
     this.finish = () => { const list = [...squares.entries()].sort((p, q) => p[0] < q[0] ? -1 : 1).map(x => x[1]), data = new Float32Array(this.count * WORDS); let at = 0; this.squares = list.map(s => { const first = at; s.a.sort((p, q) => p[5] - q[5]); /* (by chance, so that any first part of them is spread evenly) */ for (const p of s.a) data.set(p, at++ * WORDS); const m = s.lo.map((x, j) => (x + s.hi[j]) / 2); return { first, n: s.a.length, own: Float32Array.from(s.a, p => p[5]), m, r: norm(...s.hi.map((x, j) => x - m[j])) }; }); const { gl } = this.s; gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); }; this.finish(); return any; }
   // far away only a part of them, but wider (see `person` in the shader), so that a stand looks just as full: at the start in Suzuka 17,000 would be in the picture, most of them a few pixels high
-  draw(eye, inside, { p = this.p, far = 900, light, toward } = {}) { const { gl } = this.s; if (!this.count) return; gl.useProgram(p.p); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); const T = gl.TEXTURE_2D_ARRAY; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.what); gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(T, this.face); gl.activeTexture(gl.TEXTURE0); if (light) { gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform3f(p.u.uTo, ...toward); } this.shown = 0; let from = -1, n = 0; const go = () => { if (n) { for (let k = 0; k < 2; k++) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, WORDS * 4, from * WORDS * 4 + k * 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); this.s.stats.draws++; this.shown += n; } n = 0; };
-    for (const q of this.squares) { if (!inside(q.m[0], q.m[1], q.m[2], q.r) || norm(q.m[0] - eye[0], q.m[2] - eye[2]) > far + q.r) continue; if (from + n !== q.first) { go(); from = q.first; } let m = q.n; const most = 1.2 * share(norm(q.m[0] - eye[0], q.m[1] - eye[1], q.m[2] - eye[2]) - q.r); if (most < 1 && !light) for (let lo = m = 0, hi = q.n; lo < hi;) { const i = lo + hi >> 1; if (q.own[i] < most) m = lo = i + 1; else hi = i; } n += m; if (m < q.n) { go(); from = -1; } } go(); gl.bindVertexArray(null); }
+  draw(eye, inside, { p = this.p, far = 900, light, toward } = {}) {
+    const { gl } = this.s; if (!this.count) return;
+    gl.useProgram(p.p); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    const T = gl.TEXTURE_2D_ARRAY; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.what); gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(T, this.face); gl.activeTexture(gl.TEXTURE0);
+    if (light) { gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform3f(p.u.uTo, toward[0], toward[1], toward[2]); }
+    this.shown = 0; let from = -1, n = 0;
+    const go = () => { if (n) { const base = from * WORDS * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); this.s.stats.draws++; this.shown += n; } n = 0; };
+    const ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k, squares = this.squares;
+    const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
+    const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
+    for (let i = 0, L = squares.length; i < L; i++) {
+      const q = squares[i], m = q.m, mx = m[0], my = m[1], mz = m[2], qr = q.r, dx = mx - ex, dz = mz - ez, lim = far + qr;
+      if (dx * dx + dz * dz > lim * lim) continue;
+      if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
+      else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
+      else if (!inside(mx, my, mz, qr)) continue;
+      if (from + n !== q.first) { go(); from = q.first; }
+      let cnt = q.n; const dy = my - ey, most = 1.2 * share(Math.sqrt(dx * dx + dy * dy + dz * dz) - qr);
+      if (most < 1 && !light) for (let lo = cnt = 0, hi = q.n; lo < hi;) { const mid = lo + hi >> 1; if (q.own[mid] < most) cnt = lo = mid + 1; else hi = mid; }
+      n += cnt; if (cnt < q.n) { go(); from = -1; }
+    }
+    go(); gl.bindVertexArray(null);
+  }
 }
