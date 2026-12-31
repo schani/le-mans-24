@@ -1,0 +1,451 @@
+// Powertrain: engine, turbocharger, clutch, gearbox, compliant half-shafts, differential, brakes & thermals.
+// Wheel spins are solved implicitly with sim_tyre()'s torque_slope so stiff low-speed tyre damping stays stable.
+#include "car.h"
+
+f64 drive_gear_ratio(const CarSpec &s, int gear) {
+  if (gear == -1) return s.gear_ratio[0];
+  if (gear >= 1 && gear <= s.num_gears) return s.gear_ratio[gear];
+  return 0.0;
+}
+
+static inline f64 gear_eff(const CarSpec &s, int gear) {
+  if (gear == -1) return s.gear_eff[0];
+  if (gear >= 1 && gear <= s.num_gears) return s.gear_eff[gear];
+  return 1.0;
+}
+
+static inline f64 gear_inertia(const CarSpec &s, int gear) {
+  if (gear == -1) return s.gear_inertia[0];
+  if (gear >= 1 && gear <= s.num_gears) return s.gear_inertia[gear];
+  return 0.02;
+}
+
+static inline f64 lut32(const f64 tbl[32], f64 x01) {
+  f64 u = clamp(x01, 0.0, 1.0) * 31.0;
+  int i = (int)u;
+  if (i >= 31) return tbl[31];
+  return mix(tbl[i], tbl[i + 1], u - i);
+}
+
+f64 drive_torque_wot(const CarSpec &s, f64 rpm, f64 boost) {
+  f64 u = rpm / max(s.rpm_cutoff, 100.0);
+  f64 t_full = lut32(s.torque_wot, u);
+  if (s.turbo_max_boost <= 1e-6) return t_full;
+  f64 t_na = lut32(s.torque_na, u);
+  f64 bf = clamp(boost / s.turbo_max_boost, 0.0, 1.15);
+  return t_na + bf * (t_full - t_na);
+}
+
+static inline f64 brake_mu_factor(int mat, f64 temp_c) {
+  if (mat == BRAKE_CARBON) {
+    if (temp_c < 400.0) return mix(0.55, 1.00, clamp((temp_c - 80.0) / 320.0, 0.0, 1.0));
+    if (temp_c <= 850.0) return 1.00;
+    return max(0.45, 1.00 - (temp_c - 850.0) * (0.45 / 300.0));
+  }
+  // Cast-iron / steel racing discs with sintered pads
+  if (temp_c < 200.0) return mix(0.82, 1.00, clamp((temp_c - 20.0) / 180.0, 0.0, 1.0));
+  if (temp_c <= 620.0) return 1.00;
+  return max(0.40, 1.00 - (temp_c - 620.0) * (0.55 / 330.0));
+}
+
+void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
+  if (c.auto_shift_cd > 0) c.auto_shift_cd = max(0.0, c.auto_shift_cd - dt);
+
+  int req_gear = c.gear;
+  bool want_shift = false;
+
+  // Manual gear command: triggers when in.gear changes
+  if (abs(in.gear - c.prev_input_gear) > 0.5) {
+    int g = (int)(in.gear >= 0 ? floor(in.gear + 0.5) : ceil(in.gear - 0.5));
+    g = clamp((f64)g, -1.0, (f64)s.num_gears);
+    c.prev_input_gear = in.gear;
+    if (g != c.gear && c.shift_phase == 0) {
+      req_gear = g;
+      want_shift = true;
+    }
+  }
+
+  // Automatic gearbox when auto_gear > 0.5
+  if (!want_shift && in.auto_gear > 0.5 && c.shift_phase == 0 && c.auto_shift_cd <= 0.0) {
+    f64 rpm = c.engine_omega * (30.0 / PI);
+    f64 vx = dot(c.vel, axes(c.q).x);
+    if (c.gear == 0) {
+      if (in.throttle > 0.1) { req_gear = 1; want_shift = true; }
+    } else if (c.gear > 0) {
+      if (c.gear < s.num_gears && rpm > s.shift_up_rpm && in.throttle > 0.25) {
+        req_gear = c.gear + 1;
+        want_shift = true;
+      } else if (c.gear > 1 && rpm < s.shift_down_rpm) {
+        // Check downshift won't over-rev
+        f64 r_cur = drive_gear_ratio(s, c.gear);
+        f64 r_dn = drive_gear_ratio(s, c.gear - 1);
+        if (rpm * (r_dn / max(r_cur, 0.1)) < s.rpm_redline * 0.94) {
+          req_gear = c.gear - 1;
+          want_shift = true;
+        }
+      } else if (c.gear == 1 && vx < 0.3 && in.brake > 0.5 && in.throttle < 0.05) {
+        req_gear = -1;
+        want_shift = true;
+      }
+    } else if (c.gear == -1) {
+      if (vx > -0.3 && in.throttle > 0.1 && in.brake < 0.1) {
+        req_gear = 1;
+        want_shift = true;
+      }
+    }
+  }
+
+  if (want_shift) {
+    c.shift_dir = (req_gear > c.gear) ? 1 : -1;
+    c.target_gear = req_gear;
+    if (s.shift_type == SHIFT_CENTRIFUGAL) {
+      c.gear = req_gear;
+      c.shift_dir = 0;
+    } else {
+      c.shift_phase = 1;
+      c.shift_timer = s.shift_cut_time;
+      c.auto_shift_cd = 0.28;
+    }
+  }
+
+  // Advance shift state machine
+  if (c.shift_phase == 1) {
+    c.shift_timer -= dt;
+    if (c.shift_timer <= 0.0) {
+      c.gear = c.target_gear;
+      c.shift_phase = 2;
+      c.shift_timer = s.shift_engage_time;
+    }
+  } else if (c.shift_phase == 2) {
+    c.shift_timer -= dt;
+    if (c.shift_timer <= 0.0) {
+      c.shift_phase = 0;
+      c.shift_dir = 0;
+      c.shift_timer = 0.0;
+    }
+  }
+}
+
+// Solve one undriven wheel with implicit road torque_slope and static brake clamp
+static inline void solve_free_wheel(const CarSpec &s, CarState &c, int i, f64 t_brk_req, f64 h) {
+  int a = i >> 1;
+  f64 Iw = s.axle[a].wheel_inertia;
+  f64 tau_r = c.wout[i].torque;
+  f64 dtau = min(0.0, c.wout[i].torque_slope);
+  f64 A = Iw - h * dtau; // >= Iw > 0
+  f64 w = c.spin[i];
+  f64 w_free = w + (h * tau_r) / A;
+  f64 t_stop = (A * w_free) / h;
+  f64 t_brk = clamp(t_stop, -t_brk_req, t_brk_req);
+  c.spin[i] = w_free - (h * t_brk) / A;
+  c.brake_torque[i] = abs(t_brk);
+  c.brake_work[i] += abs(t_brk * c.spin[i]) * h;
+}
+
+// Solve a driven axle (wheel L, wheel R) coupled via compliant half-shafts + differential + clutch + engine.
+// Uses exact Schur elimination with tyre torque_slope <= 0 for unconditional stability at any step size.
+static void solve_driven_axle(
+    const CarSpec &s, CarState &c, int wL, int wR, int diff_idx,
+    f64 t_eng, f64 t_clutch_max, f64 t_brk_req_L, f64 t_brk_req_R, f64 h) {
+  int a = wL >> 1;
+  f64 Iw = s.axle[a].wheel_inertia;
+  f64 ksh = s.halfshaft_k, csh = s.halfshaft_c;
+  f64 Kh = csh + h * ksh; // effective implicit half-shaft coupling [N m s / rad]
+
+  f64 wL0 = c.spin[wL], wR0 = c.spin[wR];
+  f64 tauL = c.wout[wL].torque, dL = min(0.0, c.wout[wL].torque_slope);
+  f64 tauR = c.wout[wR].torque, dR = min(0.0, c.wout[wR].torque_slope);
+  f64 AL = Iw - h * dL;
+  f64 AR = Iw - h * dR;
+
+  f64 thL0 = c.shaft_twist[wL], thR0 = c.shaft_twist[wR];
+  f64 G = drive_gear_ratio(s, c.gear) * s.final_drive;
+  f64 eta = gear_eff(s, c.gear) * s.final_drive_eff;
+  f64 Idiff = s.diff_inertia + gear_inertia(s, c.gear) * sq(s.final_drive);
+
+  // Two-pass brake static clamp: pass 0 applies sliding/estimated brake, pass 1 re-clamps if a wheel crosses zero
+  f64 t_brkL = 0, t_brkR = 0;
+  f64 wL_new = wL0, wR_new = wR0;
+  f64 w_diff_new = c.diff_omega[diff_idx];
+  f64 dw_diff_new = 0;
+  f64 w_eng_new = c.engine_omega;
+
+  // Initial brake direction from current spin (or road+shaft tendency if stationary)
+  auto est_brk = [&](f64 w, f64 req, f64 tau, f64 th) {
+    if (abs(w) > 0.05) return sign(w) * req;
+    return clamp(tau + ksh * th, -req, req);
+  };
+  t_brkL = est_brk(wL0, t_brk_req_L, tauL, thL0);
+  t_brkR = est_brk(wR0, t_brk_req_R, tauR, thR0);
+
+  for (int pass = 0; pass < 2; pass++) {
+    // Each wheel equation: (A_i + h*Kh)*w_i - h*Kh*w_out_i = rhs_i
+    // => w_i = alpha_i * w_out_i + beta_i
+    // => T_sh_i = ksh*th_i0 + Kh*(w_out_i - w_i) = Keff_i * w_out_i + Teff_i
+    f64 denomL = AL + h * Kh, denomR = AR + h * Kh;
+    f64 rhsL = Iw * wL0 + h * (tauL - dL * wL0 + ksh * thL0 - t_brkL);
+    f64 rhsR = Iw * wR0 + h * (tauR - dR * wR0 + ksh * thR0 - t_brkR);
+    f64 alphaL = (h * Kh) / denomL, betaL = rhsL / denomL;
+    f64 alphaR = (h * Kh) / denomR, betaR = rhsR / denomR;
+
+    f64 KeffL = Kh * (1.0 - alphaL), TeffL = ksh * thL0 - Kh * betaL;
+    f64 KeffR = Kh * (1.0 - alphaR), TeffR = ksh * thR0 - Kh * betaR;
+
+    // Differential carrier equation (using w_outL = w_diff + 0.5*dw, w_outR = w_diff - 0.5*dw):
+    // Neglecting small asymmetric Keff cross-coupling in first estimate of carrier speed, exact for symmetric tyres
+    f64 Ksum = KeffL + KeffR;
+    f64 Tsum0 = TeffL + TeffR;
+    f64 A_diff = Idiff + h * Ksum; // effective carrier inertia incl. both wheels & tyre damping
+
+    // Engine & clutch implicit solve
+    f64 Ie = s.engine_inertia;
+    f64 we_free = c.engine_omega + (h * t_eng) / Ie;
+    f64 wd_free = (Idiff * c.diff_omega[diff_idx] - h * Tsum0) / A_diff;
+
+    f64 t_clutch = 0.0;
+    if (abs(G) > 1e-6 && t_clutch_max > 0.0) {
+      // Clutch torque Tc slows engine (-Tc) and drives carrier (+G * eta_dir * Tc)
+      f64 eta_eff = (we_free >= G * wd_free) ? eta : (1.0 / max(eta, 0.5));
+      f64 dv = we_free - G * wd_free;
+      f64 inv_eff = (1.0 / Ie) + (G * G * eta_eff) / A_diff;
+      f64 tc_lock = dv / (h * inv_eff);
+      t_clutch = clamp(tc_lock, -t_clutch_max, t_clutch_max);
+      w_eng_new = we_free - (h * t_clutch) / Ie;
+      w_diff_new = wd_free + (h * G * eta_eff * t_clutch) / A_diff;
+    } else {
+      w_eng_new = we_free;
+      w_diff_new = wd_free;
+    }
+
+    // Differential internal locking torque T_d opposing dw = w_outL - w_outR:
+    // T_shL - T_shR = -2 * T_d
+    // => (KeffL*(w_diff + 0.5*dw) + TeffL) - (KeffR*(w_diff - 0.5*dw) + TeffR) = -2*T_d
+    // => 0.5*(KeffL + KeffR)*dw + (KeffL - KeffR)*w_diff + (TeffL - TeffR) = -2*T_d
+    f64 t_in = abs(G) > 1e-6 ? G * eta * t_clutch : 0.0;
+    f64 t_lock = 0.0;
+    if (s.diff_type == DIFF_SPOOL) {
+      t_lock = 1e9;
+    } else if (s.diff_type == DIFF_SALISBURY) {
+      f64 ramp = (t_in >= 0.0) ? (0.5 * s.diff_power_lock) : (0.5 * s.diff_coast_lock);
+      t_lock = s.diff_preload + ramp * abs(t_in);
+    } else if (s.diff_type == DIFF_TORSEN) {
+      f64 bias = 0.5 * s.diff_power_lock;
+      t_lock = (c.wout[wL].touching && c.wout[wR].touching) ? (s.diff_preload + bias * abs(t_in)) : s.diff_preload;
+    } else if (s.diff_type == DIFF_VISCOUS) {
+      t_lock = s.diff_preload + s.diff_visc_c * abs(wL0 - wR0);
+    }
+
+    f64 asym = (KeffL - KeffR) * w_diff_new + (TeffL - TeffR);
+    f64 td_for_lock = -0.5 * asym; // T_d that makes dw = 0
+    f64 td = clamp(td_for_lock, -t_lock, t_lock);
+    dw_diff_new = (-2.0 * td - asym) / max(0.5 * Ksum, 1e-6);
+
+    f64 w_outL = w_diff_new + 0.5 * dw_diff_new;
+    f64 w_outR = w_diff_new - 0.5 * dw_diff_new;
+    wL_new = alphaL * w_outL + betaL;
+    wR_new = alphaR * w_outR + betaR;
+
+    // Check if either wheel needs exact static brake clamping (reversed through zero or stationary)
+    bool redo = false;
+    auto check_brk = [&](f64 w_prev, f64 w_cur, f64 w_out, f64 A, f64 tau, f64 d, f64 th, f64 req, f64 &tb) {
+      if (req <= 0.0) { tb = 0.0; return; }
+      if (w_prev * w_cur <= 0.0 || abs(w_cur) < 1e-3) {
+        // Torque needed to hold wheel at exactly w_cur = 0
+        f64 t_hold = (Iw * w_prev) / h + tau - d * w_prev + ksh * th + Kh * w_out;
+        f64 tb_new = clamp(t_hold, -req, req);
+        if (abs(tb_new - tb) > 1e-3) { tb = tb_new; redo = true; }
+      } else {
+        f64 tb_new = sign(w_cur) * req;
+        if (abs(tb_new - tb) > 1e-3) { tb = tb_new; redo = true; }
+      }
+    };
+    check_brk(wL0, wL_new, w_outL, AL, tauL, dL, thL0, t_brk_req_L, t_brkL);
+    check_brk(wR0, wR_new, w_outR, AR, tauR, dR, thR0, t_brk_req_R, t_brkR);
+    if (!redo) break;
+  }
+
+  f64 w_outL = w_diff_new + 0.5 * dw_diff_new;
+  f64 w_outR = w_diff_new - 0.5 * dw_diff_new;
+  c.engine_omega = max(0.0, w_eng_new);
+  c.diff_omega[diff_idx] = w_diff_new;
+  c.spin[wL] = wL_new;
+  c.spin[wR] = wR_new;
+  // Clamp twist only to physical elastic yield (~0.3 rad) as a safeguard
+  c.shaft_twist[wL] = clamp(thL0 + h * (w_outL - wL_new), -0.35, 0.35);
+  c.shaft_twist[wR] = clamp(thR0 + h * (w_outR - wR_new), -0.35, 0.35);
+  c.brake_torque[wL] = abs(t_brkL);
+  c.brake_torque[wR] = abs(t_brkR);
+  c.brake_work[wL] += abs(t_brkL * wL_new) * h;
+  c.brake_work[wR] += abs(t_brkR * wR_new) * h;
+}
+
+void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
+  f64 rpm = c.engine_omega * (30.0 / PI);
+  f64 thr = clamp(in.throttle, 0.0, 1.0);
+  f64 brk = clamp(in.brake, 0.0, 1.0);
+  f64 hb  = clamp(in.handbrake, 0.0, 1.0);
+
+  // Shift lift / auto-blip & clutch engagement
+  f64 clutch_pedal = clamp(in.clutch, 0.0, 1.0);
+  bool auto_c = (in.auto_clutch > 0.5) || (in.auto_gear > 0.5);
+
+  if (c.shift_phase == 1) {
+    bool upshift = c.target_gear > c.gear && c.gear > 0;
+    if (upshift) {
+      thr = 0.0;
+      if (s.shift_type == SHIFT_H_MANUAL && auto_c) clutch_pedal = 1.0;
+    } else {
+      // Downshift blip to rev-match
+      if (auto_c) {
+        clutch_pedal = 1.0;
+        f64 r_tgt = abs(drive_gear_ratio(s, c.target_gear)) * s.final_drive;
+        f64 w_wheel = 0.5 * (c.spin[2] + c.spin[3]);
+        if (s.drive_layout == DRIVE_FWD) w_wheel = 0.5 * (c.spin[0] + c.spin[1]);
+        f64 w_tgt = max(s.rpm_idle * (PI / 30.0), w_wheel * r_tgt);
+        if (c.engine_omega < w_tgt) thr = max(thr, 0.65);
+      }
+    }
+  } else if (c.shift_phase == 2 && auto_c && s.shift_type == SHIFT_H_MANUAL) {
+    f64 frac = clamp(c.shift_timer / max(s.shift_engage_time, 1e-3), 0.0, 1.0);
+    clutch_pedal = max(clutch_pedal, frac);
+  } else if (auto_c) {
+    // Launch & anti-stall auto-clutch
+    f64 idle_rpm = s.rpm_idle;
+    if (c.gear == 0) {
+      clutch_pedal = 1.0;
+    } else {
+      f64 r_tot = abs(drive_gear_ratio(s, c.gear)) * s.final_drive;
+      f64 w_w = (s.drive_layout == DRIVE_FWD) ? 0.5 * (c.spin[0] + c.spin[1]) : 0.5 * (c.spin[2] + c.spin[3]);
+      f64 wheel_rpm = abs(w_w) * r_tot * (30.0 / PI);
+      if (wheel_rpm < idle_rpm * 1.4) {
+        // Progressive launch engagement as engine revs above idle with throttle
+        f64 launch_eng = smooth(idle_rpm * 1.05, idle_rpm * 2.6, rpm) * smooth(0.02, 0.25, thr);
+        if (brk > 0.2 && thr < 0.05) launch_eng = 0.0;
+        clutch_pedal = max(clutch_pedal, 1.0 - launch_eng);
+      }
+    }
+  }
+
+  if (s.shift_type == SHIFT_CENTRIFUGAL) {
+    f64 cent = smooth(s.rpm_idle * 1.2, s.rpm_idle * 2.2, rpm);
+    clutch_pedal = 1.0 - cent;
+  }
+
+  c.clutch_engage = 1.0 - clamp(clutch_pedal, 0.0, 1.0);
+
+  // Traction control (gentle throttle trim on excess driven wheel slip)
+  c.tc_act = 0.0;
+  if (in.tc > 0.05 && thr > 0.1 && c.gear > 0) {
+    f64 max_slip = 0.0;
+    int i0 = (s.drive_layout == DRIVE_FWD) ? 0 : 2;
+    int i1 = (s.drive_layout == DRIVE_AWD) ? 4 : i0 + 2;
+    if (s.drive_layout == DRIVE_AWD) i0 = 0;
+    for (int i = i0; i < i1; i++) max_slip = max(max_slip, c.wout[i].slip_ratio);
+    f64 slip_thr = mix(0.18, 0.08, in.tc);
+    if (max_slip > slip_thr) {
+      f64 cut = clamp((max_slip - slip_thr) * 6.0 * in.tc, 0.0, 0.85);
+      thr *= (1.0 - cut);
+      c.tc_act = cut;
+    }
+  }
+
+  // Idle governor, rev limiter & pit speed limiter with hysteresis
+  f64 idle_u = clamp((s.rpm_idle - rpm) / 500.0, 0.0, 0.35);
+  f64 u_eff = max(thr, idle_u);
+  if (rpm >= s.rpm_cutoff) c.limiter_cut = 1.0;
+  else if (rpm <= s.rpm_cutoff - s.rpm_cutoff_hyst) c.limiter_cut = 0.0;
+  if (in.speed_limit > 0.5) {
+    f64 v_cur = length(c.vel);
+    if (v_cur >= in.speed_limit) c.limiter_cut = 1.0;
+    else if (v_cur <= in.speed_limit - 0.4 && rpm < s.rpm_cutoff - s.rpm_cutoff_hyst) c.limiter_cut = 0.0;
+  }
+  if (c.fuel <= 0.0) { u_eff = 0.0; c.stalled = 1.0; } else { c.stalled = (rpm < 300.0) ? 1.0 : 0.0; }
+  c.throttle_eff = (c.limiter_cut > 0.5) ? 0.0 : u_eff;
+
+  // Turbocharger boost lag dynamics
+  if (s.turbo_max_boost > 1e-6) {
+    f64 p_tgt = s.turbo_max_boost * smooth(s.turbo_rpm_lo, s.turbo_rpm_hi, rpm) * pow(c.throttle_eff, 0.85);
+    f64 tau = (p_tgt >= c.boost)
+      ? s.turbo_tau_spool * (1.0 + 0.6 * (4500.0 / max(rpm, s.rpm_idle)))
+      : s.turbo_tau_bov;
+    c.boost += (p_tgt - c.boost) * (1.0 - exp(-h / max(tau, 0.01)));
+    c.boost = clamp(c.boost, 0.0, s.turbo_max_boost * 1.05);
+  } else {
+    c.boost = 0.0;
+  }
+
+  // Engine torque = combusted torque - friction/pumping loss
+  f64 t_wot = drive_torque_wot(s, rpm, c.boost);
+  f64 we = c.engine_omega;
+  f64 t_fric = (s.eng_fric[0] + s.eng_fric[1] * we + s.eng_fric[2] * we * we) * smooth(0.0, 40.0, we);
+  f64 f_thr = pow(c.throttle_eff, s.throttle_exp);
+  f64 t_eng = f_thr * t_wot - (1.0 - c.throttle_eff) * t_fric;
+  if (c.limiter_cut > 0.5) t_eng = -t_fric;
+  if (c.fuel <= 0.0) t_eng = -t_fric;
+  c.engine_torque = t_eng;
+
+  // Fuel burn
+  if (sim_weather.fuel_use > 0.0 && c.fuel > 0.0) {
+    f64 p_pos = max(0.0, t_eng * we);
+    f64 dm = (s.bsfc * p_pos + (we > 10.0 ? s.fuel_idle : 0.0)) * sim_weather.fuel_use * h;
+    c.fuel = max(0.0, c.fuel - dm);
+  }
+
+  // Brake torque requests per corner (bias + thermal pad mu + optional ABS)
+  f64 t_brk_req[WHEELS];
+  c.abs_act = 0.0;
+  for (int i = 0; i < WHEELS; i++) {
+    int a = i >> 1;
+    f64 bias = (a == 0) ? s.brake_bias : (1.0 - s.brake_bias);
+    f64 mu_f = brake_mu_factor(s.brake_mat, c.brake_temp[i]);
+    f64 req = brk * 0.5 * bias * s.brake_max_torque * mu_f;
+    if (a == 1) req += hb * 0.5 * s.handbrake_torque * mu_f;
+    if (in.abs > 0.05 && brk > 0.1 && c.wout[i].touching && length(c.vel) > 3.0) {
+      f64 slip_lim = mix(-0.18, -0.09, in.abs);
+      if (c.wout[i].slip_ratio < slip_lim) {
+        f64 rel = clamp((slip_lim - c.wout[i].slip_ratio) * 8.0 * in.abs, 0.0, 0.90);
+        req *= (1.0 - rel);
+        c.abs_act = max(c.abs_act, rel);
+      }
+    }
+    t_brk_req[i] = req;
+  }
+
+  // Solve driven and free axles implicitly
+  f64 t_clutch_max = s.clutch_max * c.clutch_engage;
+  if (s.drive_layout == DRIVE_RWD) {
+    solve_free_wheel(s, c, 0, t_brk_req[0], h);
+    solve_free_wheel(s, c, 1, t_brk_req[1], h);
+    solve_driven_axle(s, c, 2, 3, 1, t_eng, t_clutch_max, t_brk_req[2], t_brk_req[3], h);
+  } else if (s.drive_layout == DRIVE_FWD) {
+    solve_driven_axle(s, c, 0, 1, 0, t_eng, t_clutch_max, t_brk_req[0], t_brk_req[1], h);
+    solve_free_wheel(s, c, 2, t_brk_req[2], h);
+    solve_free_wheel(s, c, 3, t_brk_req[3], h);
+  } else {
+    // AWD: split engine torque 40/60 F/R across two axle solves (engine updated on rear, synced via average)
+    f64 we_saved = c.engine_omega;
+    solve_driven_axle(s, c, 0, 1, 0, 0.4 * t_eng, 0.4 * t_clutch_max, t_brk_req[0], t_brk_req[1], h);
+    f64 we_f = c.engine_omega;
+    c.engine_omega = we_saved;
+    solve_driven_axle(s, c, 2, 3, 1, 0.6 * t_eng, 0.6 * t_clutch_max, t_brk_req[2], t_brk_req[3], h);
+    c.engine_omega = 0.4 * we_f + 0.6 * c.engine_omega;
+  }
+}
+
+void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
+  static constexpr f64 SIGMA_SB = 5.670374419e-8;
+  f64 v = length(c.vel);
+  f64 t_amb_k = sim_weather.air + 273.15;
+  f64 t_amb_k4 = sq(sq(t_amb_k));
+  for (int i = 0; i < WHEELS; i++) {
+    int a = i >> 1;
+    f64 tk = c.brake_temp[i] + 273.15;
+    f64 tk4 = sq(sq(tk));
+    f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * pow(max(v, 0.0), 0.8) + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
+    f64 q_conv = h_conv * s.rotor_area[a] * (c.brake_temp[i] - sim_weather.air) * dt;
+    f64 q_rad  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_amb_k4) * dt;
+    f64 q_in   = 0.90 * c.brake_work[i];
+    c.brake_work[i] = 0.0;
+    c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+  }
+}
