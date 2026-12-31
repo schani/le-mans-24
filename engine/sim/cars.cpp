@@ -681,6 +681,16 @@ static void setup_from_disc(CarSpec &s, const DiscPhys &d, f64 trim) {
   s.shift_down_rpm = s.rpm_redline * 0.55;
 }
 
+// Arcade (SimWeather.style): what the original game does to its cars. Its tyres hold 2.1 times their load, half more than a slick of 1998, and it never lets a car lie on its side:
+// so the masses lie low here, the car turns more readily, brakes can use the grip, and the turbo is there at once. All its cars press themselves to the road about equally: here a prototype still does it more than a GT, but not twice as much.
+static void arcade(CarSpec &s, f64 k) {
+  for (AxleSpec &a : s.axle) { a.tyre_grip *= 1.0 + 0.60 * k; a.arb_k *= 1.0 + 0.3 * k; a.spring_k *= 1.0 + 0.3 * k; a.damp_sb *= 1.0 + 0.15 * k; a.damp_sr *= 1.0 + 0.15 * k; }
+  s.cg_z *= 1.0 - 0.42 * k; s.inertia_sprung.x *= 1.0 - 0.3 * k; s.inertia_sprung.y *= 1.0 - 0.2 * k; s.inertia_sprung.z *= 1.0 - 0.25 * k;
+  const f64 press = 0.5 * 1.2 * sq(200.0 / 3.6) * s.aero_area * (s.aero_clf[10] + s.aero_clr[10]) / (max(100.0, s.mass_dry + s.mass_driver) * GRAVITY), wing = press > 0.5 ? (0.5 + 0.35 * (press - 0.5)) / press : 1.0; // (in g at 200 km/h)
+  for (int i = 0; i < 16; i++) { s.aero_clf[i] *= 1.0 + (wing - 1.0) * k; s.aero_clr[i] *= 1.0 + (wing - 1.0) * k; }
+  s.brake_max_torque *= 1.0 + 0.45 * k; s.turbo_tau_spool *= 1.0 - 0.8 * k;
+}
+
 bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_len, f64 trim, f64 &default_fuel) {
   DiscPhys d;
   parse_disc(txt, len, d);
@@ -768,6 +778,7 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
   s.box_min = d.box_min;
   s.box_max = d.box_max;
   if (d.has_spin_dir) s.engine_spin_dir = d.spin_dir;
+  if (sim_weather.style > 0.0) arcade(s, clamp(sim_weather.style, 0.0, 1.0));
 
   // Compute design static corner loads (at 25 kg or half-tank design fuel) and static tyre hub heights
   f64 m_fuel_des = min(25.0, 0.5 * s.fuel_cap);

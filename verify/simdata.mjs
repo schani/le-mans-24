@@ -44,6 +44,6 @@ for (const c of cars) {
 check(carOk === cars.length, 'cars', `${carOk}/${cars.length} resolved, ${uniquePhys.size} unique physics files`);
 
 const p = parseIni('[LeMans24 - RC1]\nm_raceType 2\nm_difficultyLevel 3\nm_track1Path tracks/suzuka\nm_track1ModelName suzuka\nm_carPath cars/porsche64\nm_carModelName porsche64\n# sim new\n# aids mild\n# gears manual\n');
-check(p.sim === 'new' && p.aids === 'mild' && p.manual && p.difficulty === 3 && p.trackModel === 'suzuka' && p.carModel === 'porsche64', 'parseIni', JSON.stringify(p));
+check(p.sim === 'new' && p.aids === 'mild' && p.manual && p.difficulty === 3 && p.trackModel === 'suzuka' && p.carModel === 'porsche64' && !p.arcade && parseIni('# sim new\n# feel arcade\n').arcade, 'parseIni', JSON.stringify(p));
 
 process.exit(fail ? 1 : 0);

@@ -253,6 +253,34 @@ const resC = await runScenario({ iniText: prIni, maxSteps: 60, driver: () => ({ 
 const pCarC = resC.sim.cars[resC.bridge.meta.find(m => m.isPlayer).slot];
 check(resC.bridge.meta.length === 6 && pCarC.speed > 10, 'practice', `cars=${resC.bridge.meta.length} speed=${(pCarC.speed * 3.6).toFixed(1)} km/h`);
 
+// The two feels of the new simulation: the same two tries in the middle of the main straight (hard on the brakes from 180 km/h; the stick to the side at 110 km/h, over before the car
+// reaches the edge) with the realistic and the arcade tyres. Arcade stops and turns far better, stays on the asphalt, and its replay is exact too (the hands remember more there)
+{
+  const feel = async arcade => {
+    let side = 0, stop = 0, off = 0, green = 0, home = null;
+    const r = await runScenario({
+      iniText: ttIni + (arcade ? '# feel arcade\n' : ''), maxSteps: 420,
+      driver: (step, k, e, br) => {
+        const c = br.sim.cars[0]; if (!green && e.r8(br.race + 0x98)) { green = step; home = br.sim.line(...c.pos); }
+        const t = green ? step - green : -1, put = v => { br.sim.place(0, home.x, home.y, home.z, home.heading, v); br.hands.reset(); br.hands.gear = 3; };
+        if (k === 0 && t === 0) put(50); if (k === 0 && t === 60) put(30.6);
+        return { steer: t >= 66 && t < 84 ? 0.9 : 0, throttle: 0, brake: t >= 6 && t < 40 ? 1 : 0, device: DEVICE.GAMEPAD };
+      },
+      onCheck(step, e, game, br) {
+        const c = br.sim.cars[0], t = green ? step - green : -1; 
+        if (t >= 12 && t < 30) stop -= c.accel[0] / 9.81 / 18; if (t >= 76 && t < 84) { side += Math.abs(c.accel[1]) / 9.81 / 8; off = Math.max(off, Math.abs(br.sim.line(...c.pos).side)); }
+      },
+    });
+    return { side, stop, off, r };
+  };
+  const real = await feel(false), arc = await feel(true), g = x => `side ${x.side.toFixed(2)} g, brakes ${x.stop.toFixed(2)} g, ${x.off.toFixed(1)} m from the line`;
+  check(real.r.sim.weather.style === 0 && arc.r.sim.weather.style === 1 && real.off < 5 && arc.off < 5 && real.side > 0.9 && real.stop > 0.9 && arc.side > real.side * 1.2 && arc.stop > real.stop * 1.2, 'arcade-feel', `realistic: ${g(real)}; arcade: ${g(arc)}`);
+  const run = await runScenario({ iniText: ttIni + '# feel arcade\n', maxSteps: 420, driver: (step, k) => ({ steer: 0.5 * Math.sin((step * 4 + k) / 50), throttle: step % 90 < 70 ? 1 : 0, brake: step % 90 > 80 ? 0.7 : 0, device: step % 200 < 100 ? DEVICE.GAMEPAD : DEVICE.KEYBOARD }) });
+  const br = run.bridge, e = run.e, live = fnv(br.sim.save()), rep = e.r32(br.race + 0xcc), gone = br.sim.cars[0].speed;
+  e.w32(rep + 0xa0, 0); for (let i = 0, n = br.log.length; i < n; i++) br.step120(e, run.gamePtr, null);
+  const again = fnv(br.sim.save()); check(br.inReplay && again === live && gone > 8, 'arcade-replay', `${(gone * 3.6).toFixed(0)} km/h live=0x${live.toString(16)} replay=0x${again.toString(16)}`);
+}
+
 // ---- 3. Scenario D: Player pit stops & human-proof edge cases on Suzuka Short
 // Verifies Original-matching crew messages, crew sounds, tyre/fuel/damage service, pit-lane lap counting (1->2),
 // plus wrong-place stop (no Pit Menu input), drive-through without stopping, and early exit before pit-exit gate.

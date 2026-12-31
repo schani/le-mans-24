@@ -144,8 +144,9 @@ static void build_car_ggv(int slot) {
 
   // Helper: Pacejka outer-tyre load sensitivity (pDy2 ~ -0.16 under lateral load transfer) reduces effective mu
   // as aero downforce multiplies vertical load on high-DF LMP / Group C prototypes!
-  auto load_sens = [](f64 az_over_g) {
-    return clamp(1.0 - 0.195 * max(0.0, az_over_g - 1.05), 0.62, 1.0);
+  const f64 sens = 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)); // (less in arcade cars, as in sim_tyre_make())
+  auto load_sens = [sens](f64 az_over_g) {
+    return clamp(1.0 - sens * max(0.0, az_over_g - 1.05), 0.62, 1.0);
   };
   // Longer-wheelbase cars (LMP/Group C, wb 2.7-2.9 m) have higher yaw inertia in rapid chicane reversals than short-wb GT2 (2.27 m)
   const f64 dk_gain = 26.0 + 38.0 * clamp((f.wheelbase - 2.35) / 0.40, 0.0, 1.0);
@@ -1055,7 +1056,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 brk_skill = 0.72 + 0.28 * skill;
   f64 k_df_live = cp.k_df * (1.0 - 0.28 * clamp(c.draught, 0.0, 1.0));
   f64 az_now = G_ACC + k_df_live * v * v;
-  f64 ls_now = clamp(1.0 - 0.195 * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
+  f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
   f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
   f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);

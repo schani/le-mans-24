@@ -9,8 +9,9 @@ export function parseIni(ini) {
   for (const m of s.matchAll(/^\s*(m_\w+)\s+(\S+)/gm)) kv[m[1]] = m[2];
   const sim = /^\s*#\s*sim\s+(\S+)/m.exec(s)?.[1]?.toLowerCase() ?? 'original';
   const aids = /^\s*#\s*aids\s+(\S+)/m.exec(s)?.[1]?.toLowerCase() ?? 'auto';
+  const arcade = /^\s*#\s*feel\s+arcade\b/m.test(s);
   const manual = /^\s*#\s*gears\s+manual\b/m.test(s);
-  return { trackPath: kv.m_track1Path ?? '', trackModel: kv.m_track1ModelName ?? '', carPath: kv.m_carPath ?? '', carModel: kv.m_carModelName ?? '', raceType: +(kv.m_raceType ?? 2), laps: +(kv.m_raceLaps ?? 3), ai: +(kv.m_aiCars ?? 0), difficulty: +(kv.m_difficultyLevel ?? 2), sim, aids, manual };
+  return { trackPath: kv.m_track1Path ?? '', trackModel: kv.m_track1ModelName ?? '', carPath: kv.m_carPath ?? '', carModel: kv.m_carModelName ?? '', raceType: +(kv.m_raceType ?? 2), laps: +(kv.m_raceLaps ?? 3), ai: +(kv.m_aiCars ?? 0), difficulty: +(kv.m_difficultyLevel ?? 2), sim, aids, manual, arcade };
 }
 const teams = t => {
   const map = new Map();

@@ -125,7 +125,7 @@ The program on the disc can do them, but starts races from its settings file (`L
 
 ### The new simulation
 
-"Simulation: New (120 Hz)" in the settings of the race swaps how the cars drive. The original stays what is chosen at first, and while it is, no line of the new one is loaded: the comparison below holds for it bit for bit.
+"Simulation: New, realistic" or "New, arcade" in the settings of the race swaps how the cars drive. The original stays what is chosen at first, and while it is, no line of the new one is loaded: the comparison below holds for it bit for bit.
 
 The new one (`engine/sim/`, C++, 235 KB of WebAssembly) was written from scratch. It takes 120 steps per second, each made of eight finer ones, so 960 in a second for body and wheels; at 120 pictures per second every picture shows a step of its own and nothing in between has to be made up. It reads what the disc knows about each car (masses, gears, springs, wings, tyre sizes), its collision mesh with the kerbs, and its racing line, and adds:
 
@@ -138,6 +138,8 @@ The new one (`engine/sim/`, C++, 235 KB of WebAssembly) was written from scratch
 | Ground (`ground.cpp`) | The triangles of the disc's mesh made smooth, kerbs, fine bumps, grass, gravel, painted lines, rubber on the racing line |
 | Contacts (`contact.cpp`) | Cars against cars, walls and cones |
 | The other drivers (`driver.cpp`) | A line and a speed for every car from the track's own shape; they steer, brake and shift the same cars by the same rules as you, without any helps |
+
+**Arcade.** "New, arcade" is the same simulation at 120 steps per second, set up to drive like the original game (`SimWeather.style`). A real racing slick of 1998 holds a Porsche at about 1.5 g; the original lets it corner at 2.5 g. So here the tyres hold as much as the original's, keep holding when they slide, and need no warming up; the cars carry their weight lower and turn in at once; the brakes stop them as hard as the original's; the turbo does not keep you waiting; grass and gravel cost less. The other drivers have the same cars and drive accordingly: their Porsche laps Suzuka in 1:51 instead of 2:11.
 
 **Pit stops.** In the original the computer drives through the pit lane; here you do, held at 60 km/h. The pit menu opens at the entry: choose tyres, downforce and fuel with the D-pad (I J K L) and confirm with A (Z). Then stop anywhere in the lane and the crew gets to work. If you leave the menu alone, it confirms itself 2.5 seconds after you have stopped. You can also drive straight through.
 

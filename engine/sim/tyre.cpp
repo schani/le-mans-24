@@ -35,6 +35,18 @@ static f64 plow_coef(int surf) {
   }
 }
 
+// Arcade: what the original game's own table (WORKSHOP.TXT) lets a tyre hold beside the road, as a share of the road's grip
+static f64 arcade_grip(int surf) {
+  switch (surf) {
+    case GRASS:       return 0.80;
+    case DEEP_GRASS:  return 0.74;
+    case GRAVEL:      return 0.70;
+    case DEEP_GRAVEL: return 0.62;
+    case DIRT:        return 0.78;
+    default:          return 0.98;
+  }
+}
+
 static f64 surface_wear_mult(int surf) {
   switch (surf) {
     case KERB:        return 1.1;
@@ -124,6 +136,15 @@ void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
   t.qsx1 = 0.01;  t.qsx2 = 0.35;
   t.qsy1 = 0.0135; t.qsy3 = 0.0040; t.qsy4 = 0.0030; t.qsy8 = 0.40;
 
+  // Arcade: a loaded tyre loses less, grip stays where it is however far the tyre slides, braking takes less from cornering
+  if (const f64 k = clamp(sim_weather.style, 0.0, 1.0); k > 0.0) {
+    t.pDx2 *= 1.0 - 0.7 * k; t.pDy2 *= 1.0 - 0.7 * k;
+    t.pCx1 = mix(t.pCx1, 1.14, k); t.pCy1 = mix(t.pCy1, 1.12, k);
+    t.pEx1 = mix(t.pEx1, -0.6, k); t.pEy1 = mix(t.pEy1, -0.8, k);
+    t.rBx1 *= 1.0 - 0.35 * k; t.rBy1 *= 1.0 - 0.35 * k;
+    t.pKx1 *= 1.0 + 0.4 * k; t.pKy1 *= 1.0 + 0.6 * k; t.ccx0 *= 1.0 + 0.4 * k; t.ccy0 *= 1.0 + 0.6 * k; // (and answers sooner)
+  }
+
   // 3-node thermal model scaled by surface area (Kelly & Sharp 2012; Farroni et al. 2014/2020)
   t.A_tread = 2.0 * PI * t.r0 * t.width;
   const f64 area_r = t.A_tread / 0.65;
@@ -205,8 +226,9 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   }
 
   const f64 z_eff = z_sum / w_sum;
-  const f64 grip_g = grip_sum / w_sum;
-  const f64 drag_g = drag_sum / w_sum;
+  const f64 style = clamp(sim_weather.style, 0.0, 1.0); // arcade: see sim_tyre_make()
+  const f64 grip_r = grip_sum / w_sum, grip_g = style > 0.0 ? mix(grip_r, max(grip_r, arcade_grip(dom_surf)), style) : grip_r;
+  const f64 drag_g = drag_sum / w_sum * (1.0 - 0.5 * style);
   n_avg = unit(n_avg);
 
   // Blend cam finite-difference slope with averaged surface normals when all 4 cams hit
@@ -307,9 +329,10 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     st.cache_valid = 1;
   }
 
-  const f64 lam_temp = wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2];
+  // (arcade: the tyres are always warm enough, and dirt does not matter)
+  const f64 lam_temp = style * 0.85 + (1.0 - 0.85 * style) * (wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2]);
   const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
-  const f64 lam_dirt = 1.0 - 0.22 * clamp(st.dirt, 0.0, 1.0);
+  const f64 lam_dirt = 1.0 - 0.22 * (1.0 - style) * clamp(st.dirt, 0.0, 1.0);
   // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning by compound tread drainage.
   // Sources: Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), Horne NASA V_p = 6.36*sqrt(p_kPa) (~25 m/s @ 2 bar slick).
   f64 lam_wet = 1.0;
@@ -403,7 +426,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 fy = Gyk * Fy0;
 
   // Soft-ground plowing resistance (gravel traps / deep grass) acting on chassis via contact patch
-  const f64 kp = plow_coef(dom_surf);
+  const f64 kp = plow_coef(dom_surf) * (1.0 - 0.5 * style);
   const f64 f_plow_x = kp > 0 ? clamp(-kp * (fz * 0.001) * vx * abs(vx), -1.2 * fz, 1.2 * fz) : 0.0;
   const f64 f_plow_y = kp > 0 ? clamp(-0.35 * kp * (fz * 0.001) * vy * abs(vy), -0.6 * fz, 0.6 * fz) : 0.0;
 

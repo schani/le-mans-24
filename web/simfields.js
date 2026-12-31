@@ -1,6 +1,6 @@
 // made by engine/sim/fields.mjs from engine/sim/sim.h: where the numbers of the new simulation lie
 export const FIELDS = {
-  SimWeather: { size: 9, fields: [["air",0,0],["road",1,0],["wet",2,0],["wind_x",3,0],["wind_y",4,0],["density",5,0],["tyre_wear",6,0],["fuel_use",7,0],["tyre_start",8,0]] },
+  SimWeather: { size: 10, fields: [["air",0,0],["road",1,0],["wet",2,0],["wind_x",3,0],["wind_y",4,0],["density",5,0],["tyre_wear",6,0],["fuel_use",7,0],["tyre_start",8,0],["style",9,0]] },
   SimInput: { size: 15, fields: [["mode",0,0],["throttle",1,0],["brake",2,0],["clutch",3,0],["handbrake",4,0],["steer",5,0],["gear",6,0],["auto_gear",7,0],["auto_clutch",8,0],["abs",9,0],["tc",10,0],["stability",11,0],["speed_limit",12,0],["skill",13,0],["side",14,0]] },
   SimPose: { size: 13, fields: [["pos",0,3],["q",3,4],["vel",7,3],["omega",10,3]] },
   SimWheelState: { size: 37, fields: [["contact",0,3],["normal",3,3],["hub",6,3],["travel",9,0],["travel_speed",10,0],["steer",11,0],["camber",12,0],["turned",13,0],["spin",14,0],["load",15,0],["fx",16,0],["fy",17,0],["mz",18,0],["slip_ratio",19,0],["slip_angle",20,0],["slip_speed",21,0],["grip",22,0],["tyre_surface",23,0],["tyre_core",24,0],["tyre_gas",25,0],["tyre_zone",26,3],["pressure",29,0],["wear",30,0],["dirt",31,0],["flat",32,0],["brake_temp",33,0],["brake_torque",34,0],["surface",35,0],["touching",36,0]] },

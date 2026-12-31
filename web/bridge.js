@@ -11,6 +11,8 @@ export const AIDS = {
   off:    { slip: 0,     align: 0,    foot: 0.0, abs: 0.0, tc: 0.0, stability: 0.0  },
   strong: { slip: 0.130, align: 0.95, foot: 1.3, abs: 1.0, tc: 1.0, stability: 0.3  },
 };
+// The arcade style (SimWeather.style = 1): hands in a hurry. The tyres answer sooner there, so less is asked of them; half a stick means more, a key turns in at once, and the right foot gives way less. turn: how hard the hands see to it that the car turns as fast as the stick says, at once and no faster
+const REAL = { slip: 1, stick: 1.4, low: 0.72, time: 1, foot: 1, turn: 0, stability: 0 }, ARCADE = { slip: 0.92, stick: 1.15, low: 0.88, time: 0.6, foot: 0.4, turn: 0.14, stability: 0.15 };
 const DT = 1 / 120, EMPTY_FN = 0x8c026d8c;
 const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538, VT_COLLIDABLES = 0x8c1f1bbc, VT_CONE_PHYS = 0x8c1ef4e0, ENVIRONMENT = 0x8c27a898;
 const VT_PATCHES = [[0x8c1f18cc + 0x2c, EMPTY_FN], [0x8c1e8a08 + 0x2c, EMPTY_FN], [VT_PLAYER + 0xa8, EMPTY_FN], [VT_AI + 0xa8, EMPTY_FN]];
@@ -25,13 +27,13 @@ const readWetness = e => { const env = e.r32(ENVIRONMENT); return ptr(env) ? cla
 // ---- What the driver's hands do: the stick and the keys ask for a force to the side, not for an angle of the wheels (deterministic at 120 Hz; never adds a force of its own)
 export class Hands {
   constructor() { this.reset(); }
-  reset() { this.delta = 0; this.gear = 1; this.revHold = 0; this.reversing = false; this.want = 0; this.foot = 1; this.pull = 0; }
-  save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0, this.want, this.foot, this.pull]; }
-  restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; this.want = s[4] ?? 0; this.foot = s[5] ?? 1; this.pull = s[6] ?? 0; }
+  reset() { this.delta = 0; this.gear = 1; this.revHold = 0; this.reversing = false; this.want = 0; this.foot = 1; this.pull = 0; this.hold = 0; }
+  save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0, this.want, this.foot, this.pull, this.hold]; }
+  restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; this.want = s[4] ?? 0; this.foot = s[5] ?? 1; this.pull = s[6] ?? 0; this.hold = s[7] ?? 0; }
   // raw: { steer (-1..1, + left), throttle (0..1), brake (0..1), handbrake (0..1), shiftUp, shiftDown, device }
-  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0 } = {}) {
+  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0, arcade = false } = {}) {
     const dev = raw.device ?? DEVICE.GAMEPAD;
-    const preset = AIDS[aids] ?? AIDS.auto;
+    const preset = AIDS[aids] ?? AIDS.auto, style = arcade ? ARCADE : REAL;
     const isWheel = dev === DEVICE.WHEEL;
     const dMax = maxSteer > 0.1 && maxSteer < 1.2 ? maxSteer : 0.45;
     const x = clamp(raw.steer ?? 0, -1, 1);
@@ -52,12 +54,14 @@ export class Hands {
     } else {
       const vx = car.speed_own[0], v = Math.max(0, vx), front = car.wheel[0].hub[0] || 1.25, keys = dev === DEVICE.KEYBOARD;
       // a key is pressed or not: the hands take their time to turn in, more of it at speed, and less to go back
-      const goal = keys ? 0.95 * x : Math.sign(x) * Math.abs(x) ** 1.4, back = goal * this.want < 0 || Math.abs(goal) < Math.abs(this.want), time = keys ? (back ? 0.16 : 0.26 + 0.24 * Math.min(1, v / 70)) : back ? 0.07 : 0.12 + 0.08 * Math.min(1, v / 70);
+      const goal = keys ? 0.95 * x : Math.sign(x) * Math.abs(x) ** style.stick, back = goal * this.want < 0 || Math.abs(goal) < Math.abs(this.want), time = style.time * (keys ? (back ? 0.16 : 0.26 + 0.24 * Math.min(1, v / 70)) : back ? 0.07 : 0.12 + 0.08 * Math.min(1, v / 70));
       this.want += clamp(goal - this.want, -DT / time, DT / time);
       // the way the front axle moves, seen from the car: wheels that point there roll freely. In a slide this alone steers against it.
       // And hands that feel the car turn faster than its way bends (calm) give a little. The pull to the side is felt slowly: taken as it is it feeds itself when slow, and the wheels tremble (verify/simbridge.mjs)
       this.pull += (car.accel[1] - this.pull) * DT / 0.2;
-      const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (0.72 + 0.28 * this.want * this.want), target = clamp(turn * (dMax * (1 - slow) + preset.slip * slow) + slow * (preset.align * way + calm), -dMax, dMax);
+      const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (style.low + (1 - style.low) * this.want * this.want);
+      let lead = 0; if (style.turn) { let hold = 0; for (const w of car.wheel) hold += w.grip * w.load; this.hold += (hold / Math.max(car.mass, 100) - this.hold) * (this.hold ? DT / 0.4 : 1); lead = style.turn * clamp((v - 4) / 24, 0, 1) * (turn * 0.9 * this.hold / Math.max(v, 8) - car.omega_own[2]); }
+      const target = clamp(turn * (dMax * (1 - slow) + preset.slip * style.slip * slow) + slow * (preset.align * way + calm + lead), -dMax, dMax);
       this.delta += clamp(target - this.delta, -6 * DT, 6 * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);
     }
@@ -66,7 +70,7 @@ export class Hands {
     const maxG = Math.max(1, Math.round(car.gears || 6));
     if (preset.foot && !isWheel) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
       let far = 0; for (const w of car.wheel) if (w.hub[0] < 0 && w.load > 600) { const side = Math.abs(Math.tan(w.slip_angle)) / 0.16; far = Math.max(far, (Math.hypot(side, Math.max(0, w.slip_ratio) / 0.11) - 1) * Math.min(1, side * 3)); }
-      this.foot += clamp(clamp(1 - 2 * preset.foot * far, 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
+      this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far, 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
     }
     if (manual) {
       if (this.gear === 0 && car.gear !== 0) this.gear = Math.round(car.gear);
@@ -87,7 +91,7 @@ export class Hands {
     }
 
     out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
-    out.abs = preset.abs; out.tc = preset.tc; out.stability = isWheel ? 0 : preset.stability;
+    out.abs = preset.abs; out.tc = preset.tc; out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability);
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
   }
 }
@@ -358,7 +362,7 @@ export class Bridge {
     const { sim, bundle, ini } = this;
     sim.clear(0);
     const wet = readWetness(e);
-    sim.weather.wet = wet;
+    sim.weather.wet = wet; sim.weather.style = ini.arcade ? 1 : 0; // (the cars are built accordingly)
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
 
     // Place trackside cones from lmCollidablesManager (parsed from disc *_WITCHESHATS.VTXT)
@@ -683,7 +687,7 @@ export class Bridge {
       } else if (finished) {
         inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;
       } else if (m.isPlayer) {
-        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, speedLimit: inPit ? 16.67 : 0 });
+        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, speedLimit: inPit ? 16.67 : 0, arcade: ini.arcade });
       } else {
         inp.mode = 3; inp.skill = aiSkill; inp.speed_limit = inPit ? 16.67 : 0; inp.auto_gear = 1; inp.auto_clutch = 1;
       }
