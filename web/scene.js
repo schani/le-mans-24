@@ -233,8 +233,8 @@ export class Scene extends Renderer {
     let nv = 0, ni = 0, V = this._stV, Ib = this._stI;
     const growV = need => { let cap = V.length; while (cap < need) cap <<= 1; const b = new Uint32Array(cap); b.set(V.subarray(0, nv * 8)); V = this._stV = b; };
     const growI = need => { let cap = Ib.length; while (cap < need) cap <<= 1; const b = new Uint32Array(cap); b.set(Ib.subarray(0, ni)); Ib = this._stI = b; };
-    const pack = (list, keepSkipped) => { for (let k = 0, len = list.length; k < len; k++) { const r = list[k]; if (r.body || (!keepSkipped && r.skip)) continue; const q = r.q, a = R[q + 4], c = R[q + 5]; r.at = ni; if (ni + c > Ib.length) growI(ni + c); for (let i = a, e = a + c; i < e; i++) { const v = I[i]; if (stamp[v] !== gen) { stamp[v] = gen; const id = nv++; map[v] = id; const dst = id << 3; if (dst + 8 > V.length) growV(dst + 8); const src = v << 3; V[dst] = C[src]; V[dst + 1] = C[src + 1]; V[dst + 2] = C[src + 2]; V[dst + 3] = C[src + 3]; V[dst + 4] = C[src + 4]; V[dst + 5] = C[src + 5]; V[dst + 6] = C[src + 6]; V[dst + 7] = C[src + 7]; } Ib[ni++] = map[v]; } } };
-    pack(L.solid, true); pack(L.stickers, false); pack(L.glass, false); pack(L.hills, false);
+    const pack = (list, keepSkipped, filter = 0) => { for (let k = 0, len = list.length; k < len; k++) { const r = list[k]; if (r.body || (!keepSkipped && r.skip)) continue; if (filter === 1 && r.t === 4) continue; if (filter === 2 && r.t !== 4) continue; const q = r.q, a = R[q + 4], c = R[q + 5]; r.at = ni; if (ni + c > Ib.length) growI(ni + c); for (let i = a, e = a + c; i < e; i++) { const v = I[i]; if (stamp[v] !== gen) { stamp[v] = gen; const id = nv++; map[v] = id; const dst = id << 3; if (dst + 8 > V.length) growV(dst + 8); const src = v << 3; V[dst] = C[src]; V[dst + 1] = C[src + 1]; V[dst + 2] = C[src + 2]; V[dst + 3] = C[src + 3]; V[dst + 4] = C[src + 4]; V[dst + 5] = C[src + 5]; V[dst + 6] = C[src + 6]; V[dst + 7] = C[src + 7]; } Ib[ni++] = map[v]; } } };
+    pack(L.solid, true, 1); this._castRawN = ni; pack(L.solid, true, 2); pack(L.stickers, false); pack(L.glass, false); pack(L.hills, false);
     const slot = this._stRing[this._stSlot = (this._stSlot + 1) & 3]; this.cvao = slot.vao; if (!ni) return;
     gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.vb); const vbBytes = nv * 32; if (vbBytes > slot.vc) { slot.vc = Math.max(65536, 1 << (32 - Math.clz32(vbBytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.vc, gl.STREAM_DRAW); } gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 8);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.ib); const ibBytes = ni * 4; if (ibBytes > slot.ic) { slot.ic = Math.max(32768, 1 << (32 - Math.clz32(ibBytes - 1))); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, slot.ic, gl.STREAM_DRAW); } gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, Ib, 0, ni); gl.bindVertexArray(null); }
@@ -245,7 +245,51 @@ export class Scene extends Renderer {
       gl.uniform4i(u.uMode, c === 0 && t === 0 ? 0 : tex, tsp >>> 6 & 3, tsp >>> 20 & 1, tsp >>> 19 & 1); gl.uniform1i(u.uFlat, pcw >>> 1 & 1 ^ 1); gl.uniform4f(u.uBase, (base >>> 16 & 255) / 255, (base >>> 8 & 255) / 255, (base & 255) / 255, base ? 1 : 0); if (t === 2) { const b = this.mixing(c, tsp); if (last.b !== b) { last.b = b; gl.blendFunc(this.src[b >> 3], this.dst[b & 7]); } }
       if (last.body !== body?.place) { gl.uniformMatrix4fv(u.uWhole, false, (last.body = body?.place) ?? NOWHERE); gl.bindVertexArray(body ? body.m.vao : this.cvao); }
       if (body) this.shape.draw(body); else gl.drawElements(gl.TRIANGLES, R[q + 5], gl.UNSIGNED_INT, at * 4); this.stats.draws++; } gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(gl.CULL_FACE); }
-  cast(p, coarse = 0) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let h = -1, pl = null; for (const { q, c, t, body, own, at } of this.lists3.solid) { const R = own ?? pic.recs, holes = t === 4 ? 1 : 0; if (h !== holes) gl.uniform1i(p.u.uHoles, h = holes); if (holes) this.texture(R[q + 2], R[q + 3]); if (pl !== body?.place) { gl.uniformMatrix4fv(p.u.uWhole, false, (pl = body?.place) ?? NOWHERE); gl.bindVertexArray(body ? body.m.vao : this.cvao); } if (body) this.shape.draw(body, coarse); else gl.drawElements(gl.TRIANGLES, R[q + 5], gl.UNSIGNED_INT, at * 4); this.stats.draws++; } }
+  cast(p, coarse = 0) { const { gl, pic } = this, list = this.lists3.solid, L = list.length;
+    // opaque parts first (uHoles = 0): all unrounded ones in one draw call, and contiguous rounded parts per car merged
+    let pl = undefined, hasHoles = false;
+    gl.uniform1i(p.u.uHoles, 0);
+    if (this._castRawN) { gl.uniformMatrix4fv(p.u.uWhole, false, pl = NOWHERE); gl.bindVertexArray(this.cvao); gl.drawElements(gl.TRIANGLES, this._castRawN, gl.UNSIGNED_INT, 0); this.stats.draws++; }
+    let rBody = null, rStart = 0, rCount = 0;
+    const flushBody = () => { if (!rCount) return; const m = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, m.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * m.wide); this.stats.draws++; rCount = 0; };
+    for (let i = 0; i < L; i++) {
+      const r = list[i]; if (r.t === 4) { hasHoles = true; continue; }
+      const body = r.body; if (!body) continue;
+      const m = body.m, rng = body.k < 0 ? m.extra : m.levels[Math.min(body.level + coarse, m.levels.length - 1)][body.k], first = rng[0], count = rng[1];
+      if (!count) continue;
+      if (pl === body.place && rCount && rStart + rCount === first) { rCount += count; continue; }
+      flushBody();
+      if (pl !== body.place) { gl.uniformMatrix4fv(p.u.uWhole, false, pl = body.place); gl.bindVertexArray(m.vao); }
+      rBody = body; rStart = first; rCount = count;
+    }
+    flushBody();
+    if (!hasHoles) return;
+    // punch-through parts (uHoles = 1), deduplicating textures and merging contiguous draws
+    gl.uniform1i(p.u.uHoles, 1);
+    let lt = -1, rawStart = 0, rawCount = 0;
+    const flushRaw = () => { if (!rawCount) return; gl.drawElements(gl.TRIANGLES, rawCount, gl.UNSIGNED_INT, rawStart * 4); this.stats.draws++; rawCount = 0; };
+    for (let i = 0; i < L; i++) {
+      const r = list[i]; if (r.t !== 4) continue;
+      const R = r.own ?? pic.recs, q = r.q, tk = R[q + 3] * 64 + (R[q + 2] & 63), body = r.body, bp = body ? body.place : NOWHERE;
+      if (body) {
+        const m = body.m, rng = body.k < 0 ? m.extra : m.levels[Math.min(body.level + coarse, m.levels.length - 1)][body.k], first = rng[0], count = rng[1];
+        if (!count) continue;
+        if (tk === lt && pl === bp && rCount && rStart + rCount === first) { rCount += count; continue; }
+        flushRaw(); flushBody();
+        if (tk !== lt) { lt = tk; this.texture(R[q + 2], R[q + 3]); }
+        if (pl !== bp) { gl.uniformMatrix4fv(p.u.uWhole, false, pl = bp); gl.bindVertexArray(m.vao); }
+        rBody = body; rStart = first; rCount = count;
+      } else {
+        const count = R[q + 5], at = r.at;
+        if (!count) continue;
+        if (tk === lt && pl === NOWHERE && rawCount && rawStart + rawCount === at) { rawCount += count; continue; }
+        flushBody(); flushRaw();
+        if (tk !== lt) { lt = tk; this.texture(R[q + 2], R[q + 3]); }
+        if (pl !== NOWHERE) { gl.uniformMatrix4fv(p.u.uWhole, false, pl = NOWHERE); gl.bindVertexArray(this.cvao); }
+        rawStart = at; rawCount = count;
+      }
+    }
+    flushBody(); flushRaw(); }
   // the displays: everything that is not part of the scene, drawn as the game does, but with drawn pictures (hud.js) in place of the game's own, known by their content
   decoded(t, px) { t.sheet = this.displays.known(px); }
   texture(tsp, tcw) { super.texture(tsp, tcw); const { sheet } = this.tex.get(tcw * 64 + (tsp & 63)); if (!this.failed && sheet) this.displays.bind(sheet, tsp, this.canvas.height); }
