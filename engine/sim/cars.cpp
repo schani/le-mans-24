@@ -325,18 +325,30 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
   s.axle[1].x = -0.5 * wb;
   s.axle[0].track = 1.520;
   s.axle[1].track = 1.590;
-  // Static weight dist ~40/60 F/R at half fuel -> dry+driver CG at -0.258 m (38.6% empty -> 41.3% full, 2.7% shift)
-  s.cg_x = -0.258;
+  // Static weight dist 40.0/60.0 F/R at half fuel (37.5 kg) accounting for 140 kg unsprung mass (CG -0.097 m)
+  // -> dry sprung CG at -0.276 m (38.8% empty -> 41.2% full, 2.4% shift)
+  s.cg_x = -0.276;
   s.cg_z = 0.440;
   s.inertia_sprung = {410.0, 1520.0, 1740.0};
 
-  // Aero: trim 0 = Le Mans low drag (Cd 0.44, Cl 0.58, ~295 km/h), trim 1 = Suzuka high DF (Cd 0.49, Cl 0.92, ~283 km/h)
+  // Aero: trim 0 = Le Mans low drag (Cd 0.455, Cl 0.58, ~292 km/h), trim 1 = Suzuka high DF (Cd 0.485, Cl 0.98, ~285 km/h)
   s.aero_area = 2.02;
   s.aero_drag_z = 0.52;
-  f64 cd0 = mix(0.44, 0.49, trim);
-  f64 cl_tot = mix(0.58, 0.92, trim);
-  f64 bal_f = mix(0.39, 0.42, trim);
-  build_aero_map(s, cl_tot * bal_f, cl_tot * (1.0 - bal_f), cd0, 0.25, 0.80, 0.028, 0.075, 0.090);
+  f64 cd0 = mix(0.455, 0.485, trim);
+  f64 cl_tot = mix(0.58, 0.98, trim);
+  f64 bal_f = mix(0.40, 0.43, trim);
+  build_aero_map(s, cl_tot * bal_f, cl_tot * (1.0 - bal_f), cd0, 0.25, 1.25, 0.028, 0.075, 0.090);
+
+  // 993 GT2 endurance springs (2.9 / 2.55 Hz wheel rates), MacPherson strut anti-dive (~10%), rear-biased roll balance
+  s.axle[0].spring_k = 115e3; s.axle[0].mr0 = 0.92;
+  s.axle[1].spring_k = 152e3; s.axle[1].mr0 = 0.90;
+  s.axle[0].anti_dive = 0.10; s.axle[1].anti_dive = 0.08;
+  s.axle[0].arb_k = 24e3;
+  s.axle[1].arb_k = 40e3;
+  s.axle[1].toe0 = 0.14 * (PI / 180.0);
+  s.diff_power_lock = 0.40;
+  s.diff_coast_lock = 0.45;
+  s.eng_fric[0] = 28.0; s.eng_fric[1] = 0.095; s.eng_fric[2] = 1.1e-4;
 
   // M64/82 3.6L twin-turbo flat-six with dual 33.8 mm restrictors (peak 358 kW / 480 bhp @ 5800-6000 rpm, 655 Nm @ 4500 rpm)
   s.rpm_idle = 950.0;
@@ -376,7 +388,8 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
 }
 
 static void setup_viper_gtsr(CarSpec &s, f64 trim) {
-  // 1998 Chrysler Viper GTS-R (ORECA / Chamberlain): 8.0L V10 ~620 bhp restricted, ~815 Nm, 1150 kg, 2.443 m WB, 51/49 F/R.
+  // 1998-99 Chrysler Viper GTS-R (ORECA / Chamberlain): 8.0L V10 ~600 bhp (447 kW) restricted, ~815 Nm, 1150 kg, 2.443 m WB, 51/49 F/R.
+  // 1999 Le Mans Poste P8 speed trap (#51 ORECA): 304 km/h.
   init_common_gt(s);
   s.mass_dry = 1150.0;
   s.fuel_cap = 75.0;
@@ -386,8 +399,8 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
   s.axle[0].track = 1.560; s.axle[1].track = 1.600;
   s.cg_x = +0.05; s.cg_z = 0.44;
   s.inertia_sprung = {430, 1750, 1960};
-  s.aero_area = 2.04; s.aero_drag_z = 0.50;
-  build_aero_map(s, mix(0.24, 0.38, trim), mix(0.36, 0.54, trim), mix(0.41, 0.46, trim), 0.28, 0.85, 0.028, 0.075, 0.088);
+  s.aero_area = 2.08; s.aero_drag_z = 0.50;
+  build_aero_map(s, mix(0.24, 0.38, trim), mix(0.36, 0.54, trim), mix(0.49, 0.54, trim), 0.28, 0.85, 0.028, 0.075, 0.088);
   s.rpm_idle = 850; s.rpm_redline = 6000; s.rpm_cutoff = 6200; s.rpm_cutoff_hyst = 150;
   s.engine_inertia = 0.32;
   s.turbo_max_boost = 0.0;
@@ -396,7 +409,7 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
   static const f64 trqs[11] = {380, 520, 660, 760, 810, 815, 785, 750, 710, 650, 580};
   fill_torque_curve(s, 11, rpms, trqs, 1.0);
   s.num_gears = 6;
-  s.gear_ratio[0] = -3.10; s.gear_ratio[1] = 2.66; s.gear_ratio[2] = 1.85; s.gear_ratio[3] = 1.42; s.gear_ratio[4] = 1.14; s.gear_ratio[5] = 0.94; s.gear_ratio[6] = mix(0.75, 0.80, trim);
+  s.gear_ratio[0] = -3.10; s.gear_ratio[1] = 2.66; s.gear_ratio[2] = 1.85; s.gear_ratio[3] = 1.42; s.gear_ratio[4] = 1.14; s.gear_ratio[5] = 0.94; s.gear_ratio[6] = mix(0.77, 0.82, trim);
   s.final_drive = 3.07;
   s.shift_up_rpm = 5850; s.shift_down_rpm = 3500;
   s.axle[0].spring_k = 185e3; s.axle[1].spring_k = 175e3;
@@ -405,7 +418,7 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
 }
 
 static void setup_gt2_v8(CarSpec &s, bool corvette, f64 trim) {
-  // Marcos LM600 / Callaway Corvette LM GT2: 5.9-6.2L Chevy V8 ~530 bhp, ~700 Nm, 1120-1150 kg, front-engine RWD.
+  // Marcos LM600 / Callaway Corvette LM GT2: 5.9-6.2L Chevy V8 ~530 bhp (395 kW), ~700 Nm, 1100-1150 kg, front-engine RWD (~295 km/h LM).
   init_common_gt(s);
   s.mass_dry = corvette ? 1150.0 : 1100.0;
   s.fuel_cap = 75.0; s.fuel_pos = {-0.80, 0.0, 0.35};
@@ -414,21 +427,21 @@ static void setup_gt2_v8(CarSpec &s, bool corvette, f64 trim) {
   s.axle[0].track = 1.560; s.axle[1].track = 1.590;
   s.cg_x = +0.06; s.cg_z = 0.44;
   s.inertia_sprung = {420, 1680, 1880};
-  s.aero_area = 1.98; s.aero_drag_z = 0.50;
-  build_aero_map(s, mix(0.24, 0.38, trim), mix(0.36, 0.54, trim), mix(0.41, 0.46, trim), 0.28, 0.85, 0.028, 0.075, 0.088);
+  s.aero_area = 2.02; s.aero_drag_z = 0.50;
+  build_aero_map(s, mix(0.24, 0.38, trim), mix(0.36, 0.54, trim), mix(0.49, 0.54, trim), 0.28, 0.85, 0.028, 0.075, 0.088);
   s.rpm_idle = 900; s.rpm_redline = 6400; s.rpm_cutoff = 6600; s.rpm_cutoff_hyst = 150;
   s.engine_inertia = 0.28; s.turbo_max_boost = 0.0;
   static const f64 rpms[10] = {0, 1000, 2000, 3000, 4000, 4800, 5400, 5800, 6200, 6600};
   static const f64 trqs[10] = {300, 420, 550, 640, 695, 705, 675, 640, 585, 510};
   fill_torque_curve(s, 10, rpms, trqs, 1.0);
   s.num_gears = 6;
-  s.gear_ratio[0] = -3.10; s.gear_ratio[1] = 2.75; s.gear_ratio[2] = 1.92; s.gear_ratio[3] = 1.46; s.gear_ratio[4] = 1.18; s.gear_ratio[5] = 0.96; s.gear_ratio[6] = mix(0.78, 0.83, trim);
+  s.gear_ratio[0] = -3.10; s.gear_ratio[1] = 2.75; s.gear_ratio[2] = 1.92; s.gear_ratio[3] = 1.46; s.gear_ratio[4] = 1.18; s.gear_ratio[5] = 0.96; s.gear_ratio[6] = mix(0.80, 0.85, trim);
   s.final_drive = 3.23;
   s.shift_up_rpm = 6200; s.shift_down_rpm = 3700;
   s.brake_bias = 0.61;
 }
 
-static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 cg_x, f64 peak_kw, f64 peak_trq, f64 rpm_red, f64 rpm_peak_p, bool turbo, f64 cl_lm, f64 cl_sz, f64 cd_lm, f64 cd_sz, int n_gears, f64 trim) {
+static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 cg_x, f64 peak_kw, f64 peak_trq, f64 rpm_red, f64 rpm_peak_p, bool turbo, f64 area, f64 vmax_lm, f64 cl_lm, f64 cl_sz, f64 cd_lm, f64 cd_sz, int n_gears, f64 trim) {
   init_common_proto(s, true);
   s.mass_dry = mass;
   s.fuel_cap = 67.5; // 90 L ACO prototype tank
@@ -437,7 +450,7 @@ static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64
   s.axle[0].track = tf; s.axle[1].track = tr;
   s.cg_x = cg_x; s.cg_z = 0.34;
   s.inertia_sprung = {320 * (mass / 900.0), 1320 * (mass / 900.0), 1520 * (mass / 900.0)};
-  s.aero_area = 1.85; s.aero_drag_z = 0.42;
+  s.aero_area = area; s.aero_drag_z = 0.42;
   f64 cl = mix(cl_lm, cl_sz, trim), cd = mix(cd_lm, cd_sz, trim);
   build_aero_map(s, cl * 0.40, cl * 0.60, cd, 0.55, 1.40, 0.018, 0.045, 0.060);
 
@@ -456,12 +469,11 @@ static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64
   f64 r0 = rpm_peak_p;
   f64 rpms[8] = {0, 0.15 * s.rpm_cutoff, 0.35 * s.rpm_cutoff, 0.55 * s.rpm_cutoff, 0.72 * s.rpm_cutoff, r0, rpm_red, s.rpm_cutoff};
   f64 trqs[8] = {0.35 * peak_trq, 0.50 * peak_trq, 0.78 * peak_trq, 0.96 * peak_trq, peak_trq, min(peak_trq, trq_at_p), 0.90 * trq_at_p, 0.78 * trq_at_p};
-  // Ensure monotonically increasing rpms
   for (int i = 1; i < 8; i++) if (rpms[i] <= rpms[i - 1]) rpms[i] = rpms[i - 1] + 100.0;
   fill_torque_curve(s, 8, rpms, trqs, turbo ? 0.45 : 1.0);
 
-  // Compute gearing so top gear hits ~345 km/h (LM) / ~305 km/h (Suzuka) near rpm_red
-  f64 v_top = mix(348.0, 308.0, trim) / 3.6;
+  // Gear top speed so Le Mans trim hits published speed trap near peak power / redline
+  f64 v_top = mix(vmax_lm + 6.0, min(vmax_lm - 18.0, 305.0), trim) / 3.6;
   f64 r_wheel = s.axle[1].tyre_radius;
   f64 top_tot = (rpm_red * (PI / 30.0)) * r_wheel / v_top;
   f64 g1_tot = top_tot * 3.35;
@@ -685,59 +697,65 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
   } else if (starts_ci(name, name_len, "agusta")) {
     setup_gt2_v8(s, true, trim);
   } else if (starts_ci(name, name_len, "toyota")) {
-    // 1998-99 Toyota GT-One TS020: 900 kg, 2.80 m WB, 3.6L TT V8 ~600 bhp (447 kW) / 650 Nm, high ground effect
-    setup_proto_modern(s, 900, 2.800, 1.60, 1.64, -0.15, 447, 650, 8000, 6500, true, 1.85, 2.65, 0.36, 0.48, 6, trim);
+    // 1998-99 Toyota GT-One TS020: 900 kg, 2.80 m WB, 3.6L TT V8 ~600 bhp (447 kW) / 650 Nm; 1999 LM trap 339 (race) - 351 km/h (qual)
+    setup_proto_modern(s, 900, 2.800, 1.60, 1.64, -0.15, 447, 650, 8000, 6500, true, 1.85, 345, 1.85, 2.65, 0.375, 0.49, 6, trim);
   } else if (starts_ci(name, name_len, "bmw")) {
-    // 1999 BMW V12 LMR: 900 kg, 2.79 m WB, 6.0L NA V12 ~580 bhp (433 kW) / 670 Nm
-    setup_proto_modern(s, 900, 2.790, 1.65, 1.61, -0.12, 433, 670, 7800, 6500, false, 1.80, 2.60, 0.38, 0.50, 6, trim);
+    // 1999 BMW V12 LMR: 900 kg, 2.79 m WB, 6.0L NA V12 ~580 bhp (433 kW) / 670 Nm; 1999 LM trap 335-336 km/h
+    setup_proto_modern(s, 900, 2.790, 1.65, 1.61, -0.12, 433, 670, 7800, 6500, false, 1.88, 336, 1.80, 2.60, 0.405, 0.51, 6, trim);
   } else if (starts_ci(name, name_len, "nissan22")) {
-    // 1999 Nissan R391: 900 kg, 2.75 m WB, 5.0L NA V8 ~600 bhp (447 kW) / 650 Nm
-    setup_proto_modern(s, 900, 2.750, 1.65, 1.62, -0.14, 447, 650, 7800, 6500, false, 1.80, 2.55, 0.39, 0.50, 6, trim);
+    // 1999 Nissan R391: 900 kg, 2.75 m WB, 5.0L NA V8 ~600 bhp (447 kW) / 650 Nm; 1999 LM trap 326 km/h
+    setup_proto_modern(s, 900, 2.750, 1.65, 1.62, -0.14, 447, 650, 7800, 6500, false, 1.90, 326, 1.80, 2.55, 0.445, 0.54, 6, trim);
   } else if (starts_ci(name, name_len, "nissan13") || starts_ci(name, name_len, "courage")) {
-    // Courage C36 / C52 Nissan: 900 kg, 2.71 m WB, 3.0-3.5L TT ~560 bhp (418 kW) / 630 Nm
-    setup_proto_modern(s, 900, 2.710, 1.64, 1.60, -0.15, 418, 630, 7800, 6400, true, 1.75, 2.45, 0.40, 0.50, 6, trim);
+    // Courage C36 (1998) / C52 Nissan (1999): 900 kg, 2.71 m WB, 3.0-3.5L TT ~560 bhp (418 kW) / 630 Nm; 1998-99 LM trap 327-331 km/h
+    setup_proto_modern(s, 900, 2.710, 1.64, 1.60, -0.15, 418, 630, 7800, 6400, true, 1.88, 329, 1.75, 2.45, 0.415, 0.51, 6, trim);
   } else if (starts_ci(name, name_len, "nissan")) {
-    // 1998 Nissan R390 GT1: 1000 kg, 2.72 m WB, 3.5L TT V8 ~640 bhp (477 kW) / 700 Nm
-    setup_proto_modern(s, 1000, 2.720, 1.64, 1.60, -0.16, 477, 700, 7600, 6400, true, 1.70, 2.40, 0.37, 0.48, 6, trim);
+    // 1998 Nissan R390 GT1: 1000 kg, 2.72 m WB, 3.5L TT V8 ~640 bhp (477 kW) / 700 Nm; 1998 LM trap 326 km/h
+    setup_proto_modern(s, 1000, 2.720, 1.64, 1.60, -0.16, 477, 700, 7600, 6400, true, 1.95, 326, 1.70, 2.40, 0.460, 0.55, 6, trim);
   } else if (starts_ci(name, name_len, "mclaren")) {
-    // 1997-98 McLaren F1 GTR Longtail: 915 kg, 2.718 m WB, 6.0L NA V12 ~600 bhp (447 kW) / 650 Nm
-    setup_proto_modern(s, 915, 2.718, 1.59, 1.56, -0.14, 447, 650, 7800, 6800, false, 1.60, 2.30, 0.37, 0.48, 6, trim);
+    // 1997-98 McLaren F1 GTR Longtail: 915 kg, 2.718 m WB, 6.0L NA V12 ~600 bhp (447 kW) / 650 Nm; 1997-98 LM trap 308-317 km/h
+    setup_proto_modern(s, 915, 2.718, 1.59, 1.56, -0.14, 447, 650, 7800, 6800, false, 1.92, 315, 1.60, 2.30, 0.490, 0.57, 6, trim);
   } else if (starts_ci(name, name_len, "mercedes")) {
-    // 1998 Mercedes-Benz CLK-LM: 940 kg, 2.67 m WB, 5.0L NA V8 ~600 bhp (447 kW) / 640 Nm
-    setup_proto_modern(s, 940, 2.670, 1.64, 1.60, -0.15, 447, 640, 7600, 6600, false, 1.75, 2.50, 0.36, 0.48, 6, trim);
+    // 1998 Mercedes-Benz CLK-LM: 940 kg, 2.67 m WB, 5.0L NA V8 ~600 bhp (447 kW) / 640 Nm; 1998-99 LM trap ~332 km/h
+    setup_proto_modern(s, 940, 2.670, 1.64, 1.60, -0.15, 447, 640, 7600, 6600, false, 1.92, 332, 1.75, 2.50, 0.420, 0.52, 6, trim);
+  } else if (starts_ci(name, name_len, "audi9") || starts_ci(name, name_len, "audi10")) {
+    // 1999 Audi R8C (closed LMGTP): 900 kg, 2.74 m WB, 3.6L TT V8 ~610 bhp (455 kW) / 700 Nm; 1999 LM trap 331 km/h
+    setup_proto_modern(s, 900, 2.740, 1.64, 1.60, -0.14, 455, 700, 7400, 6200, true, 1.88, 331, 1.80, 2.55, 0.435, 0.53, 6, trim);
   } else if (starts_ci(name, name_len, "audi")) {
-    // 1999 Audi R8R / R8C: 900 kg, 2.74 m WB, 3.6L TT V8 ~610 bhp (455 kW) / 700 Nm
-    setup_proto_modern(s, 900, 2.740, 1.64, 1.60, -0.14, 455, 700, 7400, 6200, true, 1.80, 2.55, 0.38, 0.50, 6, trim);
+    // 1999 Audi R8R (open LMP): 900 kg, 2.74 m WB, 3.6L TT V8 ~610 bhp (455 kW) / 700 Nm; 1999 LM trap 327-328 km/h
+    setup_proto_modern(s, 900, 2.740, 1.64, 1.60, -0.14, 455, 700, 7400, 6200, true, 1.90, 328, 1.80, 2.55, 0.445, 0.54, 6, trim);
   } else if (starts_ci(name, name_len, "panoz44") || starts_ci(name, name_len, "panoz45")) {
-    // 1998 Panoz Esperante GTR-1: 960 kg, 2.70 m WB, front-mid 6.0L Ford V8 ~600 bhp (447 kW) / 680 Nm, ~50/50 F/R
-    setup_proto_modern(s, 960, 2.700, 1.62, 1.58, 0.00, 447, 680, 7200, 6200, false, 1.60, 2.30, 0.39, 0.49, 6, trim);
+    // 1998 Panoz Esperante GTR-1: 960 kg, 2.70 m WB, front-mid 6.0L Ford V8 ~600 bhp (447 kW) / 680 Nm, ~50/50 F/R; 1998 LM trap ~320 km/h
+    setup_proto_modern(s, 960, 2.700, 1.62, 1.58, 0.00, 447, 680, 7200, 6200, false, 1.98, 320, 1.60, 2.30, 0.460, 0.55, 6, trim);
   } else if (starts_ci(name, name_len, "panoz")) {
-    // 1999 Panoz LMP-1 Roadster S: 900 kg, 2.72 m WB, front-mid 6.0L Ford V8 behind front axle (~49/51 F/R), ~600 bhp / 680 Nm
-    setup_proto_modern(s, 900, 2.720, 1.66, 1.60, -0.04, 447, 680, 7200, 6200, false, 1.75, 2.50, 0.39, 0.50, 6, trim);
+    // 1999 Panoz LMP-1 Roadster S: 900 kg, 2.72 m WB, front-mid 6.0L Ford V8 (~49/51 F/R), ~600 bhp / 680 Nm; 1999 LM trap 329-336 km/h
+    setup_proto_modern(s, 900, 2.720, 1.66, 1.60, -0.04, 447, 680, 7200, 6200, false, 1.92, 333, 1.75, 2.50, 0.420, 0.52, 6, trim);
   } else if (starts_ci(name, name_len, "ferrari") || starts_ci(name, name_len, "pilot")) {
-    // 1998-99 Ferrari 333 SP: 900 kg, 2.75 m WB, 4.0L NA V12 ~640 bhp (477 kW) @ 11000 rpm / 450 Nm
-    setup_proto_modern(s, 900, 2.750, 1.64, 1.60, -0.15, 477, 450, 11200, 10600, false, 1.75, 2.50, 0.40, 0.51, 5, trim);
+    // 1998-99 Ferrari 333 SP: 900 kg, 2.75 m WB, 4.0L NA V12 ~640 bhp (477 kW) @ 11000 rpm / 450 Nm; 1998-99 LM trap 312-327 km/h
+    setup_proto_modern(s, 900, 2.750, 1.64, 1.60, -0.15, 477, 450, 11200, 10600, false, 1.92, 322, 1.75, 2.50, 0.475, 0.56, 5, trim);
   } else if (starts_ci(name, name_len, "joest")) {
-    // 1997 TWR-Porsche WSC-95: 900 kg, 2.72 m WB, 3.0L TT flat-6 ~550 bhp (410 kW) / 620 Nm
-    setup_proto_modern(s, 900, 2.720, 1.63, 1.59, -0.16, 410, 620, 7800, 6600, true, 1.75, 2.50, 0.39, 0.50, 5, trim);
-  } else if (starts_ci(name, name_len, "lola") || starts_ci(name, name_len, "rileyscott")) {
-    // 1999 Lola B98/10 & Riley & Scott Mk III: 900 kg, 2.74 m WB, 6.0L Ford V8 ~580 bhp (433 kW) / 670 Nm
-    setup_proto_modern(s, 900, 2.740, 1.65, 1.60, -0.14, 433, 670, 7200, 6200, false, 1.70, 2.45, 0.40, 0.51, 6, trim);
+    // 1997 TWR-Porsche WSC-95: 900 kg, 2.72 m WB, 3.0L TT flat-6 ~550 bhp (410 kW) / 620 Nm; 1997 LM trap 316-320 km/h
+    setup_proto_modern(s, 900, 2.720, 1.63, 1.59, -0.16, 410, 620, 7800, 6600, true, 1.88, 319, 1.75, 2.50, 0.440, 0.53, 5, trim);
+  } else if (starts_ci(name, name_len, "lola")) {
+    // 1999 Lola B98/10: 900 kg, 2.74 m WB, 6.0L Ford V8 ~580 bhp (433 kW) / 670 Nm; 1999 LM trap 328-335 km/h
+    setup_proto_modern(s, 900, 2.740, 1.65, 1.60, -0.14, 433, 670, 7200, 6200, false, 1.88, 331, 1.70, 2.45, 0.425, 0.52, 6, trim);
+  } else if (starts_ci(name, name_len, "rileyscott")) {
+    // 1999 Riley & Scott Mk III: 900 kg, 2.74 m WB, 6.0L Ford V8 ~580 bhp (433 kW) / 670 Nm; 1998-99 LM trap 322-325 km/h
+    setup_proto_modern(s, 900, 2.740, 1.65, 1.60, -0.14, 433, 670, 7200, 6200, false, 1.92, 324, 1.70, 2.45, 0.445, 0.54, 6, trim);
   } else if (starts_ci(name, name_len, "lister")) {
-    // 1997 Lister Storm GTL: 1100 kg, 2.60 m WB, front-mid 7.0L Jaguar V12 ~600 bhp (447 kW) / 760 Nm
-    setup_proto_modern(s, 1100, 2.600, 1.66, 1.64, +0.05, 447, 760, 7200, 6000, false, 1.40, 2.10, 0.39, 0.49, 6, trim);
+    // 1997 Lister Storm GTL: 1100 kg, 2.60 m WB, front-mid 7.0L Jaguar V12 ~600 bhp (447 kW) / 760 Nm; 1997-98 LM trap 300-310 km/h
+    setup_proto_modern(s, 1100, 2.600, 1.66, 1.64, 0.00, 447, 760, 7200, 6000, false, 2.08, 306, 1.40, 2.10, 0.495, 0.57, 6, trim);
   } else if (starts_ci(name, name_len, "jaguar")) {
-    // 1988-89 Jaguar XJR-9 LM (TWR): 880 kg, 2.78 m WB, 1.50/1.50 m track, 7.0L NA V12 750 bhp (560 kW) / 828 Nm, 5-sp, 394 km/h LM / ~22 kN sprint DF (Mulsanne's Corner)
+    // 1988-89 Jaguar XJR-9 LM (TWR): 880 kg, 2.78 m WB, 1.50/1.50 m track, 7.0L NA V12 750 bhp (560 kW) / 828 Nm, 5-sp, 394 km/h LM (Mulsanne's Corner)
     setup_group_c(s, 880, 2.780, 1.50, 1.50, 560, 828, 7200, 6800, false, 392.0, 1.45, 2.70, 0.30, 0.65, 5, trim);
   } else if (starts_ci(name, name_len, "peugeot")) {
-    // 1993 Peugeot 905 Evo 1B: 750 kg, 2.80 m WB, 3.5L NA V10 650 bhp (485 kW) @ 12500 rpm / 420 Nm, 6-sp
-    setup_group_c(s, 750, 2.800, 1.62, 1.56, 485, 420, 12600, 12000, false, 355.0, 1.95, 3.10, 0.37, 0.62, 6, trim);
+    // 1993 Peugeot 905 Evo 1B: 750 kg, 2.80 m WB, 3.5L NA V10 650 bhp (485 kW) @ 12500 rpm / 420 Nm, 6-sp, 346 km/h LM
+    setup_group_c(s, 750, 2.800, 1.62, 1.56, 485, 420, 12600, 12000, false, 348.0, 1.95, 3.10, 0.385, 0.62, 6, trim);
   } else if (starts_ci(name, name_len, "sauber")) {
-    // 1989 Sauber-Mercedes C9: 905 kg, 2.70 m WB, 5.0L TT V8 720 bhp (537 kW) / 810 Nm, 5-sp, ~398 km/h LM
-    setup_group_c(s, 905, 2.700, 1.58, 1.50, 537, 810, 7000, 6500, true, 395.0, 1.40, 2.60, 0.30, 0.62, 5, trim);
+    // 1989 Sauber-Mercedes C9: 905 kg, 2.70 m WB, 5.0L TT V8 720 bhp (537 kW) / 810 Nm, 5-sp, 400 km/h LM
+    setup_group_c(s, 905, 2.700, 1.58, 1.50, 537, 810, 7000, 6500, true, 402.0, 1.40, 2.60, 0.285, 0.62, 5, trim);
   } else if (starts_ci(name, name_len, "lancia")) {
-    // 1984 Lancia LC2: 850 kg, 2.66 m WB, 3.0L TT Ferrari V8 680 bhp (507 kW) / 680 Nm, 5-sp
-    setup_group_c(s, 850, 2.660, 1.62, 1.56, 507, 680, 8800, 8000, true, 370.0, 1.45, 2.55, 0.32, 0.60, 5, trim);
+    // 1984 Lancia LC2: 850 kg, 2.66 m WB, 3.0L TT Ferrari V8 680 bhp (507 kW) / 680 Nm, 5-sp, 363 km/h LM
+    setup_group_c(s, 850, 2.660, 1.62, 1.56, 507, 680, 8800, 8000, true, 366.0, 1.45, 2.55, 0.355, 0.60, 5, trim);
   } else if (starts_ci(name, name_len, "vertigo") || starts_ci(name, name_len, "gokart")) {
     setup_gokart(s);
   } else if (starts_ci(name, name_len, "bigtruck")) {
