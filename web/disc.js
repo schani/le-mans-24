@@ -31,7 +31,7 @@ export function root(pvd) { if (td.decode(pvd.subarray(1, 6)) !== 'CD001') throw
 // what a folder of `len` bytes contains: { name, lba, size, dir }
 export function* folder(d, len) { let o = 0; while (o < len) { const n = d[o]; if (!n) { o = (o & ~2047) + 2048; continue; } const nl = d[o + 32]; if (nl > 1 || d[o + 33] > 1) yield { name: td.decode(d.subarray(o + 33, o + 33 + nl)).replace(/;1$/, '').toUpperCase(), lba: u32(d, o + 2), size: u32(d, o + 10), dir: !!(d[o + 25] & 2) }; o += n; } }
 async function mount(disc) { const files = new Map(), dirs = new Map();
-  const walk = async (lba, len, p) => { dirs.set(p, true); for (const { name, ...e } of folder(await disc.read(lba, Math.ceil(len / 2048)), len)) if (e.dir) await walk(e.lba, e.size, p + name + '/'); else files.set(p + name, e); };
+  const walk = async (lba, len, p) => { dirs.set(p, true); const sub = []; for (const { name, ...e } of folder(await disc.read(lba, Math.ceil(len / 2048)), len)) if (e.dir) sub.push(walk(e.lba, e.size, p + name + '/')); else files.set(p + name, e); if (sub.length) await Promise.all(sub); };
   const r = root(await disc.read(PVD, 1)); await walk(r.lba, r.size, '/'); disc.files = files; disc.dirs = dirs; disc.entries = p => new Set([...files.keys(), ...dirs.keys()].filter(k => k !== p && k.startsWith(p)).map(k => k.slice(p.length).split('/')[0])).size; // number of entries of a folder
   disc.load = async name => { const f = files.get(name.toUpperCase()); return (await disc.read(f.lba, Math.ceil(f.size / 2048))).subarray(0, f.size); }; return disc;
 }

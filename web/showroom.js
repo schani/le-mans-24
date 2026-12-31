@@ -20,7 +20,8 @@ export class Queue {
 // metres from the middle of a car to the middle of the next one behind it, at least
 const room = (a, b) => b.box[1][0] - a.box[0][0] + GAP;
 export class Showroom {
-  constructor(stage) { this.s = stage; this.parade = new Parade(stage); this.kept = new Map(); this.road = new Queue(); this.sun = {}; this.small = new Set(); this.go = 0; this.turn = 0; this.push = 0; this.scroll = new Scroll(); }
+  constructor(stage) { this.s = stage; this._parade = null; this.kept = new Map(); this.road = new Queue(); this.sun = {}; this.small = new Set(); this.go = 0; this.turn = 0; this.push = 0; this.scroll = new Scroll(); }
+  get parade() { if (!this._parade) { this._parade = new Parade(this.s); this.s.finishPrograms(); } return this._parade; }
   get keys() { return [[['left', 'right'], 'CHOOSE'], [['a'], 'NEXT'], [['b'], 'BACK'], [['start'], 'QUICK START']]; }
   resized() {}
   get row() { return this.list ??= order(this.s.tables.cars); }
