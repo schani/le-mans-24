@@ -337,7 +337,7 @@ export class Bridge {
         x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
         goodX: ox + midAxleX * fx, goodY: oy + midAxleX * fy, goodZ: oz + midAxleX * fz, goodH: Math.atan2(fy, fx),
         lastFuelLitres: e.rf(cp + 0x450), lastDcWear: e.rf(cp + 0xec), lastDcTyre: e.r32(cp + 0x48c) | 0,
-        pitStopTicks: 0, pitCrewTicks: 0, pitCrewTotal: 0, pitWantFuel: -1, pitWantCmp: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
+        pitStopTicks: 0, pitCrewTicks: 0, pitCrewTotal: 0, pitWantFuel: -1, pitWantCmp: 0, pitServiced: false, pitExitDist: 0, pitRoadTicks: 0, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
       });
     }
     if (!meta.length) return false;
@@ -411,7 +411,7 @@ export class Bridge {
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
-    for (const m of this.meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
+    for (const m of this.meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
   }
 
   // Place a flipped, hanging, off-map or stuck car back onto its wheels on the nearest free spot of the racing line.
@@ -469,7 +469,7 @@ export class Bridge {
     // Detect replay start / end
     if (this.prevRepState !== 0 && repState === 0 && this.log.length > 0) {
       sim.restore(this.t0); this.hands.restore(this.hands0);
-      for (const m of meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
+      for (const m of meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
       this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
     } else if (this.prevRepState === 0 && repState !== 0) {
       this.inReplay = false;
@@ -557,7 +557,18 @@ export class Bridge {
       let pitHold = this.inReplay ? (((raw.holdMask >>> m.slot) & 1) !== 0) : false;
       if (!this.inReplay) {
         if (inPit) {
-          if (m.pitCrewTotal > 0 && !m.pitServiced) {
+          if (m.pitServiced) {
+            // Safeguard: if player merges back onto the main racing line (within 4.5 m) after service and misses Dreamcast's pit-exit gate, release pit limiter & restore main checkpoint path
+            m.pitExitDist += car.speed * DT;
+            const ln = m.pitExitDist > 150 ? sim.line(car.pos[0], car.pos[1], car.pos[2]) : null;
+            if (ln?.found && Math.abs(ln.side) < 4.5) m.pitRoadTicks++; else m.pitRoadTicks = 0;
+            if (m.pitRoadTicks >= 60 || m.pitExitDist > 700) {
+              e.u8[HEAP + (m.carPtr + 0x50 & 0xffffff)] = 0;
+              e.u8[HEAP + (m.carPtr + 0x1a0 & 0xffffff)] = 0;
+              const trk = e.r32(m.carPtr + 0x2c); if (ptr(trk)) e.w32(trk + 0x20, 0);
+              m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0;
+            }
+          } else if (m.pitCrewTotal > 0) {
             pitHold = true;
             if (++m.pitCrewTicks >= m.pitCrewTotal) {
               sim.service(m.slot, m.pitWantFuel, m.pitWantCmp);
@@ -565,9 +576,9 @@ export class Bridge {
               if (!list) this.pitEvents.set(this.tick, list = []);
               list.push({ slot: m.slot, fuelKg: m.pitWantFuel, cmp: m.pitWantCmp });
               e.w32(m.carPtr + 0x1f4, 1); // repair bodywork damage in pit stop
-              m.pitServiced = true; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
+              m.pitServiced = true; m.pitExitDist = 0; m.pitRoadTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
             }
-          } else if (!m.pitServiced) {
+          } else {
             if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
             if (m.pitStopTicks === 30) {
               const pitMgr = e.r32(m.carPtr + 0x74), pitSetup = ptr(pitMgr) ? e.r32(pitMgr + 0x3b8) : 0;
@@ -584,7 +595,7 @@ export class Bridge {
             }
           }
         } else {
-          m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false;
+          m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0;
         }
         if (pitHold) raw.holdMask |= 1 << m.slot;
       }
