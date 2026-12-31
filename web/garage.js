@@ -22,7 +22,20 @@ export function garages(T, X, I) {
     for (const part of wide > 9 ? [-0.25, 0.25] : [0]) { const px = mx + tx * wide * part, pz = mz + tz * wide * part, use = Math.min(deep, 8), from = deep - use - back; if (way(px, pz, ox, oz, d + 7, y)[0] < d + 6.9) continue; const out = floor(px + ox * (d + 2.5), pz + oz * (d + 2.5), g[0] + 0.8), front = floor(px + ox * (d - 0.3), pz + oz * (d - 0.3), g[0] + 0.8), rear = floor(px + ox * (from + 0.3), pz + oz * (from + 0.3), g[0] + 0.8); if (!out || !front || !rear || out[1] !== 1 && out[1] !== 14) continue;
       const slope = (front[0] - rear[0]) / (use - 0.6), at = [px + ox * from, rear[0] - slope * 0.3, pz + oz * from]; if (!found.some(q => Math.hypot(q.at[0] - at[0], q.at[2] - at[2]) < 1.2)) found.push({ at, out: [ox, oz], w: part ? wide / 2 : wide, d: part ? use - 1.3 : use, h: Math.min(ht, hl, w[5]) - g[0], slope }); } } }
   // (pits are a row of them; a single niche is something else)
-  return found.filter(a => found.reduce((n, b) => n + (a.out[0] * b.out[0] + a.out[1] * b.out[1] > 0.95 && Math.abs((a.at[0] - b.at[0]) * a.out[0] + (a.at[2] - b.at[2]) * a.out[1]) < 1.5 && Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2]) < 60), 0) > 3); }
+  const row = found.filter(a => found.reduce((n, b) => n + (a.out[0] * b.out[0] + a.out[1] * b.out[1] > 0.95 && Math.abs((a.at[0] - b.at[0]) * a.out[0] + (a.at[2] - b.at[2]) * a.out[1]) < 1.5 && Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2]) < 60), 0) > 3);
+  // A low wall parallel to the open doors, with clear pavement behind it.
+  // Check both ends as well as the centre to leave gaps and pit exits clear.
+  const occupied = [];
+  for (const g of row) {
+    const { at: [x, y, z], out: [u, v], d } = g, a = x + u * d, b = z + v * d, lane = floor(a + 4 * u, b + 4 * v, y + 1);
+    if (!lane || lane[1] !== 1) continue;
+    const cross = s => way(a + s * v, b - s * u, u, v, 29, lane[0] + 0.62), [w, top] = cross(0);
+    if (w < 9 || w > 28 || top > lane[0] + 3.3 || Math.abs(cross(-2.1)[0] - w) > 0.32 || Math.abs(cross(2.1)[0] - w) > 0.32) continue;
+    const px = a + u * (w - 1.05), pz = b + v * (w - 1.05), foot = floor(px, pz, lane[0] + 0.6);
+    if (!foot || foot[1] !== 1 || Math.abs(foot[0] - lane[0]) > 0.45 || occupied.some(t => Math.hypot(t[0] - px, t[2] - pz) < 7.5)) continue;
+    occupied.push(g.pit = [px, foot[0], pz]);
+  }
+  return row; }
 // ---- what stands in them. As in props.js: x to the right, y up, z towards the lane; what a surface is; and two more: a lamp, a screen
 const PAINT = 0, METAL = 1, FIRST = 2, SECOND = 3; export const LAMP = 9, SCREEN = 10;
 // the two colours of a team
@@ -37,6 +50,34 @@ const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t
   f.quad([[-1.02, 0.062, 2.42], [1.02, 0.062, 2.42], [1.02, 0.062, -2.42], [-1.02, 0.062, -2.42]], BLACK); /* (its shade on the floor) */ for (const e of [0, M]) { const o = f.put([0, 0.07, (e ? 1 : -1) * L], [0, 0, e ? 1 : -1], WHITE, FIRST); let last = -1; for (let i = 0; i <= N; i++) { const k = f.put(P[e * (N + 1) + i], [0, 0, e ? 1 : -1], WHITE, FIRST); if (last >= 0) f.tri.push(o, last, k); last = k; } } };
 const tyre = (f, x, y, z) => { f.tube([x, y + 0.03, z], [x, y + 0.24, z], 0.335, RUBBER, PAINT, { sides: 14 }); f.tube([x, y + 0.24, z], [x, y + 0.27, z], 0.335, RUBBER, PAINT, { sides: 14, r2: 0.3 }); f.tube([x, y, z], [x, y + 0.03, z], 0.3, RUBBER, PAINT, { sides: 14, r2: 0.335 }); f.tube([x, y + 0.26, z], [x, y + 0.27, z], 0.3, RUBBER, PAINT, { sides: 14, caps: true }); };
 export const GEAR = {
+  timing: f => {
+    f.box(-1.85, 1.85, 0.47, 0.62, -0.74, 0.78, DARK);
+    for (const x of [-1.74, 1.74]) for (const z of [-0.64, 0.68]) f.box(x - 0.047, x + 0.047, -0.21, 2.98, z - 0.05, z + 0.05, STEEL, METAL);
+    f.box(-2.04, 2.04, 2.87, 3.27, -0.9, 0.96, WHITE, FIRST);
+    f.box(-2.06, 2.06, 3.27, 3.36, -0.92, 0.98, WHITE, SECOND);
+    f.box(-1.76, 1.76, 0.61, 1.68, 0.63, 0.75, WHITE, FIRST);
+    f.box(-1.79, 1.79, 1.66, 1.74, 0.16, 0.79, BLACK);
+    for (const x of [-1.1, 0, 1.1]) {
+      f.box(x - 0.28, x + 0.28, 1.74, 2.13, 0.26, 0.62, DARK);
+      f.quad([[x + 0.25, 1.77, 0.25], [x - 0.25, 1.77, 0.25], [x - 0.25, 2.1, 0.25], [x + 0.25, 2.1, 0.25]], WHITE, SCREEN, [0, 0, -1], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+    }
+    f.box(-1.65, -1.61, 3.35, 5.06, -0.48, -0.44, BLACK);
+    f.box(1.12, 1.5, 3.35, 3.52, -0.4, -0.04, WHITE);
+    f.tube([1.32, 3.48, -0.2], [1.32, 4.7, -0.2], 0.02, BLACK);
+    f.box(1.78, 1.89, 1.29, 2.8, -0.16, 0.68, BLACK);
+    for (let i = 0; i < 3; i++) f.box(1.76, 1.91, 1.48 + 0.46 * i, 1.59 + 0.46 * i, -0.06, 0.58, YELLOW);
+    f.tube([-1.55, 0.6, -0.37], [-1.55, 1.41, -0.37], 0.13, RED, PAINT, { caps: true });
+  },
+  boom: f => {
+    f.box(-0.1, 0.1, -0.13, 3.28, -0.1, 0.1, STEEL);
+    f.box(-0.08, 0.08, 3.06, 3.32, -0.1, 3.75, WHITE, FIRST);
+    f.tube([0, 2.22, 0], [0, 3.09, 1.42], 0.045, STEEL);
+    for (const x of [-0.055, 0.055]) {
+      const p = i => [x, 3.07 - Math.sin(i * Math.PI / 10) * 0.72, i * 0.36];
+      for (let i = 0; i < 10; i++) f.tube(p(i), p(i + 1), 0.032, x > 0 ? RED : BLACK, PAINT, { sides: 4 });
+    }
+    f.box(-0.24, 0.24, 2.8, 3.35, 3.56, 3.89, WHITE, SECOND);
+  },
   // walls, mat and lamps: for a garage 1 m wide and 1 m deep, stretched to the size of the real one
   lining: f => { f.quad([[-0.47, 0.05, 0.97], [0.47, 0.05, 0.97], [0.47, 0.05, 0.01], [-0.47, 0.05, 0.01]], MAT); f.quad([[-0.47, 0.055, 0.975], [0.47, 0.055, 0.975], [0.47, 0.055, 0.945], [-0.47, 0.055, 0.945]], WHITE, FIRST); for (const s of [-1, 1]) f.quad([[s * 0.44 - 0.006, 0.055, 0.94], [s * 0.44 + 0.006, 0.055, 0.94], [s * 0.44 + 0.006, 0.055, 0.05], [s * 0.44 - 0.006, 0.055, 0.05]], WHITE, SECOND);
     for (const [a, b] of [[[-0.485, 0.012], [0.485, 0.012]], [[-0.485, 0.93], [-0.485, 0.012]], [[0.485, 0.012], [0.485, 0.93]]]) { upright(f, a, b, 0, 0.12, DARK); upright(f, a, b, 0.12, 1.62, WHITE); upright(f, a, b, 1.62, 1.7, WHITE, SECOND); upright(f, a, b, 1.7, 2.3, WHITE, FIRST); } for (const x of [-0.485, 0.485]) f.box(x - 0.006, x + 0.006, 0, 2.3, 0.93, 0.936, PALE);
@@ -51,7 +92,12 @@ export const GEAR = {
   // bottles with compressed air on a cart, cans
   bottles: f => { for (const [x, c] of [[-0.13, BLUE], [0.13, BLACK]]) { f.tube([x, 0.1, 0], [x, 1.3, 0], 0.105, c, PAINT, { sides: 10, caps: true }); f.tube([x, 1.3, 0], [x, 1.42, 0], 0.1, c, PAINT, { sides: 10, r2: 0.035 }); f.tube([x, 1.42, 0], [x, 1.5, 0], 0.03, STEEL, METAL, { caps: true }); } f.box(-0.28, 0.28, 0.06, 0.1, -0.14, 0.14, RED); for (const x of [-0.27, 0.27]) f.tube([x, 0.08, -0.16], [x, 1.1, -0.16], 0.016, RED); f.tube([-0.27, 1.1, -0.16], [0.27, 1.1, -0.16], 0.016, RED); for (const [z, c] of [[0.42, RED], [0.66, RED], [0.9, WHITE]]) { f.box(-0.17, 0.17, 0, 0.38, z - 0.08, z + 0.08, c); f.box(-0.1, 0.06, 0.38, 0.43, z - 0.02, z + 0.02, c); f.tube([0.1, 0.38, z], [0.15, 0.46, z], 0.025, BLACK); } } };
 // put(form, x, y, z, ox, oz, { turn, pair, n, inside, stretch, slope, far }), person(x, y, z, ox, oz, team): as in props.js
-export function furnish(rooms, put, person) { const along = ({ at, out }) => Math.round((at[0] * out[0] + at[2] * out[1]) / 6) * 1e4 + at[0] * out[1] - at[2] * out[0]; [...rooms].sort((a, b) => along(a) - along(b)).forEach(({ at, out: [ox, oz], w, d, h, slope }, i) => { const v = k => chance(Math.floor(at[0] * 2), Math.floor(at[2] * 2), 60 + k), team = (i * 3 + (v(0) < 0.3 ? 1 : 0)) % 8, pair = PAIRS[team], n = v(1), side = v(2) < 0.5 ? 1 : -1, set = (form, x, z, more = {}) => put(form, at[0] + oz * x + ox * z, at[1] + slope * z, at[2] - ox * x + oz * z, -ox, -oz, { pair, n, inside: 1, far: 170, slope: more.turn ? 0 : slope, ...more }), man = (x, z, turn) => { const a = Math.atan2(oz, ox) + turn; person(at[0] + oz * x + ox * z, at[1] + slope * z + 0.04, at[2] - ox * x + oz * z, Math.cos(a), Math.sin(a), team); };
+export function furnish(rooms, put, person) { const along = ({ at, out }) => Math.round((at[0] * out[0] + at[2] * out[1]) / 6) * 1e4 + at[0] * out[1] - at[2] * out[0]; [...rooms].sort((a, b) => along(a) - along(b)).forEach(({ at, out: [ox, oz], w, d, h, slope, pit }, i) => { const v = k => chance(Math.floor(at[0] * 2), Math.floor(at[2] * 2), 60 + k), team = (i * 3 + (v(0) < 0.3 ? 1 : 0)) % 8, pair = PAIRS[team], n = v(1), side = v(2) < 0.5 ? 1 : -1, set = (form, x, z, more = {}) => put(form, at[0] + oz * x + ox * z, at[1] + slope * z, at[2] - ox * x + oz * z, -ox, -oz, { pair, n, inside: 1, far: 170, slope: more.turn ? 0 : slope, ...more }), man = (x, z, turn) => { const a = Math.atan2(oz, ox) + turn; person(at[0] + oz * x + ox * z, at[1] + slope * z + 0.04, at[2] - ox * x + oz * z, Math.cos(a), Math.sin(a), team); };
+  if (pit) {
+    put('timing', ...pit, -ox, -oz, { pair, n, far: 650 });
+    for (const x of [-1.1, 0, 1.1]) if (x || v(11) > 0.3) person(pit[0] + oz * x - ox * 0.12, pit[1] + 0.62, pit[2] - ox * x - oz * 0.12, ox, oz, team);
+  }
+  if (w > 4) set('boom', w / 2 - 0.32, d + 0.38, { far: 420, inside: 0 });
   set('lining', 0, 0, { stretch: [w, Math.min(1.35, h / 2.75), d], far: 420 }); const half = w / 2, car = d > 5 && v(3) < 0.68;
   if (d > 4) { set('bench', side * (half - 1.15), 0.42); if (w > 3.6) set(v(4) < 0.6 ? 'shelf' : 'chest', -side * (half - 0.98), 0.34); }
   if (car) { set(v(5) < 0.5 ? 'gt' : 'proto', 0, d - 2.75, { turn: (v(6) - 0.5) * 0.06, slope }); set('tyres', -side * (half - 0.42), d * 0.42); set('chest', side * (half - 0.34), d * 0.5, { turn: side * Math.PI / 2 }); if (v(7) < 0.6) set('bottles', -side * (half - 0.36), d - 1.7); man(side * (half - 0.45), d - 0.35, side * 0.7); if (v(8) < 0.6) man(-side * (half - 0.42), d + 0.35, -side * 0.5); if (d > 5.5) man(-side * 0.3, 1.0, 2.6); }
