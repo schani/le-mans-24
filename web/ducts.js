@@ -63,3 +63,41 @@ export function ducts(parts) {
   }
   return { V, I };
 }
+
+// A rising undertray. Feel for the floor on both sides of the gearbox. Start inside
+// it, finish just aft of the body. A tall wing over an empty space is not a floor.
+export function diffuser(hit, V, I) {
+  let x, y;
+  for (let i = 0; i < 21; i++) {
+    const p = -2.42 + i*0.045, a = hit([p,0,0.36],1,1,0.38);
+    if (a === null || a < 0.085 || a > 0.34) continue;
+    const b = hit([p,0,-0.36],1,1,0.38);
+    if (b === null || Math.abs(a-b) > 0.066) continue;
+    x = p; y = Math.min(a,b); break;
+  }
+  if (x === undefined) return;
+  const h = Math.max(0.105, Math.min(0.155, y-0.022)), w = 0.53;
+  const pt = (u,v,z) => [x+u, v, z];
+  // Fold the whole tray into the floor as it recedes. Offset in the unused UVs.
+  const vert = ([a,b,c], colour) => (V.push(a,b,c,0,0,0,-40 + a-x,b-y-0.018,colour), V.length/9-1);
+  const quad = (a,b,c,d,col) => { const i = vert(a,col); vert(b,col); vert(c,col); vert(d,col); I.push(i,i+1,i+2,i+2,i+1,i+3); };
+  const edge = -0.070, black = 0xff191d23, carbon = 0xff333b45, rim = 0xff56595b;
+  const rail = (a,b,c,d,col) => quad(pt(a,b,-w),pt(a,b,w),pt(c,d,-w),pt(c,d,w),col);
+  rail(0.39,0.068,0.12,h*0.72,black); rail(0.12,h*0.72,edge,h,carbon);
+  rail(edge,h,edge,h-0.012,rim); rail(edge,h-0.012,edge+0.044,h-0.021,black);
+  // The broad cheeks attach at the two floor samples, not at guessed outer corners.
+  for (const z of [-0.36,0.36]) {
+    for (const s of [z-0.034,z+0.034]) quad(pt(-0.018,h*0.79,s),pt(0,y+0.002,s),pt(0.175,h*0.63,s),pt(0.175,y-0.03,s),black);
+    quad(pt(-0.018,h*0.79,z-0.034),pt(0,y+0.002,z-0.034),pt(-0.018,h*0.79,z+0.034),pt(0,y+0.002,z+0.034),carbon);
+  }
+  for (const z of [-w,-0.345,-0.155,0.155,0.345,w]) {
+    const a = z-0.006, b = z+0.006, low = 0.045 + 0.029*Math.abs(z), aft = edge + 0.024 + 0.047*Math.abs(z);
+    for (const s of [a,b]) {
+      quad(pt(0.39,0.068,s),pt(0.34,low,s),pt(0.12,h*0.72,s),pt(0.12,low,s),black);
+      quad(pt(0.12,h*0.72,s),pt(0.12,low,s),pt(edge,h,s),pt(aft,low,s),carbon);
+      quad(pt(0.13,h*0.7,s),pt(0.13,y-0.033,s),pt(-0.014,h*0.84,s),pt(0,y-0.012,s),black);
+    }
+    quad(pt(edge,h,a),pt(edge,h,b),pt(aft,low,a),pt(aft,low,b),rim);
+    quad(pt(aft,low,a),pt(aft,low,b),pt(0.34,low,a),pt(0.34,low,b),black);
+  }
+}
