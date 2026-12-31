@@ -508,6 +508,16 @@ export class Bridge {
     return true;
   }
 
+  // The controller as the game itself gets it. On the Dreamcast the computer drives through the pit lane and the whole controller works the pit menu, the triggers and the stick too; here the player drives there, and accelerating, braking and steering would choose other tyres.
+  // So in the pit lane the pedals never reach the menu, the stick only while the car stands with the crew and after it has been let go once; the cross and the buttons always do.
+  gamePad(e, p) {
+    const m = this.player ??= this.meta.find(m => m.isPlayer), list = m && e.r32(this.race + 0x04), car = ptr(list) ? e.r32(list + m.raceIdx * 4) : 0;
+    this.menuOpen = false; if (!ptr(car) || e.r8(car + 0x50) === 0 || e.r8(car + 0x15c) !== 0) return p;
+    const hud = e.r32(car + 0x74); this.menuOpen = ptr(hud) && e.r8(hud + 0x354) === 0;
+    if (!m.pitCrewActive) m.stickFree = false; else if (Math.abs((p.x ?? 128) - 128) < 24) m.stickFree = true;
+    return { ...p, rt: 0, lt: 0, ...!m.stickFree && { x: 128, y: 128 } };
+  }
+
   isPaused(e, game) {
     const st = e.r32(game + 0x44);
     return ptr(st) && e.r8(st + 0x37e) === 0 && e.r8(st + 0x3a3) === 0;
@@ -679,8 +689,10 @@ export class Bridge {
         if (pitHold) raw.holdMask |= 1 << m.slot;
       }
 
-      if (pitHold) {
-        inp.mode = 1; inp.throttle = 0; inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
+      m.holdTicks = pitHold ? (m.holdTicks | 0) + 1 : 0;
+      if (pitHold) { // in first gear: braking to a standstill has already put the car in reverse. The gearbox listens only to a gear that changes, and not while it is shifting: ask until it is in
+        if (m.isPlayer) { this.hands.reversing = false; this.hands.revHold = 0; this.hands.gear = 1; }
+        inp.mode = 1; inp.throttle = 0; inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = car.gear === 1 ? 1 : (m.holdTicks >> 3) & 1;
         inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
       } else if (finished) {
         inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;

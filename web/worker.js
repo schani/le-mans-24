@@ -42,7 +42,8 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     if (test?.pad) { const p = test.at(e.device.vblanks); return { steer: p.x != null ? -(p.x - 128) / 128 : 0, throttle: (p.rt ?? 0) / 255, brake: (p.lt ?? 0) / 255, handbrake: ((p.buttons ?? 0) >> 1) & 1, shiftUp: 0, shiftDown: 0, rescue: 0, device: 1 }; }
     const sh = Atomics.load(C, CTL.SHIFT), up = (sh & 0xffff) !== (lastShift & 0xffff) ? 1 : 0, dn = (sh >>> 16) !== (lastShift >>> 16) ? 1 : 0; lastShift = sh;
     const rs = Atomics.load(C, CTL.RESCUE), rescue = rs !== lastRescue ? 1 : 0; lastRescue = rs;
-    return { steer: CF[CTL.STEER], throttle: CF[CTL.GAS], brake: CF[CTL.BRAKE], handbrake: CF[CTL.HANDBRAKE], shiftUp: up, shiftDown: dn, rescue, device: Atomics.load(C, CTL.DEVICE) };
+    const cross = Atomics.load(C, CTL.BUTTONS), turn = Math.abs(CF[CTL.STEER]) > 0.05 || bridge.menuOpen ? 0 : (cross >> 6 & 1) - (cross >> 7 & 1); // the cross steers too, as in the original, like keys; but not while the pit menu needs it
+    return { steer: turn || CF[CTL.STEER], throttle: CF[CTL.GAS], brake: CF[CTL.BRAKE], handbrake: CF[CTL.HANDBRAKE], shiftUp: up, shiftDown: dn, rescue, device: turn ? 2 : Atomics.load(C, CTL.DEVICE) };
   };
   const dispatchSub = k => {
     const res = bridge.step120(e, lastGame, rawInput());
@@ -74,7 +75,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     }
     if (Atomics.load(C, CTL.STATE) === 1) { postMessage({ cmd: 'paused' }); while (Atomics.load(C, CTL.STATE) === 1) Atomics.wait(C, CTL.STATE, 1); if (Atomics.load(C, CTL.STATE) === 2) throw new Over(); next = performance.now(); }
     woke = performance.now(); if (woke - stat.t > 1000) { const s = (woke - stat.t) / 1000; settle(); store(); postMessage({ cmd: 'stat', delay, ahead, before: stat.before / stat.n, copy: stat.copy / stat.n, picture: stat.picture / stat.n, speed: (d.vblanks - stat.v) / s * VBLANK / 1000, fps: stat.n / s, busy: stat.busy / s / 10, sound: (C[CTL.WPOS] - Atomics.load(C, CTL.RPOS)) / 44.1, gaps: C[CTL.GAPS] }); stat.t = woke; stat.v = d.vblanks; stat.n = 0; stat.busy = stat.before = stat.copy = stat.picture = 0; } };
-  const pad = () => { if (test?.pad) return test.at(e.device.vblanks); const a = Atomics.load(C, CTL.AXES); return { buttons: Atomics.load(C, CTL.BUTTONS), rt: a & 255, lt: a >>> 8 & 255, x: a >>> 16 & 255, y: a >>> 24 }; };
+  const hold = p => bridge?.attached ? bridge.gamePad(e, p) : p, pad = () => { if (test?.pad) return hold(test.at(e.device.vblanks)); const a = Atomics.load(C, CTL.AXES); return hold({ buttons: Atomics.load(C, CTL.BUTTONS), rt: a & 255, lt: a >>> 8 & 255, x: a >>> 16 & 255, y: a >>> 24 }); };
   // vibration: the game sends the motor's state at every step; pass on changes, and what goes on for long
   let stop = 19, last = 0, sent = 0; const rumble = (op, word) => { if (op) { stop = word >>> 16 & 255; return; } const on = word & 0x7700, now = performance.now(); if (word === last && !(on && now - sent > 2000)) return; if (on || last & 0x7700) postMessage({ cmd: 'rumble', word, stop }); last = word; sent = now; };
   if (test) { const L = (test.pad ?? '').split(';').map(x => x.trim().match(/^(\d+)-(\d+) (.*)$/)).filter(Boolean).map(m => [+m[1], +m[2], Object.fromEntries(m[3].split(',').map(kv => { const [k, v] = kv.split('='); return [k, +v]; }))]); test.at = t => Object.assign({}, ...L.filter(x => t >= x[0] && t < x[1]).map(x => x[2])); }

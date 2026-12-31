@@ -36,7 +36,7 @@ Circuit, car and race are chosen on three racing posters, drawn live from the mo
 | X (left button) | C | X | look back |
 | Y (top button) | V | Y | change camera |
 | Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
-| D-pad, A | I K, Z | pad, A | choose and confirm in it |
+| D-pad, A | I J K L, Z | pad, A | choose and confirm in it, and in the pit menu |
 | View | Esc | | pause, restart, quit |
 | Left stick pressed | R | | new simulation only: put the car back on the road |
 | | M | | motor sound: original or simulated |
@@ -138,6 +138,8 @@ The new one (`engine/sim/`, C++, 235 KB of WebAssembly) was written from scratch
 | Ground (`ground.cpp`) | The triangles of the disc's mesh made smooth, kerbs, fine bumps, grass, gravel, painted lines, rubber on the racing line |
 | Contacts (`contact.cpp`) | Cars against cars, walls and cones |
 | The other drivers (`driver.cpp`) | A line and a speed for every car from the track's own shape; they steer, brake and shift the same cars by the same rules as you, without any helps |
+
+**Pit stops.** In the original the computer drives through the pit lane; here you do, held at 60 km/h. The pit menu opens at the entry: choose tyres, downforce and fuel with the D-pad (I J K L) and confirm with A (Z). Then stop anywhere in the lane and the crew gets to work. If you leave the menu alone, it confirms itself 2.5 seconds after you have stopped. You can also drive straight through.
 
 `web/bridge.js` connects it with the original, which goes on running the race: lights, laps, positions, cameras, pits, replay and sounds. 30 times a second it writes the places and speeds of the cars into the original's memory, where the old handling is switched off.
 

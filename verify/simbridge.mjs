@@ -283,11 +283,11 @@ if (simWasmPath) {
     let mainPts = [], pitPts = [], pm = null, prevLap = -1, prevMsg = '';
     let padOut = { buttons: 0, rt: 0, lt: 0, x: 128, y: 128 };
     const msgs = [];
-    let lap2InPit = false, lap2X = 0, airSnd = false, fuelSnd = false, fuelStop = false, fuelBefore = 0, dcTyreAfter = -1, dmgAfter = -1, earlyPlaced = false, fastSkip = 0;
+    let lap2InPit = false, lap2X = 0, airSnd = false, fuelSnd = false, fuelStop = false, fuelBefore = 0, dcTyreAfter = -1, dmgAfter = -1, gearShown = 9, tyreSeen = -1, tyrePressed = -99, menuMoved = 0, earlyPlaced = false, fastSkip = 0;
 
     const e = await new Engine({
       wasm, disc, sinTable, overrides: { '/LEMANS.INI': new TextEncoder().encode(pitIniText) }, log: () => {},
-      pad: () => padOut,
+      pad: () => bridge.attached ? bridge.gamePad(e, padOut) : padOut, // (as worker.js does)
       step(game) {
         if (!bridge.attached) {
           if (!bridge.attach(e, game)) return;
@@ -365,8 +365,11 @@ if (simWasmPath) {
           raw = drivePts(c, mainPts, true, 0, 58);
         }
 
+        Object.assign(padOut, { x: Math.max(0, Math.min(255, Math.round(128 - raw.steer * 127))), rt: Math.round(raw.throttle * 255), lt: Math.round(raw.brake * 255) }); // the game gets the same stick and pedals the player drives with: they must not work the pit menu
+        if (inPit && !menuClosed && !padOut.buttons) { const now = e.r32(hud + 852 + 0x1c); if (tyreSeen >= 0 && now !== tyreSeen && steps - tyrePressed > 10) menuMoved++; tyreSeen = now; } else if (padOut.buttons) { tyrePressed = steps; tyreSeen = -1; }
         for (let k = 0; k < 4; k++) bridge.step120(e, game, raw);
         bridge.applyToEngine(e, game);
+        if (pm.pitCrewStarted) gearShown = e.r32(pm.cp + 0x3b8) | 0; // (braking to a standstill puts the car in reverse; the crew works on it in first gear)
         if (pm.pitServiced && dcTyreAfter < 0) { dcTyreAfter = e.r32(pm.cp + 0x48c) | 0; dmgAfter = e.r32(pm.carPtr + 0x1f4) & 0x1e; }
 
         if ((pitExitStep && lap >= 2 && steps > pitExitStep + 60) || steps >= 4500) {
@@ -374,7 +377,7 @@ if (simWasmPath) {
             result: {
               lap, inPit, vt: e.r32(pm.carPtr), menuClosed, trkMode: e.r32(e.r32(pm.carPtr + 0x2c) + 0x20),
               kmh: c.speed * 3.6, fuelBefore, fuelAfter: c.fuel, dcTyreAfter, dmgAfter,
-              lap2InPit, lap2X, airSnd, fuelSnd, fuelStop, msgs,
+              lap2InPit, lap2X, airSnd, fuelSnd, fuelStop, msgs, gearShown, menuMoved,
             },
           });
         }
@@ -388,18 +391,18 @@ if (simWasmPath) {
   const fullMsgs = rFull.msgs.includes('CHANGING TIRES') && rFull.msgs.includes('REFUELING') && rFull.msgs.includes('PIT COMPLETED');
   check(
     fullMsgs && rFull.airSnd && rFull.fuelSnd && rFull.fuelStop && rFull.lap === 2 && rFull.lap2InPit && Math.abs(rFull.lap2X + 98) < 5 &&
-    rFull.fuelAfter > 70 && rFull.dcTyreAfter === 1 && rFull.dmgAfter === 0 && rFull.vt === 0x8c1e8e68 && rFull.inPit === 0 && rFull.menuClosed === 1 && rFull.trkMode === 0 && rFull.kmh > 75,
+    rFull.fuelAfter > 70 && rFull.dcTyreAfter === 1 && rFull.dmgAfter === 0 && rFull.vt === 0x8c1e8e68 && rFull.inPit === 0 && rFull.menuClosed === 1 && rFull.trkMode === 0 && rFull.kmh > 75 && rFull.gearShown === 1 && rFull.menuMoved === 0,
     'pit-stop-full-suzuka-s',
-    `lap=${rFull.lap}(inPit=${rFull.lap2InPit} x=${rFull.lap2X.toFixed(1)}) fuel=${rFull.fuelBefore.toFixed(1)}->${rFull.fuelAfter.toFixed(1)}kg tyre=${rFull.dcTyreAfter} dmg=${rFull.dmgAfter} snd=${rFull.airSnd}/${rFull.fuelSnd}/${rFull.fuelStop} exit=${rFull.kmh.toFixed(0)}km/h`,
+    `lap=${rFull.lap}(inPit=${rFull.lap2InPit} x=${rFull.lap2X.toFixed(1)}) fuel=${rFull.fuelBefore.toFixed(1)}->${rFull.fuelAfter.toFixed(1)}kg tyre=${rFull.dcTyreAfter} dmg=${rFull.dmgAfter} snd=${rFull.airSnd}/${rFull.fuelSnd}/${rFull.fuelStop} exit=${rFull.kmh.toFixed(0)}km/h gear shown=${rFull.gearShown} menu moved by itself=${rFull.menuMoved}`,
   );
 
   const rWrong = await runPitCase('wrong-place');
   const wrongMsgs = rWrong.msgs.includes('CHANGING TIRES') && rWrong.msgs.includes('REFUELING') && rWrong.msgs.includes('PIT COMPLETED');
   check(
     wrongMsgs && rWrong.airSnd && rWrong.fuelSnd && rWrong.fuelStop && rWrong.lap === 2 && rWrong.lap2InPit &&
-    rWrong.fuelAfter > 70 && rWrong.vt === 0x8c1e8e68 && rWrong.inPit === 0 && rWrong.menuClosed === 1 && rWrong.trkMode === 0 && rWrong.kmh > 75,
+    rWrong.fuelAfter > 70 && rWrong.vt === 0x8c1e8e68 && rWrong.inPit === 0 && rWrong.menuClosed === 1 && rWrong.trkMode === 0 && rWrong.kmh > 75 && rWrong.menuMoved === 0 && rWrong.dcTyreAfter === 0,
     'pit-stop-wrong-place',
-    `lap=${rWrong.lap} fuel=${rWrong.fuelBefore.toFixed(1)}->${rWrong.fuelAfter.toFixed(1)}kg menu=${rWrong.menuClosed} exit=${rWrong.kmh.toFixed(0)}km/h`,
+    `lap=${rWrong.lap} fuel=${rWrong.fuelBefore.toFixed(1)}->${rWrong.fuelAfter.toFixed(1)}kg menu=${rWrong.menuClosed} tyre=${rWrong.dcTyreAfter} menu moved by itself=${rWrong.menuMoved} exit=${rWrong.kmh.toFixed(0)}km/h`,
   );
 
   const rThru = await runPitCase('drive-through');
