@@ -514,7 +514,8 @@ export class Bridge {
       const finished = ((raw.finMask >>> m.slot) & 1) !== 0;
 
       if (!effStarted) {
-        inp.mode = 1; inp.throttle = m.isPlayer ? clamp(raw.throttle, 0, 1) : 0.2;
+        const stageThr = car.rpm < 0.65 * (car.rpm_max || 7000) ? 0.75 : 0.22;
+        inp.mode = 1; inp.throttle = m.isPlayer ? clamp(raw.throttle, 0, 1) : stageThr;
         inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
         inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
         continue;

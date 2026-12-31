@@ -570,6 +570,22 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   const M3 m_car = axes(c.q);
   const f64 car_heading = atan2(m_car.x.y, m_car.x.x);
 
+  // Human-like green-light reaction delay (0.05..0.30 s, depends on skill and slot) when starting from standstill in neutral
+  int cur_g_pre = (int)(c.gear >= 0 ? floor(c.gear + 0.5) : ceil(c.gear - 0.5));
+  f64 u_slot_react = 0.5 * (slot_hash(slot, 4) + 1.0);
+  f64 t_react = mix(0.24, 0.05, skill) + mix(0.06, 0.04, skill) * u_slot_react;
+  if (st.launch_timer <= t_react && v < 1.0 && cur_g_pre == 0) {
+    out.gear = 0.0;
+    out.throttle = 0.20;
+    out.brake = 0.60;
+    out.clutch = 1.0;
+    out.steer = 0.0;
+    st.thr_prev = out.throttle;
+    st.brk_prev = out.brake;
+    st.clutch_prev = out.clutch;
+    return;
+  }
+
   // 1. Project onto optimised racing line
   f64 rs, ey, tx_now, ty_now, kappa_now, clrL, clrR, kerbL, kerbR, d_opt;
   project_on_race_line(c.pos.x, c.pos.y, c.pos.z, st.seg, rs, ey, tx_now, ty_now, kappa_now, clrL, clrR, kerbL, kerbR, d_opt);
@@ -710,9 +726,12 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     f64 race_spread = (n_rivals > 0) ? (st.style_side * 1.9 * straight_w) : (0.0);
     desired_side = clamp(wander + race_spread, -passLimR, passLimL);
 
-    // Hold grid lane smoothly during launch so 2x12 standing starts don't cross into neighbors
-    if (st.launch_timer < 2.2) {
-      f64 hold_w = 1.0 - smooth(0.6, 2.2, st.launch_timer);
+    // Hold grid column cleanly during standing-start acceleration sprint so staggered rows never cut into adjacent column
+    if (st.launch_timer < 5.2 && n_rivals > 0 && abs(kappa_now) < 0.004 && abs(k_sp) < 0.005) {
+      f64 hold_w = 1.0 - smooth(3.6, 5.2, st.launch_timer);
+      desired_side = mix(desired_side, clamp(ey, -passLimR, passLimL), hold_w);
+    } else if (st.launch_timer < 2.0) {
+      f64 hold_w = 1.0 - smooth(0.5, 2.0, st.launch_timer);
       desired_side = mix(desired_side, clamp(ey, -passLimR, passLimL), hold_w);
     }
 
@@ -813,8 +832,14 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (blocker_k >= 0) {
       const NearCar &bl = near[blocker_k];
       f64 closing = v - bl.speed;
-      bool slow_obstacle = (bl.speed < max(8.0, 0.55 * v)) || (closing > 7.5);
-      bool want_pass = slow_obstacle || (closing > 0.6 && bl.s_loc < 38.0) || (bl.s_loc < 20.0);
+      // On a standing-start grid (cars spaced ~18 m apart in each column), don't swerve out at low speed
+      // unless the car ahead is genuinely stalled or noticeably slower!
+      bool in_launch = (st.launch_timer < 4.5 && abs(kappa_now) < 0.004);
+      bool stalled_ahead = (st.launch_timer > 1.2 && bl.speed < 2.5 && v > bl.speed + 2.0);
+      bool slow_obstacle = (!in_launch && (bl.speed < max(8.0, 0.55 * v) || closing > 7.5)) || stalled_ahead;
+      bool want_pass = slow_obstacle
+        || (in_launch ? (closing > 2.8 && bl.s_loc < 24.0 && v > 14.0)
+                      : ((closing > 0.6 && bl.s_loc < 38.0) || (bl.s_loc < 20.0)));
 
       // Slipstream behind a normal-speed racing car at 18..48 m on a straight
       f64 tx_up, ty_up, k_up, vp_up;
@@ -892,7 +917,6 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
     // Universal collision-avoidance braking check across ALL cars ahead (never blindsided by a 2nd car!)
     f64 a_safe_base = max(4.0, 0.72 * cp.mu_brk * st.grip_est * st.brk_eff_est * G_ACC);
-    f64 t1_extra = (st.launch_timer < 16.0) ? 3.2 : 0.0; // extra T1 opening-lap accordion cushion
     for (int k = 0; k < n_near; k++) {
       const NearCar &nk = near[k];
       if (nk.s_loc <= 0.5 * my_len || nk.s_loc > 155.0) continue;
@@ -911,10 +935,14 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       }
       bool in_path = in_tgt_lane || (in_cur_lane && (nk.s_loc < clear_dist || cant_clear_lat));
       if (in_path) {
-        f64 d_buf = 2.4 + 0.20 * v + t1_extra;
+        // During straight launch acceleration (car ahead accelerating, not braking), keep tight launch spacing so
+        // rear grid rows don't lift off unnecessarily; engage full T1 accordion cushion once approaching T1 or braking!
+        bool launch_accel = (st.launch_timer < 6.0 && nk.ax > -1.5 && abs(kappa_now) < 0.004 && nk.speed > 1.0);
+        f64 t1_extra = (!launch_accel && st.launch_timer < 16.0) ? 3.2 : 0.0;
+        f64 d_buf = launch_accel ? (1.5 + 0.12 * v) : (2.4 + 0.20 * v + t1_extra);
         f64 gap = max(0.0, nk.s_loc - 0.5 * (my_len + nk.o_len) - d_buf);
         f64 v_allow = sqrt(max(0.0, v_ahead_eff * v_ahead_eff + 2.0 * a_safe_base * gap));
-        if (nk.s_loc < 0.5 * (my_len + nk.o_len) + 2.5 && in_cur_lane) {
+        if (nk.s_loc < 0.5 * (my_len + nk.o_len) + (launch_accel ? 1.5 : 2.5) && in_cur_lane) {
           v_allow = min(v_allow, max(0.0, v_ahead_eff - 3.0));
         }
         v_traffic = min(v_traffic, v_allow);
@@ -1131,8 +1159,13 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     for (int w = 0; w < WHEELS; w++) {
       if (c.wheel[w].touching > 0.5) max_slip = max(max_slip, c.wheel[w].slip_ratio);
     }
-    if (max_slip > 0.095) {
-      f64 ease = clamp((max_slip - 0.095) * 5.5, 0.0, 0.94);
+    // During straight standing launch, allow peak Pacejka longitudinal slip (~0.15); everywhere else keep strict 0.095
+    bool straight_launch = (st.launch_timer < 8.0 && abs(kappa_now) < 0.004 && abs(steer_cmd) < 0.25 && abs(c.accel.y) < 3.0 && c.off_road < 0.5);
+    f64 slip_thr = straight_launch ? mix(0.125, 0.160, skill) : 0.095;
+    if (max_slip > slip_thr) {
+      f64 slip_gain = straight_launch ? 4.2 : 5.5;
+      f64 slip_cap = straight_launch ? 0.72 : 0.94;
+      f64 ease = clamp((max_slip - slip_thr) * slip_gain, 0.0, slip_cap);
       u_thr *= (1.0 - ease);
     }
     if (beta_abs > 0.075) {
@@ -1156,9 +1189,10 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (em < 0.22 || te < 0.22) u_brk = max(u_brk, 0.26 * urg);
   }
 
-  // Lower skill rolls onto throttle/brake slightly softer
+  // Lower skill rolls onto throttle/brake slightly softer (crisp initial launch application on green)
   f64 ped_slew = mix(4.5, 16.0, skill) * dt;
-  u_thr = clamp(u_thr, st.thr_prev - 20.0 * dt, st.thr_prev + ped_slew);
+  f64 thr_slew = (st.launch_timer < 2.0 && u_brk < 0.05) ? (mix(10.0, 30.0, skill) * dt) : ped_slew;
+  u_thr = clamp(u_thr, st.thr_prev - 20.0 * dt, st.thr_prev + thr_slew);
   u_brk = clamp(u_brk, st.brk_prev - 20.0 * dt, st.brk_prev + ped_slew);
   st.thr_prev = u_thr;
   st.brk_prev = u_brk;
@@ -1196,22 +1230,41 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   }
   out.gear = (f64)st.gear_cmd;
 
-  // Manual clutch control with smooth re-engagement after shift (prevents rear shift-lock)
+  // Manual clutch control: high-rev slip-controlled standing launch + smooth re-engagement after shifts
   f64 u_clutch = 0.0;
   if (c.shifting > 0.5) {
     u_clutch = 1.0;
-    u_thr = 0.0;
+    // Keep throttle open when engaging 1st from neutral at standstill so engine/turbo spools on the clutch!
+    if (cur_g >= 1 && v > 2.0) u_thr = 0.0;
+    else u_thr = max(u_thr, mix(0.75, 1.0, skill));
   } else if (c.shifting < -0.5) {
     u_clutch = 1.0;
     u_thr = max(u_thr, 0.70); // heel-and-toe rev-match blip
-  } else if (cur_g == 1 && v < 14.0) {
+  } else if (cur_g == 1) {
     f64 rpm_n = c.rpm / max(1000.0, c.rpm_max);
-    if (u_brk > 0.25 && u_thr < 0.05) {
+    // Estimate wheel-speed-equivalent normalized RPM in 1st gear so clutch never locks early and bogs!
+    f64 v_1st_max = (f.up_speed[1] > 3.0) ? f.up_speed[1] : 46.0;
+    f64 wheel_rpm_n = clamp((v / v_1st_max) * 0.95, 0.0, 1.0);
+    // Slip clutch in each engine's peak torque/boost band on asphalt (tiny 2-stroke kart peaks higher at 76-88% redline);
+    // in gravel/off-road use lower bite RPM so tyres pull out smoothly instead of digging in.
+    bool tiny_2stroke = (c.rpm_max > 9500.0 && f.power < 60000.0);
+    f64 rpm_lo = (c.off_road >= 1.5) ? 0.35 : (tiny_2stroke ? mix(0.58, 0.76, skill) : mix(0.36, 0.65, skill));
+    f64 rpm_hi = (c.off_road >= 1.5) ? 0.52 : (tiny_2stroke ? mix(0.72, 0.88, skill) : mix(0.52, 0.79, skill));
+    if (u_brk > 0.25 && u_thr < 0.05 && v < 10.0) {
       u_clutch = 1.0;
-    } else if (v < 8.0) {
-      f64 bite = smooth(0.38, 0.58, rpm_n) * smooth(0.05, 0.25, u_thr);
-      f64 catchup = smooth(3.0, 9.0, v);
-      u_clutch = 1.0 - max(bite, catchup);
+    } else if (wheel_rpm_n < rpm_hi * 0.95 && u_thr > 0.05) {
+      // Slip clutch in power/boost band until wheels catch up, regulating driven wheel slip near peak Pacejka grip
+      f64 bite = smooth(rpm_lo, rpm_hi, rpm_n) * smooth(0.05, 0.22, u_thr);
+      f64 max_drv_s = 0.0;
+      for (int w = 0; w < WHEELS; w++) if (c.wheel[w].touching > 0.5) max_drv_s = max(max_drv_s, c.wheel[w].slip_ratio);
+      f64 slip_tgt = mix(0.10, 0.155, skill);
+      if (max_drv_s > slip_tgt && wheel_rpm_n < rpm_lo) {
+        bite *= clamp(1.0 - (max_drv_s - slip_tgt) * 2.8, 0.35, 1.0);
+      }
+      f64 catchup = smooth(rpm_lo * 0.88, rpm_hi * 0.95, wheel_rpm_n);
+      u_clutch = 1.0 - clamp(max(bite, catchup), 0.0, 1.0);
+    } else {
+      u_clutch = max(0.0, st.clutch_prev - 12.0 * dt);
     }
   } else {
     // Smooth clutch release over ~0.08 s after shift completes
