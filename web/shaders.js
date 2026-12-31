@@ -120,6 +120,7 @@ void main() {
   float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
   if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
   if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
+    if (abs(vUv.x+12.0)<0.01) c *= vec3(0.67,0.83,0.92);
 ${CLEAR}
     o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
