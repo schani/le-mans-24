@@ -378,14 +378,25 @@ static BodyCache g_bc[CARS];
 static Contact g_cs[MAX_CONTACTS];
 
 // Lightweight dynamic trackside cones (mass ~2.0 kg, base radius 0.19 m, height 0.66 m matching web/props.js)
+// Stored in SimWorld via sim_world_cones() when linked with world.cpp (bit-for-bit save/restore),
+// with a fallback buffer for standalone tyre/contact rig builds.
 static constexpr f64 CONE_MASS = 2.0, CONE_RADIUS = 0.20, CONE_HALF_H = 0.30, CONE_INERTIA = 0.08;
-static SimCone g_cones[CONES];
-static int g_n_cones = 0;
+static SimCone g_cones_fallback[CONES];
+static int g_n_cones_fallback = 0;
+
+static inline SimCone *cone_buf(int *&count_ptr) {
+  if (sim_world_cones) return sim_world_cones(count_ptr);
+  count_ptr = &g_n_cones_fallback;
+  return g_cones_fallback;
+}
 
 static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
-  if (g_n_cones <= 0) return;
-  for (int ci = 0; ci < g_n_cones; ci++) {
-    SimCone &cone = g_cones[ci];
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
+  const int n_cones = *n_ptr;
+  if (n_cones <= 0) return;
+  for (int ci = 0; ci < n_cones; ci++) {
+    SimCone &cone = cones[ci];
     if (cone.active < 0.5) continue;
 
     // 1. Check collision against all active car OBBs
@@ -513,27 +524,38 @@ static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
 } // namespace
 
 void sim_cones_reset() {
-  __builtin_memset(g_cones, 0, sizeof(g_cones));
-  g_n_cones = 0;
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
+  __builtin_memset(cones, 0, sizeof(SimCone) * CONES);
+  *n_ptr = 0;
 }
 
 OUTSIDE(int, sim_cones)(const f64 *xyz, int count) {
   sim_cones_reset();
   if (!xyz || count <= 0) return 0;
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
   const int n = min(count, CONES);
   int ah = -1;
   for (int i = 0; i < n; i++) {
     f64 x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
     f64 gz; V3 gn;
     if (sim_ground_z(x, y, z + 1.0, ah, gz, gn)) z = gz;
-    g_cones[i] = {{x, y, z}, {1, 0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 1.0, 0.0};
+    cones[i] = {{x, y, z}, {1, 0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 1.0, 0.0};
   }
-  g_n_cones = n;
+  *n_ptr = n;
   return n;
 }
 
-OUTSIDE(SimCone *, sim_cone_states)() { return g_cones; }
-OUTSIDE(int, sim_cone_count)() { return g_n_cones; }
+OUTSIDE(SimCone *, sim_cone_states)() {
+  int *n_ptr = nullptr;
+  return cone_buf(n_ptr);
+}
+OUTSIDE(int, sim_cone_count)() {
+  int *n_ptr = nullptr;
+  (void)cone_buf(n_ptr);
+  return *n_ptr;
+}
 
 void sim_contacts(SimBody *bodies, int n, f64 h) {
   if (!bodies || n <= 0) return;
@@ -551,7 +573,7 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
   }
 
   // Trackside cones (other = -3); zero cost when no cones placed
-  if (g_n_cones > 0) step_cones(bodies, bc, n, h);
+  step_cones(bodies, bc, n, h);
 
   Contact *cs = g_cs;
   int nc = 0;

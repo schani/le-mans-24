@@ -141,11 +141,13 @@ struct SimWorld {
   int inner;
   int step_count;
   int event_n;
+  int cone_n;
   SimWeather     weather;
   SimInput       inputs[CARS];
   SimPose        poses[CARS];
   SimCarState    out_cars[CARS];
   SimEvent       events[MAX_EVENTS];
+  SimCone        cones[CONES];
   SimDriverState driver[CARS];
   CarState       car[CARS];
 };

@@ -16,6 +16,11 @@ const CarDef *car_def_at(int slot) {
   return (slot >= 0 && slot < CARS && defs[slot].loaded) ? &defs[slot] : nullptr;
 }
 
+SimCone *sim_world_cones(int *&count_ptr) {
+  count_ptr = &world.cone_n;
+  return world.cones;
+}
+
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
   if (world.event_n >= MAX_EVENTS) return;
   SimEvent &e = world.events[world.event_n++];

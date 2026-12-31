@@ -75,3 +75,4 @@ f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing 
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
 void sim_cones_reset();                 // clears placed trackside cones (called by sim_track)
+extern SimCone *sim_world_cones(int *&count_ptr) __attribute__((weak)); // world.cpp storage inside SimWorld
