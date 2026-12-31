@@ -3,6 +3,12 @@
 #include "sim.h"
 #include "tyre.h"
 
+#if __has_include("driver.h")
+#include "driver.h"
+#else
+struct SimDriverState { f64 _stub[8]; };
+#endif
+
 enum { DRIVE_RWD = 0, DRIVE_FWD = 1, DRIVE_AWD = 2 };
 enum { DIFF_OPEN = 0, DIFF_SALISBURY = 1, DIFF_TORSEN = 2, DIFF_VISCOUS = 3, DIFF_SPOOL = 4 };
 enum { SHIFT_H_MANUAL = 0, SHIFT_SEQUENTIAL = 1, SHIFT_CENTRIFUGAL = 2 };
@@ -66,7 +72,7 @@ struct CarSpec {
 
   // Engine & turbo
   f64 rpm_idle, rpm_redline, rpm_cutoff, rpm_cutoff_hyst;
-  f64 engine_inertia;
+  f64 engine_inertia, engine_spin_dir; // engine_spin_dir: -1 CW from rear (+X axis), +1 CCW, 0 off/transverse
   f64 torque_wot[32], torque_na[32];   // N m evenly from 0..rpm_cutoff
   f64 eng_fric[3];                     // T0, c1, c2 vs rad/s
   f64 throttle_exp, bsfc, fuel_idle;
@@ -130,13 +136,22 @@ struct CarState {
 
 static constexpr int MAX_EVENTS = 64;
 
+// Entire mutable state of the world in one flat pointer-free block (save/restore bit-for-bit).
 struct SimWorld {
   int inner;
   int step_count;
   int event_n;
-  SimEvent events[MAX_EVENTS];
-  CarState car[CARS];
+  SimWeather     weather;
+  SimInput       inputs[CARS];
+  SimPose        poses[CARS];
+  SimCarState    out_cars[CARS];
+  SimEvent       events[MAX_EVENTS];
+  SimDriverState driver[CARS];
+  CarState       car[CARS];
 };
+
+// world.cpp accessor for read-only car specs
+const CarDef *car_def_at(int slot);
 
 // cars.cpp
 bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_len, f64 trim, f64 &default_fuel);

@@ -191,54 +191,72 @@ static void solve_driven_axle(
     f64 KeffL = Kh * (1.0 - alphaL), TeffL = ksh * thL0 - Kh * betaL;
     f64 KeffR = Kh * (1.0 - alphaR), TeffR = ksh * thR0 - Kh * betaR;
 
-    // Differential carrier equation (using w_outL = w_diff + 0.5*dw, w_outR = w_diff - 0.5*dw):
-    // Neglecting small asymmetric Keff cross-coupling in first estimate of carrier speed, exact for symmetric tyres
-    f64 Ksum = KeffL + KeffR;
-    f64 Tsum0 = TeffL + TeffR;
-    f64 A_diff = Idiff + h * Ksum; // effective carrier inertia incl. both wheels & tyre damping
-
-    // Engine & clutch implicit solve
+    // Exact 2x2 coupled differential solve for (w_diff, dw) with asymmetric KeffL != KeffR:
+    //   Sum:  T_shL + T_shR = Kplus*w_diff + 0.5*Kminus*dw + Tplus
+    //   Diff: T_shL - T_shR = Kminus*w_diff + 0.5*Kplus*dw + Tminus = -2*T_d
+    f64 Kplus = KeffL + KeffR, Kminus = KeffL - KeffR;
+    f64 Tplus = TeffL + TeffR, Tminus = TeffL - TeffR;
     f64 Ie = s.engine_inertia;
     f64 we_free = c.engine_omega + (h * t_eng) / Ie;
-    f64 wd_free = (Idiff * c.diff_omega[diff_idx] - h * Tsum0) / A_diff;
 
+    auto solve_carrier = [&](f64 K_car, f64 T_car, f64 &we_out, f64 &wd_out, f64 &tc_out) {
+      f64 A_diff = Idiff + h * K_car;
+      f64 wd_free = (Idiff * c.diff_omega[diff_idx] - h * T_car) / A_diff;
+      tc_out = 0.0;
+      if (abs(G) > 1e-6 && t_clutch_max > 0.0) {
+        f64 eta_eff = (we_free >= G * wd_free) ? eta : (1.0 / max(eta, 0.5));
+        f64 dv = we_free - G * wd_free;
+        f64 inv_eff = (1.0 / Ie) + (G * G * eta_eff) / A_diff;
+        tc_out = clamp(dv / (h * inv_eff), -t_clutch_max, t_clutch_max);
+        we_out = we_free - (h * tc_out) / Ie;
+        wd_out = wd_free + (h * G * eta_eff * tc_out) / A_diff;
+      } else {
+        we_out = we_free;
+        wd_out = wd_free;
+      }
+    };
+
+    auto calc_t_lock = [&](f64 t_clutch_val) {
+      f64 t_in = abs(G) > 1e-6 ? G * eta * t_clutch_val : 0.0;
+      if (s.diff_type == DIFF_SPOOL) return 1e9;
+      if (s.diff_type == DIFF_SALISBURY) {
+        f64 ramp = (t_in >= 0.0) ? (0.5 * s.diff_power_lock) : (0.5 * s.diff_coast_lock);
+        return s.diff_preload + ramp * abs(t_in);
+      }
+      if (s.diff_type == DIFF_TORSEN) {
+        f64 bias = 0.5 * s.diff_power_lock;
+        return (c.wout[wL].touching && c.wout[wR].touching) ? (s.diff_preload + bias * abs(t_in)) : s.diff_preload;
+      }
+      if (s.diff_type == DIFF_VISCOUS) return s.diff_preload + s.diff_visc_c * abs(wL0 - wR0);
+      return 0.0;
+    };
+
+    // Regime A: test locked differential (dw = 0 => exact carrier load Kplus*w_diff + Tplus)
     f64 t_clutch = 0.0;
-    if (abs(G) > 1e-6 && t_clutch_max > 0.0) {
-      // Clutch torque Tc slows engine (-Tc) and drives carrier (+G * eta_dir * Tc)
-      f64 eta_eff = (we_free >= G * wd_free) ? eta : (1.0 / max(eta, 0.5));
-      f64 dv = we_free - G * wd_free;
-      f64 inv_eff = (1.0 / Ie) + (G * G * eta_eff) / A_diff;
-      f64 tc_lock = dv / (h * inv_eff);
-      t_clutch = clamp(tc_lock, -t_clutch_max, t_clutch_max);
-      w_eng_new = we_free - (h * t_clutch) / Ie;
-      w_diff_new = wd_free + (h * G * eta_eff * t_clutch) / A_diff;
+    solve_carrier(Kplus, Tplus, w_eng_new, w_diff_new, t_clutch);
+    f64 t_lock = calc_t_lock(t_clutch);
+    f64 td_req = -0.5 * (Kminus * w_diff_new + Tminus);
+
+    if (abs(td_req) <= t_lock) {
+      // Differential is genuinely locked: exact solution with dw = 0
+      dw_diff_new = 0.0;
     } else {
-      w_eng_new = we_free;
-      w_diff_new = wd_free;
+      // Regime B: differential slips at T_d = +-t_lock. Eliminate dw exactly into carrier:
+      //   K_schur = Kplus - Kminus^2 / Kplus = 4 * KeffL * KeffR / (KeffL + KeffR)
+      //   T_schur = Tplus - (Kminus / Kplus) * (2 * td + Tminus)
+      f64 K_schur = (4.0 * KeffL * KeffR) / max(Kplus, 1e-12);
+      f64 ratio_km = Kminus / max(Kplus, 1e-12);
+      f64 td = clamp(td_req, -t_lock, t_lock);
+      // 2 fixed-point steps converge torque-sensitive Salisbury lock capacity with exact 2x2 coupling
+      for (int it = 0; it < 2; it++) {
+        f64 T_schur = Tplus - ratio_km * (2.0 * td + Tminus);
+        solve_carrier(K_schur, T_schur, w_eng_new, w_diff_new, t_clutch);
+        t_lock = calc_t_lock(t_clutch);
+        td_req = -0.5 * (Kminus * w_diff_new + Tminus);
+        td = clamp(td_req, -t_lock, t_lock);
+      }
+      dw_diff_new = (-2.0 * td - Tminus - Kminus * w_diff_new) / max(0.5 * Kplus, 1e-12);
     }
-
-    // Differential internal locking torque T_d opposing dw = w_outL - w_outR:
-    // T_shL - T_shR = -2 * T_d
-    // => (KeffL*(w_diff + 0.5*dw) + TeffL) - (KeffR*(w_diff - 0.5*dw) + TeffR) = -2*T_d
-    // => 0.5*(KeffL + KeffR)*dw + (KeffL - KeffR)*w_diff + (TeffL - TeffR) = -2*T_d
-    f64 t_in = abs(G) > 1e-6 ? G * eta * t_clutch : 0.0;
-    f64 t_lock = 0.0;
-    if (s.diff_type == DIFF_SPOOL) {
-      t_lock = 1e9;
-    } else if (s.diff_type == DIFF_SALISBURY) {
-      f64 ramp = (t_in >= 0.0) ? (0.5 * s.diff_power_lock) : (0.5 * s.diff_coast_lock);
-      t_lock = s.diff_preload + ramp * abs(t_in);
-    } else if (s.diff_type == DIFF_TORSEN) {
-      f64 bias = 0.5 * s.diff_power_lock;
-      t_lock = (c.wout[wL].touching && c.wout[wR].touching) ? (s.diff_preload + bias * abs(t_in)) : s.diff_preload;
-    } else if (s.diff_type == DIFF_VISCOUS) {
-      t_lock = s.diff_preload + s.diff_visc_c * abs(wL0 - wR0);
-    }
-
-    f64 asym = (KeffL - KeffR) * w_diff_new + (TeffL - TeffR);
-    f64 td_for_lock = -0.5 * asym; // T_d that makes dw = 0
-    f64 td = clamp(td_for_lock, -t_lock, t_lock);
-    dw_diff_new = (-2.0 * td - asym) / max(0.5 * Ksum, 1e-6);
 
     f64 w_outL = w_diff_new + 0.5 * dw_diff_new;
     f64 w_outR = w_diff_new - 0.5 * dw_diff_new;

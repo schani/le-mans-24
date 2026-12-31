@@ -209,6 +209,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   f64 steer_fr = c.steer_avg + s.ackermann * (dr_ack - c.steer_avg);
 
   V3 hub_local[WHEELS];
+  V3 wheel_axis_local[WHEELS];
   f64 mr_w[WHEELS], h_rc[WHEELS];
   f64 h_ground_rel[WHEELS];
 
@@ -242,6 +243,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     // Negative camber leans top inward: rotation about wheel heading by -side*gam tilts +Y axis by +sin(-side*gam) in Z
     SinCos sg = sincos(-side * gam);
     V3 left_local = {-sd.s * sg.c, sd.c * sg.c, sg.s};
+    wheel_axis_local[i] = left_local;
 
     SimWheelIn win;
     win.hub = c.pos + r_hub_w;
@@ -262,8 +264,17 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     }
   }
 
-  // 3. Implicit driveline + brakes + wheel spin solve using wout[i].torque & torque_slope
+  // 3. Record internal rotor angular momentum (wheels + engine crank/flywheel) before driveline step
+  V3 H_rot0 = {s.engine_spin_dir * s.engine_inertia * c.engine_omega, 0.0, 0.0};
+  for (int i = 0; i < WHEELS; i++) H_rot0 += wheel_axis_local[i] * (s.axle[i >> 1].wheel_inertia * c.spin[i]);
+
+  // Implicit driveline + brakes + wheel spin solve using wout[i].torque & torque_slope
   drive_step(s, c, inp, h);
+
+  V3 H_rot1 = {s.engine_spin_dir * s.engine_inertia * c.engine_omega, 0.0, 0.0};
+  for (int i = 0; i < WHEELS; i++) H_rot1 += wheel_axis_local[i] * (s.axle[i >> 1].wheel_inertia * c.spin[i]);
+  V3 dH_rot = (H_rot1 - H_rot0) * (1.0 / h);
+  V3 H_rot_mid = (H_rot0 + H_rot1) * 0.5;
 
   // 4. Suspension elastic + ARB + geometric link forces + locally implicit damper
   f64 f_arb[WHEELS];
@@ -416,11 +427,15 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
       V3 r_cp_b = in(m, c.wout[i].at - c.pos);
       M_b += cross(r_cp_b, {fb_tyre[i].x, fb_tyre[i].y, 0.0});
       M_b += in(m, c.wout[i].moment);
+      // Include rolling-resistance couple about wheel axle (omitted from wout.moment per sim.h)
+      f64 r_l = c.wout[i].radius > 0.05 ? c.wout[i].radius : ax.tyre_radius;
+      f64 my_rr = c.wout[i].torque + r_l * c.wout[i].fx;
+      M_b += wheel_axis_local[i] * my_rr;
     }
   }
 
-  // Engine longitudinal reaction torque (roll kick when blipping a longitudinal engine)
-  M_b.x -= 0.15 * c.engine_torque;
+  // Exact angular momentum reaction of spinning wheels + engine flywheel: M_body = M_ext - dH_rot/dt - omega x H_rot
+  M_b -= dH_rot;
 
   // 8. Chassis acceleration in body frame: total mass in XY, sprung mass in Z; sprung Ixx/Iyy + total Izz
   V3 a_b;
@@ -428,11 +443,11 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   a_b.y = g_b.y + F_b.y / c.mass;
   a_b.z = g_b.z + F_b.z / c.sprung_mass;
 
-  // Midpoint gyroscopic update for angular velocity in body frame
+  // Midpoint gyroscopic update including spinning rotors (wheels + crank/flywheel)
   V3 I_s = {1.0 / c.inv_inertia_sprung.x, 1.0 / c.inv_inertia_sprung.y, 1.0 / c.inv_inertia_sprung.z};
-  V3 alpha1 = each(M_b - cross(om_b, each(I_s, om_b)), c.inv_inertia_sprung);
+  V3 alpha1 = each(M_b - cross(om_b, each(I_s, om_b) + H_rot_mid), c.inv_inertia_sprung);
   V3 om_mid = om_b + alpha1 * (0.5 * h);
-  V3 alpha_b = each(M_b - cross(om_mid, each(I_s, om_mid)), c.inv_inertia_sprung);
+  V3 alpha_b = each(M_b - cross(om_mid, each(I_s, om_mid) + H_rot_mid), c.inv_inertia_sprung);
 
   // Two-way inertial coupling: subtract mount vertical acceleration from unsprung travel_speed
   for (int i = 0; i < WHEELS; i++) {
@@ -494,10 +509,27 @@ void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBod
 }
 
 void car_from_body(const CarSpec &s, CarState &c, const SimInput &in, const SimBody &b) {
-  (void)s;
   c.hit = max(c.hit, b.hit);
   c.scrape = max(c.scrape, b.scrape);
   if ((int)in.mode == 1 || (int)in.mode == 3) {
+    // A knock changes the chassis velocity/pose, not the wheels' world vertical motion:
+    // subtract each mount's vertical jump so suspension absorbs the impact rather than dragging wheels for free.
+    V3 dv_w = b.vel - c.vel;
+    V3 dom_w = b.omega - c.omega;
+    V3 dp_w = b.pos - c.pos;
+    if (dot(dv_w, dv_w) + dot(dom_w, dom_w) + dot(dp_w, dp_w) > 0.0) {
+      M3 m = axes(c.q);
+      for (int i = 0; i < WHEELS; i++) {
+        int a = i >> 1;
+        f64 side = (i & 1) ? -1.0 : 1.0;
+        V3 rm_w = out(m, {s.axle[a].x - c.cm.x, side * 0.5 * s.axle[a].track - c.cm.y, 0.0});
+        f64 dv_mz = dot(dv_w + cross(dom_w, rm_w), m.z);
+        f64 dp_mz = dot(dp_w, m.z);
+        c.travel_speed[i] -= dv_mz;
+        f64 lo = s.axle[a].travel_droop - 0.015, hi = s.axle[a].travel_bump + 0.015;
+        c.travel[i] = clamp(c.travel[i] - dp_mz, lo, hi);
+      }
+    }
     c.pos = b.pos;
     c.q = unit(b.q);
     c.vel = b.vel;
