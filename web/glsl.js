@@ -27,6 +27,8 @@ layout(std140) uniform Frame {
 };
 `;
 export const COMMON = `
+// tone of grass, the same for the blades (grass.js) and for the ground they stand on, or one would see where the blades begin
+vec3 turf(vec3 c) { return mix(vec3(1.0), vec3(1.0, 1.0, 1.16), smoothstep(-0.05, 0.015, c.g - max(c.r * 0.93, c.b * 1.15)) * smoothstep(0.84, 0.68, c.b / max(c.g, 1e-3))); }
 float sq(float x) { return x * x; } float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
