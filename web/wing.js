@@ -26,4 +26,40 @@ export function wing(T, corner, I) {
     if (!last || i === row.length - 1) { const [a,b,c,d,e,f] = profile.map(([u,v]) => corner([x+u,y+v,z], [0,0,last ? 1 : -1], 0xff28292c, u, v)); I.push(a,b,c,a,c,f,c,d,e,c,e,f); }
     last = ring;
   }
+  // A return on the upper edge of each end plate. The chord is measured at
+  // the ends of the flap, not on the centreline (some wings sweep forward).
+  for (const tip of [row[0],row.at(-1)]) {
+    // The last sample can be up to 4 cm inboard. Walk to the actual end.
+    let [x,y,z] = tip;
+    for (let step = 0.02; step > 0.0005; step *= 0.5) {
+      const p = section(z+Math.sign(z)*step);
+      if (p && Math.abs(p[0]-x) < step && Math.abs(p[1]-y) < step) [x,y,z] = p;
+    }
+    let front = 0, slope = 0;
+    for (const [i,j] of edges) {
+      const t = (z - T[i+2])/(T[j+2]-T[i+2]); if (t < 0 || t > 1) continue;
+      const u = T[i] + t*(T[j]-T[i]) - x, v = T[i+1] + t*(T[j+1]-T[i+1]) - y;
+      if (u > front && u < 0.49 && Math.abs(v) < 0.115) { front = u; slope = v/u; }
+    }
+    if (front < 0.15) continue;
+    const side = Math.sign(z), s = z-side*0.003;
+    const mark = (u,v,w) => [x+u*front, y+slope*u*front+v, s-side*w, v];
+    const face = (a,b,c,d,col) => { const put = ([x,y,z,v]) => corner([x,y,z], [0,0,0], col, 0, v);
+      const i = put(a), j = put(b), k = put(c), l = put(d); I.push(i,j,k,k,j,l); };
+    let prev;
+    for (const [u,h] of [[0,0.019],[0.015,0.043],[0.055,0.059],[0.14,0.066],[0.5,0.061],[0.76,0.049],[0.91,0.033],[0.99,0.013],[1,0.003]]) {
+      const b = Math.min(0.017,h*0.36), ring = [mark(u,-0.012,0),mark(u,h,0),mark(u,h,0.008),mark(u,h-0.005,b),mark(u,h-0.011,b),mark(u,h-0.008,0.008),mark(u,-0.012,0.008)];
+      if (prev) for (let j = 0; j < ring.length; j++) {
+        const k = (j+1)%ring.length;
+        face(prev[j],prev[k],ring[j],ring[k],j === 1 || j === 2 ? 0xff70757a : j === 3 ? 0xff484f55 : 0xff1b1f26);
+      }
+      if (!prev || u === 1) face(ring[0],ring[1],ring[6],ring[2],0xff27292b);
+      prev = ring;
+    }
+    // Adjustment bolts with a dark washer on the inner face.
+    for (const u of [0.14,0.45,0.75]) for (const r of [0.014,0.008]) {
+      const at = a => mark(u + r*Math.cos(a)/front, 0.021+r*Math.sin(a), r > 0.01 ? 0.009 : 0.011);
+      for (let i = 0; i < 3; i++) face(at(i*Math.PI/4),at(-i*Math.PI/4),at((i+1)*Math.PI/4),at(-(i+1)*Math.PI/4),r > 0.01 ? 0xff080809 : 0xffd0c8b9);
+    }
+  }
 }
