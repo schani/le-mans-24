@@ -224,9 +224,9 @@ static void init_common_gt(CarSpec &s) {
   s.handbrake_torque = 3200.0;
   s.rotor_cap[0] = 4300.0; s.rotor_cap[1] = 3400.0; // ~9.5 / 7.5 kg cast iron * 450 J/(kg K)
   s.rotor_area[0] = 0.24;  s.rotor_area[1] = 0.20;
-  s.rotor_h0[0] = 15.0;    s.rotor_h0[1] = 14.0;
-  s.rotor_hv[0] = 6.5;     s.rotor_hv[1] = 5.5;
-  s.rotor_hw[0] = 2.8;     s.rotor_hw[1] = 2.4;
+  s.rotor_h0[0] = 14.0;    s.rotor_h0[1] = 13.0;
+  s.rotor_hv[0] = 2.8;     s.rotor_hv[1] = 2.4;  // Limpert vented iron rotor (~120-140 W/m^2K @ 200 km/h)
+  s.rotor_hw[0] = 1.2;     s.rotor_hw[1] = 1.0;
   s.rotor_emissivity = 0.68;
 
   // Reasonable suspension kinematics defaults
@@ -705,11 +705,11 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     // 1999 Audi R8R / R8C: 900 kg, 2.74 m WB, 3.6L TT V8 ~610 bhp (455 kW) / 700 Nm
     setup_proto_modern(s, 900, 2.740, 1.64, 1.60, -0.14, 455, 700, 7400, 6200, true, 1.80, 2.55, 0.38, 0.50, 6, trim);
   } else if (starts_ci(name, name_len, "panoz44") || starts_ci(name, name_len, "panoz45")) {
-    // 1998 Panoz Esperante GTR-1: 960 kg, 2.70 m WB, front-mid 6.0L Ford V8 ~600 bhp (447 kW) / 680 Nm
-    setup_proto_modern(s, 960, 2.700, 1.62, 1.58, +0.06, 447, 680, 7200, 6200, false, 1.60, 2.30, 0.39, 0.49, 6, trim);
+    // 1998 Panoz Esperante GTR-1: 960 kg, 2.70 m WB, front-mid 6.0L Ford V8 ~600 bhp (447 kW) / 680 Nm, ~50/50 F/R
+    setup_proto_modern(s, 960, 2.700, 1.62, 1.58, 0.00, 447, 680, 7200, 6200, false, 1.60, 2.30, 0.39, 0.49, 6, trim);
   } else if (starts_ci(name, name_len, "panoz")) {
-    // 1999 Panoz LMP-1 Roadster S: 900 kg, 2.72 m WB, front-mid 6.0L Ford V8 ~600 bhp (447 kW) / 680 Nm
-    setup_proto_modern(s, 900, 2.720, 1.66, 1.60, +0.06, 447, 680, 7200, 6200, false, 1.75, 2.50, 0.39, 0.50, 6, trim);
+    // 1999 Panoz LMP-1 Roadster S: 900 kg, 2.72 m WB, front-mid 6.0L Ford V8 behind front axle (~49/51 F/R), ~600 bhp / 680 Nm
+    setup_proto_modern(s, 900, 2.720, 1.66, 1.60, -0.04, 447, 680, 7200, 6200, false, 1.75, 2.50, 0.39, 0.50, 6, trim);
   } else if (starts_ci(name, name_len, "ferrari") || starts_ci(name, name_len, "pilot")) {
     // 1998-99 Ferrari 333 SP: 900 kg, 2.75 m WB, 4.0L NA V12 ~640 bhp (477 kW) @ 11000 rpm / 450 Nm
     setup_proto_modern(s, 900, 2.750, 1.64, 1.60, -0.15, 477, 450, 11200, 10600, false, 1.75, 2.50, 0.40, 0.51, 5, trim);

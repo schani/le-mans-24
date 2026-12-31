@@ -317,11 +317,16 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
       f64 r_tot = abs(drive_gear_ratio(s, c.gear)) * s.final_drive;
       f64 w_w = (s.drive_layout == DRIVE_FWD) ? 0.5 * (c.spin[0] + c.spin[1]) : 0.5 * (c.spin[2] + c.spin[3]);
       f64 wheel_rpm = abs(w_w) * r_tot * (30.0 / PI);
-      if (wheel_rpm < idle_rpm * 1.4) {
-        // Progressive launch engagement as engine revs above idle with throttle
-        f64 launch_eng = smooth(idle_rpm * 1.05, idle_rpm * 2.6, rpm) * smooth(0.02, 0.25, thr);
-        if (brk > 0.2 && thr < 0.05) launch_eng = 0.0;
-        clutch_pedal = max(clutch_pedal, 1.0 - launch_eng);
+      f64 launch_hi = clamp(0.62 * s.rpm_redline, idle_rpm * 2.0, 4800.0);
+      f64 launch_lo = clamp(0.42 * s.rpm_redline, idle_rpm * 1.3, 3000.0);
+      if (wheel_rpm < launch_hi * 0.95) {
+        // Race standing launch: let engine rev into torque/boost band before biting, avoid bogging
+        f64 bite = smooth(launch_lo, launch_hi, rpm) * smooth(0.02, 0.20, thr);
+        if (brk > 0.2 && thr < 0.05) bite = 0.0;
+        // Blend smoothly to full lock as wheel speed catches up to engine speed
+        f64 catchup = smooth(launch_lo * 0.75, launch_hi * 0.95, wheel_rpm);
+        f64 eng = max(bite, catchup * smooth(0.02, 0.15, thr));
+        clutch_pedal = max(clutch_pedal, 1.0 - eng);
       }
     }
   }
@@ -391,14 +396,33 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
     c.fuel = max(0.0, c.fuel - dm);
   }
 
-  // Brake torque requests per corner (bias + thermal pad mu + optional ABS)
+  // Brake torque requests per corner (bias + thermal pad mu + optional ABS + optional ESP yaw stability)
   f64 t_brk_req[WHEELS];
   c.abs_act = 0.0;
+  f64 esp_brk[WHEELS] = {};
+  if (in.stability > 0.05) {
+    M3 m = axes(c.q);
+    V3 vb = ::in(m, c.vel);
+    V3 omb = ::in(m, c.omega);
+    if (vb.x > 8.0) {
+      f64 L = max(0.5, s.axle[0].x - s.axle[1].x);
+      f64 yaw_ref = (vb.x * tan(clamp(c.steer_avg, -0.7, 0.7))) / (L + 0.0012 * vb.x * vb.x);
+      f64 yaw_err = omb.z - yaw_ref;
+      f64 beta = atan2(vb.y, vb.x);
+      // Oversteer: yaw rate exceeds reference in spin direction -> brake outer front wheel
+      if (abs(yaw_err) > 0.18 || abs(beta) > 0.12) {
+        f64 mag = clamp((abs(yaw_err) - 0.15) * 1.4 + max(0.0, abs(beta) - 0.10) * 2.5, 0.0, 1.0) * in.stability;
+        f64 t_esp = mag * 0.35 * s.brake_bias * s.brake_max_torque;
+        if (yaw_err > 0.0) esp_brk[1] = t_esp; // spinning left -> brake front-right
+        else               esp_brk[0] = t_esp; // spinning right -> brake front-left
+      }
+    }
+  }
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     f64 bias = (a == 0) ? s.brake_bias : (1.0 - s.brake_bias);
     f64 mu_f = brake_mu_factor(s.brake_mat, c.brake_temp[i]);
-    f64 req = brk * 0.5 * bias * s.brake_max_torque * mu_f;
+    f64 req = (brk * 0.5 * bias * s.brake_max_torque + esp_brk[i]) * mu_f;
     if (a == 1) req += hb * 0.5 * s.handbrake_torque * mu_f;
     if (in.abs > 0.05 && brk > 0.1 && c.wout[i].touching && length(c.vel) > 3.0) {
       f64 slip_lim = mix(-0.18, -0.09, in.abs);
