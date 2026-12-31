@@ -234,4 +234,189 @@ const resC = await runScenario({ iniText: prIni, maxSteps: 60, driver: () => ({ 
 const pCarC = resC.sim.cars[resC.bridge.meta.find(m => m.isPlayer).slot];
 check(resC.bridge.meta.length === 6 && pCarC.speed > 10, 'practice', `cars=${resC.bridge.meta.length} speed=${(pCarC.speed * 3.6).toFixed(1)} km/h`);
 
+// ---- 3. Scenario D: Player pit stops & human-proof edge cases on Suzuka Short
+// Verifies Original-matching crew messages, crew sounds, tyre/fuel/damage service, pit-lane lap counting (1->2),
+// plus wrong-place stop (no Pit Menu input), drive-through without stopping, and early exit before pit-exit gate.
+if (simWasmPath) {
+  const pitIniText = '[LeMans24 - RC1]\nm_skipUI 1\nm_raceType 2\nm_raceLaps 2\nm_aiCars 1\nm_gridPosition 1\nm_difficultyLevel 2\nm_secondsIntoDay 41400\nm_track1Path tracks/suzuka_s\nm_track1ModelName suzuka_s\nm_carPath cars/porsche64\nm_carModelName porsche64\n# sim new\n# aids auto\n';
+  const pitIni = parseIni(pitIniText);
+  const pitBundle = await simData.preload(pitIni.trackPath, pitIni.trackModel, pitIni.carModel);
+  const isSndPlaying = (e, snd) => {
+    if ((snd >>> 24) !== 0x8c) return false;
+    const vt = e.r32(snd); if ((vt >>> 24) !== 0x8c) return false;
+    const fn = e.r32(vt + 0x30); if ((fn >>> 24) !== 0x8c) return false;
+    const entry = e.x.entry.value >> 2, spPtr = e.x.spPtr() >> 2, savedSp = e.u32[spPtr];
+    e.u32[entry + 4] = snd; e.u32[entry + 15] = (savedSp - 256) & ~15;
+    e.x.callFn(fn); e.u32[spPtr] = savedSp;
+    return (e.u32[entry] & 0xff) !== 0;
+  };
+  const drivePts = (c, pts, wrap, startIdx, vTgt) => {
+    let best = startIdx, bestD = 1e18;
+    const end = wrap ? pts.length : Math.min(pts.length, startIdx + 10);
+    for (let i = wrap ? 0 : startIdx; i < end; i++) {
+      const d = (pts[i][0] - c.pos[0]) ** 2 + (pts[i][1] - c.pos[1]) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    const n = pts.length, la = wrap ? Math.max(2, Math.min(7, Math.round(c.speed / 11))) : 2;
+    const tgt = wrap ? pts[(best + la) % n] : pts[Math.min(best + la, n - 1)];
+    const h = Math.atan2(2 * (c.q[1] * c.q[2] + c.q[0] * c.q[3]), 1 - 2 * (c.q[2] * c.q[2] + c.q[3] * c.q[3]));
+    let err = (Math.atan2(tgt[1] - c.pos[1], tgt[0] - c.pos[0]) - h + Math.PI) % (2 * Math.PI);
+    if (err < 0) err += 2 * Math.PI; err -= Math.PI;
+    let vCap = vTgt;
+    if (wrap) {
+      for (let k = 1; k <= 8; k++) {
+        const p0 = pts[(best + k - 1) % n], p1 = pts[(best + k) % n], p2 = pts[(best + k + 1) % n];
+        const ax = p1[0] - p0[0], ay = p1[1] - p0[1], bx = p2[0] - p1[0], by = p2[1] - p1[1];
+        const la1 = Math.hypot(ax, ay) || 1, lb1 = Math.hypot(bx, by) || 1;
+        const kappa = Math.abs(ax * by - ay * bx) / (la1 * lb1 * 0.5 * (la1 + lb1));
+        if (kappa > 0.002) vCap = Math.min(vCap, Math.sqrt(11.0 / kappa));
+      }
+    }
+    return { best, steer: Math.max(-1, Math.min(1, err * 2.4)), throttle: c.speed < vCap ? 0.95 : 0, brake: c.speed > vCap + 2.5 ? Math.min(1, (c.speed - vCap) / 10) : 0, handbrake: 0, device: DEVICE.GAMEPAD };
+  };
+
+  async function runPitCase(mode) {
+    const sim = await makeSim();
+    const bridge = new Bridge({ sim, bundle: pitBundle, ini: pitIni });
+    class Stop extends Error {}
+    let steps = 0, greenStep = 0, pitPhase = 0, pitI = 0, pitEnterStep = 0, pitExitStep = 0;
+    let mainPts = [], pitPts = [], pm = null, prevLap = -1, prevMsg = '';
+    let padOut = { buttons: 0, rt: 0, lt: 0, x: 128, y: 128 };
+    const msgs = [];
+    let lap2InPit = false, lap2X = 0, airSnd = false, fuelSnd = false, fuelStop = false, fuelBefore = 0, dcTyreAfter = -1, dmgAfter = -1, earlyPlaced = false, fastSkip = 0;
+
+    const e = await new Engine({
+      wasm, disc, sinTable, overrides: { '/LEMANS.INI': new TextEncoder().encode(pitIniText) }, log: () => {},
+      pad: () => padOut,
+      step(game) {
+        if (!bridge.attached) {
+          if (!bridge.attach(e, game)) return;
+          pm = bridge.meta.find(m => m.isPlayer);
+          const LINES = 0x8c1f6bb8, n = e.r32(LINES + 0x10), p = e.r32(LINES + 0x20) >>> 0, m = e.r32(e.r32(LINES + 0x30) >>> 0);
+          for (let i = 0; i < m; i++) mainPts.push([e.rf(p + i * 80 + 4), e.rf(p + i * 80 + 8), e.rf(p + i * 80 + 12)]);
+          const rawPit = []; for (let i = m; i < n; i++) rawPit.push([e.rf(p + i * 80 + 4), e.rf(p + i * 80 + 8), e.rf(p + i * 80 + 12)]);
+          pitPts = [...rawPit.slice(12), ...rawPit.slice(0, 12)];
+          sim.service(pm.slot, (sim.cars[pm.slot].fuel_max || 75) * 0.45, 1);
+          return;
+        }
+        steps++;
+        bridge.syncCarPtrs(e);
+        const c = sim.cars[pm.slot], started = e.r8(bridge.race + 0x98) !== 0;
+        if (started && !greenStep) greenStep = steps;
+
+        const pCar = pm.carPtr, lap = e.r32(pCar + 0x164) | 0, cpIdx = e.r32(pCar + 0x168) | 0, inPit = e.r8(pCar + 0x50);
+        const hud = e.r32(pCar + 0x74), menuClosed = (hud >>> 24) === 0x8c ? e.r8(hud + 0x354) : -1;
+        let msg = ''; if ((hud >>> 24) === 0x8c) { try { msg = e.str(hud + 0x40); } catch {} }
+        if (msg && msg !== prevMsg) { msgs.push(msg); prevMsg = msg; }
+        if (lap === 2 && prevLap === 1) { lap2InPit = inPit !== 0; lap2X = c.pos[0]; }
+        prevLap = lap;
+
+        if (inPit && !pitEnterStep) {
+          pitEnterStep = steps; fuelBefore = c.fuel;
+          e.w32(pCar + 0x1f4, e.r32(pCar + 0x1f4) | 2); // front bodywork damage to verify repair
+        }
+        if (pitEnterStep && !inPit && !pitExitStep) pitExitStep = steps;
+
+        const pitSnd = e.r32(0x8c27a238);
+        if ((pitSnd >>> 24) === 0x8c) {
+          if (isSndPlaying(e, e.r32(pitSnd + 4))) airSnd = true;
+          const rp = isSndPlaying(e, e.r32(pitSnd));
+          if (rp) fuelSnd = true;
+          if (fuelSnd && !rp && pm.pitServiced) fuelStop = true;
+        }
+
+        // For the 3 edge-case modes, fast-forward through CP 1 -> CP 2 once Lap 1 starts so tests stay snappy
+        if (mode !== 'full' && started && lap === 1 && pitPhase === 0) {
+          if (cpIdx === 0 && fastSkip === 0 && steps > greenStep + 20) {
+            fastSkip = 1; const ln = sim.line(350, -160, 0); sim.place(pm.slot, ln.x, ln.y, ln.z, ln.heading, 38);
+          } else if (cpIdx === 1 && fastSkip === 1) {
+            fastSkip = 2; const ln = sim.line(-295, -126, 0); sim.place(pm.slot, ln.x, ln.y, ln.z, ln.heading, 34);
+          }
+        }
+
+        if (started && pitPhase === 0 && lap === 1 && cpIdx === 2 && Math.hypot(c.pos[0] - pitPts[0][0], c.pos[1] - pitPts[0][1]) < 48) {
+          pitPhase = 1; pitI = 0;
+        }
+
+        const boxX = e.rf(pCar + 0xa8), boxY = e.rf(pCar + 0xac), dBox = Math.hypot(c.pos[0] - boxX, c.pos[1] - boxY);
+        let raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, device: DEVICE.GAMEPAD };
+        padOut = { buttons: 0, rt: 0, lt: 0, x: 128, y: 128 };
+        if (!started) {
+          raw = { steer: 0, throttle: 0.4, brake: 0, handbrake: 0, device: DEVICE.GAMEPAD };
+        } else if (pitPhase === 1) {
+          const d = drivePts(c, pitPts, false, pitI, 16);
+          pitI = d.best; raw = d;
+          if (mode === 'full' && inPit) {
+            const dt = steps - pitEnterStep;
+            if (dt >= 15 && dt <= 18) padOut.buttons = 1 << 6; // Left -> Hard Slicks
+            if (dt >= 28 && dt <= 31) padOut.buttons = 1 << 4; // Up -> OK
+            if (dt >= 40 && dt <= 43) padOut.buttons = 1 << 2; // A -> Confirm
+            if (!pm.pitServiced && dBox < 24) raw = { steer: d.steer, throttle: 0, brake: 1, handbrake: 0, device: DEVICE.GAMEPAD };
+          } else if (mode === 'wrong-place' && inPit) {
+            if (!pm.pitServiced && dBox > 65 && dBox < 90) raw = { steer: d.steer, throttle: 0, brake: 1, handbrake: 0, device: DEVICE.GAMEPAD };
+          } else if (mode === 'early-exit' && inPit) {
+            if (!earlyPlaced && steps > pitEnterStep + 90) {
+              earlyPlaced = true; const ln = sim.line(-180, 6, 0); sim.place(pm.slot, ln.x, ln.y, ln.z, ln.heading, 15);
+            }
+            if (earlyPlaced) raw = drivePts(c, mainPts, true, 0, 52);
+          }
+          if (pitExitStep && steps > pitExitStep + 10) pitPhase = 2;
+        } else {
+          raw = drivePts(c, mainPts, true, 0, 58);
+        }
+
+        for (let k = 0; k < 4; k++) bridge.step120(e, game, raw);
+        bridge.applyToEngine(e, game);
+        if (pm.pitServiced && dcTyreAfter < 0) { dcTyreAfter = e.r32(pm.cp + 0x48c) | 0; dmgAfter = e.r32(pm.carPtr + 0x1f4) & 0x1e; }
+
+        if ((pitExitStep && lap >= 2 && steps > pitExitStep + 60) || steps >= 4500) {
+          throw Object.assign(new Stop(), {
+            result: {
+              lap, inPit, vt: e.r32(pm.carPtr), menuClosed, trkMode: e.r32(e.r32(pm.carPtr + 0x2c) + 0x20),
+              kmh: c.speed * 3.6, fuelBefore, fuelAfter: c.fuel, dcTyreAfter, dmgAfter,
+              lap2InPit, lap2X, airSnd, fuelSnd, fuelStop, msgs,
+            },
+          });
+        }
+      },
+    }).init();
+    e.device.rtc = 0x5bf0c7e5;
+    try { e.run(); } catch (x) { if (x instanceof Stop) return x.result; throw x; }
+  }
+
+  const rFull = await runPitCase('full');
+  const fullMsgs = rFull.msgs.includes('CHANGING TIRES') && rFull.msgs.includes('REFUELING') && rFull.msgs.includes('PIT COMPLETED');
+  check(
+    fullMsgs && rFull.airSnd && rFull.fuelSnd && rFull.fuelStop && rFull.lap === 2 && rFull.lap2InPit && Math.abs(rFull.lap2X + 98) < 5 &&
+    rFull.fuelAfter > 70 && rFull.dcTyreAfter === 1 && rFull.dmgAfter === 0 && rFull.vt === 0x8c1e8e68 && rFull.inPit === 0 && rFull.menuClosed === 1 && rFull.trkMode === 0 && rFull.kmh > 75,
+    'pit-stop-full-suzuka-s',
+    `lap=${rFull.lap}(inPit=${rFull.lap2InPit} x=${rFull.lap2X.toFixed(1)}) fuel=${rFull.fuelBefore.toFixed(1)}->${rFull.fuelAfter.toFixed(1)}kg tyre=${rFull.dcTyreAfter} dmg=${rFull.dmgAfter} snd=${rFull.airSnd}/${rFull.fuelSnd}/${rFull.fuelStop} exit=${rFull.kmh.toFixed(0)}km/h`,
+  );
+
+  const rWrong = await runPitCase('wrong-place');
+  const wrongMsgs = rWrong.msgs.includes('CHANGING TIRES') && rWrong.msgs.includes('REFUELING') && rWrong.msgs.includes('PIT COMPLETED');
+  check(
+    wrongMsgs && rWrong.airSnd && rWrong.fuelSnd && rWrong.fuelStop && rWrong.lap === 2 && rWrong.lap2InPit &&
+    rWrong.fuelAfter > 70 && rWrong.vt === 0x8c1e8e68 && rWrong.inPit === 0 && rWrong.menuClosed === 1 && rWrong.trkMode === 0 && rWrong.kmh > 75,
+    'pit-stop-wrong-place',
+    `lap=${rWrong.lap} fuel=${rWrong.fuelBefore.toFixed(1)}->${rWrong.fuelAfter.toFixed(1)}kg menu=${rWrong.menuClosed} exit=${rWrong.kmh.toFixed(0)}km/h`,
+  );
+
+  const rThru = await runPitCase('drive-through');
+  check(
+    rThru.lap === 2 && rThru.lap2InPit && !rThru.msgs.includes('CHANGING TIRES') && rThru.vt === 0x8c1e8e68 &&
+    rThru.inPit === 0 && rThru.menuClosed === 1 && rThru.trkMode === 0 && rThru.kmh > 75,
+    'pit-drive-through',
+    `lap=${rThru.lap}(inPit=${rThru.lap2InPit}) menu=${rThru.menuClosed} trkMode=${rThru.trkMode} exit=${rThru.kmh.toFixed(0)}km/h`,
+  );
+
+  const rEarly = await runPitCase('early-exit');
+  check(
+    rEarly.lap === 2 && !rEarly.lap2InPit && rEarly.vt === 0x8c1e8e68 &&
+    rEarly.inPit === 0 && rEarly.menuClosed === 1 && rEarly.trkMode === 0 && rEarly.kmh > 90,
+    'pit-early-exit',
+    `lap=${rEarly.lap}(inPit=${rEarly.lap2InPit}) menu=${rEarly.menuClosed} trkMode=${rEarly.trkMode} exit=${rEarly.kmh.toFixed(0)}km/h`,
+  );
+}
+
 process.exit(fail ? 1 : 0);
