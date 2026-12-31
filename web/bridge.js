@@ -51,24 +51,31 @@ export class Hands {
       const vx = car.speed_own[0], vy = car.speed_own[1], v = Math.max(0, vx), r = car.omega_own[2];
       const mu = 0.5 * ((car.wheel[0].grip || 1.35) + (car.wheel[1].grip || 1.35));
       const mass = car.mass > 200 ? car.mass : 1250;
-      const ayMax = 0.95 * mu * (9.81 + Math.max(0, car.downforce_front) / (0.45 * mass));
-      const dEnv = clamp(Math.atan(L * ayMax / (v * v + 36)) + 0.14, 0.06, dMax);
-      const gamma = dev === DEVICE.GAMEPAD ? 2.0 : 1.0;
+      const ayMax = 0.92 * mu * (9.81 + Math.max(0, car.downforce_front) / (0.45 * mass));
+      // Speed- & grip-aware rack envelope: Ackermann + speed-tapered slip margin (never leaks full lock at high speed)
+      const alphaMargin = 0.105 / (1 + v / 50);
+      const dEnv = clamp(Math.atan(L * ayMax / (v * v + 18)) + alphaMargin, 0.035, dMax);
+      const dCap = clamp(dEnv * (1 + (1 - sSpeed) * 0.75), 0.035, dMax);
+      const gamma = dev === DEVICE.GAMEPAD ? 1.5 : 1.0;
       const u = Math.sign(x) * Math.abs(x) ** gamma;
-      const dCmd = u * (dMax + (dEnv - dMax) * sSpeed);
+      const dCmd = u * dCap;
 
       let dCs = 0;
       if (v > 5 && sCs > 0) {
         const beta = Math.atan2(vy, Math.max(vx, 5));
-        const betaEff = Math.abs(beta) > 0.02 ? beta - Math.sign(beta) * 0.02 : 0;
-        const rRef = (vx / (L * (1 + 0.0012 * vx * vx))) * dCmd;
-        dCs = sCs * clamp(0.75 * betaEff + 0.12 * (rRef - r), -dMax, dMax);
+        const betaEff = Math.abs(beta) > 0.025 ? beta - Math.sign(beta) * 0.025 : 0;
+        const rRef = (vx / (L * (1 + 0.00022 * vx * vx))) * dCmd;
+        // Only oppose excess yaw in the direction of oversteer (r - rRef matching oversteer), never fight clean turn-in
+        const yawErr = rRef - r;
+        dCs = sCs * clamp(0.85 * betaEff + 0.11 * yawErr, -dMax, dMax);
       }
       const target = clamp(dCmd + dCs, -dMax, dMax);
-      const vFrac = Math.min(1, v / 60);
-      const rIn = dev === DEVICE.KEYBOARD ? 2.6 - 1.5 * vFrac : 4.5 - 2.7 * vFrac;
-      const fast = Math.abs(target) < Math.abs(this.delta) || target * this.delta < 0 || (target - this.delta) * dCs > 0;
-      const rate = fast ? rIn * 1.8 : rIn;
+      // Scale steering rate with dCap so taps stay calm at 280 km/h and direct at 60 km/h; countersteer moves quickly
+      const tauIn = dev === DEVICE.KEYBOARD ? 0.22 : 0.085;
+      const rIn = Math.max(0.22, dCap / tauIn);
+      const isCs = Math.abs(dCs) > 0.02 && (target - this.delta) * dCs > 0;
+      const fast = Math.abs(target) < Math.abs(this.delta) || target * this.delta < 0;
+      const rate = isCs ? Math.max(rIn * 2.5, 2.2) : fast ? rIn * 2.0 : rIn;
       this.delta += clamp(target - this.delta, -rate * DT, rate * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);
     }
