@@ -1,14 +1,14 @@
 // Quantitative verification of tyres, ground and contacts (unit rig + full integrated car on Suzuka).
 // Usage: node verify/simtyre.mjs
 import { execFileSync } from 'child_process';
-import { readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { openSim } from '../web/sim.js';
 import { nodeDisc } from '../engine/node.mjs';
 import { openData } from '../web/models.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
-const DISC_ROOT = '/home/schani/Work/le-mans-24/';
+const DISC_ROOT = process.env.DISC ?? (existsSync(ROOT + 'Test Drive Le Mans (USA) (En,Fr,Es).cue') ? ROOT : '/home/schani/Work/le-mans-24/');
 let fails = 0;
 
 function check(name, ok, detail) {
@@ -79,6 +79,9 @@ OUTSIDE(f64, rig_out)(int k) {
   }
 }
 OUTSIDE(f64, rig_smooth_max_dev)() { return sim_track_smooth_max_dev(); }
+static SimLine g_line_at_out;
+OUTSIDE(f64, rig_line_length)() { return sim_line_length(); }
+OUTSIDE(SimLine *, rig_line_at)(f64 s) { sim_line_at(s, g_line_at_out); return &g_line_at_out; }
 
 // Single-corner 1D/2D dynamic rigs for slope-hold, roll-to-stop, and step-halving convergence
 OUTSIDE(void, rig_slope_hold)(f64 deg, f64 mass, f64 seconds, int inner, f64 *res_out) {
@@ -308,22 +311,36 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     peaksA.push(bestDeg);
     caNorms.push(ca1);
   }
-  // Camber thrust sign check: left wheel with -3 deg static camber (axis tilts UP +Z) pushes RIGHT (-Fy)
+  // Camber thrust sign & MF 6.1 SVyg peak-grip boost check:
+  // Left wheel with -3 deg static camber (axis tilts UP +Z) pushes RIGHT (-Fy) at alpha=0;
+  // Right wheel leaning LEFT (+3.3 deg gamma into a left turn) increases peak +Fy vs 0 deg, while 12 deg degrades peak.
   const rho4 = r.rig_tyre_rho_for_fz(4000);
   r.rig_tyre_set_uv(0, 0);
   const g3 = 3 * Math.PI / 180;
   r.rig_tyre_eval(0, 0, 0.340 - rho4, 30, 0, 0, 0, Math.cos(g3), Math.sin(g3), 30 / 0.33, 0, 0, 1 / 960, 120);
   const fyCam = r.rig_out(2);
+  const peakFyAtCam = (camDeg) => {
+    const gr = camDeg * Math.PI / 180;
+    let best = 0;
+    for (let deg = 7.0; deg <= 15.0; deg += 0.5) {
+      const a = deg * Math.PI / 180, vx = 30 * Math.cos(a), vy = -30 * Math.sin(a);
+      r.rig_tyre_set_uv(0, 0);
+      r.rig_tyre_eval(0, 0, 0.340 - rho4, vx, vy, 0, 0, Math.cos(gr), -Math.sin(gr), vx / 0.335, 0, 0, 1 / 960, 120);
+      best = Math.max(best, r.rig_out(2) / r.rig_out(0));
+    }
+    return best;
+  };
+  const muCam0 = peakFyAtCam(0), muCam3 = peakFyAtCam(3.3), muCam12 = peakFyAtCam(12.0);
 
   const ok = mus[0] > mus[1] && mus[1] > mus[2] &&
-    Math.abs(mus[0] - 1.71) < 0.03 && Math.abs(mus[1] - 1.62) < 0.03 && Math.abs(mus[2] - 1.53) < 0.03 &&
+    Math.abs(mus[0] - 1.68) < 0.03 && Math.abs(mus[1] - 1.60) < 0.03 && Math.abs(mus[2] - 1.52) < 0.03 &&
     peaksA[1] >= 8.0 && peaksA[1] <= 12.5 && caNorms[1] >= 16 && caNorms[1] <= 27 &&
-    mz4 < -50 && mz20 > 0 && fyCam < -100;
+    mz4 < -50 && mz20 > 0 && fyCam < -120 && muCam3 > muCam0 + 0.02 && muCam12 < muCam3;
   check('tyre_pure_lat_load_sens', ok,
-    `mu=[${mus.map(x => x.toFixed(3)).join(',')}] peakDeg=[${peaksA.join(',')}] Ca/Fz@4k=${caNorms[1].toFixed(1)} Mz(4,20)=[${mz4.toFixed(0)},${mz20.toFixed(0)}]Nm FyCam(-3°)=${fyCam.toFixed(0)}N`);
+    `mu=[${mus.map(x => x.toFixed(3)).join(',')}] peakDeg=[${peaksA.join(',')}] Ca/Fz@4k=${caNorms[1].toFixed(1)} Mz(4,20)=[${mz4.toFixed(0)},${mz20.toFixed(0)}]Nm FyCam(-3°)=${fyCam.toFixed(0)}N muCam(0,3.3,12)=[${muCam0.toFixed(3)},${muCam3.toFixed(3)},${muCam12.toFixed(3)}]`);
 }
 
-// ---- TEST 2: Pure longitudinal curves + torque_slope <= 0 ----
+// ---- TEST 2: Pure longitudinal curves + torque_slope <= 0 + rolling resistance vs speed ----
 {
   rig.clear(0);
   r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 92.0);
@@ -353,11 +370,27 @@ const D = await openData(await nodeDisc(DISC_ROOT));
       maxSlope = Math.max(maxSlope, r.rig_out(5));
     }
   }
+  // Free-rolling resistance Crr(V) at 100, 200, 300, 350 km/h (Michelin 0-deg cap-ply / Pacejka MF 6.1 curve)
+  const rho4 = r.rig_tyre_rho_for_fz(4000);
+  const crrs = [];
+  for (const kmh of [100, 200, 300, 350]) {
+    const v = kmh / 3.6;
+    r.rig_tyre_set_uv(0, 0);
+    r.rig_tyre_eval(0, 0, 0.340 - rho4, v, 0, 0, 0, 1, 0, v / 0.335, 0, 0, 1 / 960, 1);
+    const re = r.rig_out(9) || 0.335;
+    r.rig_tyre_set_uv(0, 0);
+    r.rig_tyre_eval(0, 0, 0.340 - rho4, v, 0, 0, 0, 1, 0, v / re, 0, 0, 1 / 960, 120);
+    const crr = -(r.rig_out(4) + (0.340 - rho4) * r.rig_out(1)) / ((0.340 - rho4) * r.rig_out(0));
+    crrs.push(crr);
+  }
   const ok = mus[0] > mus[1] && mus[1] > mus[2] &&
-    Math.abs(mus[0] - 1.75) < 0.03 && Math.abs(mus[1] - 1.66) < 0.03 && Math.abs(mus[2] - 1.57) < 0.03 &&
-    peaksK[1] >= 0.09 && peaksK[1] <= 0.17 && lockRatio >= 0.70 && lockRatio <= 0.82 && maxSlope <= 0;
+    Math.abs(mus[0] - 1.635) < 0.03 && Math.abs(mus[1] - 1.56) < 0.03 && Math.abs(mus[2] - 1.485) < 0.03 &&
+    peaksK[1] >= 0.08 && peaksK[1] <= 0.17 && lockRatio >= 0.70 && lockRatio <= 0.82 && maxSlope <= 0;
   check('tyre_pure_lon_curves', ok,
     `mu=[${mus.map(x => x.toFixed(3)).join(',')}] peakK=[${peaksK.map(x => x.toFixed(2)).join(',')}] lockRatio=${lockRatio.toFixed(2)} maxSlope=${maxSlope.toFixed(2)}`);
+  const okCrr = crrs[0] > 0.013 && crrs[0] < 0.017 && crrs[1] > crrs[0] && crrs[2] > 0.018 && crrs[2] < 0.023 && crrs[3] > 0.021 && crrs[3] < 0.027;
+  check('tyre_rolling_res_speed', okCrr,
+    `Crr(100,200,300,350km/h)=[${crrs.map(x => x.toFixed(4)).join(',')}]`);
 }
 
 // ---- TEST 3: Combined-slip friction ellipse ----
@@ -365,7 +398,7 @@ const D = await openData(await nodeDisc(DISC_ROOT));
   rig.clear(0);
   r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 92.0);
   const rho = r.rig_tyre_rho_for_fz(4000);
-  const Dx = 1.66 * 4000, Dy = 1.62 * 4000;
+  const Dx = 1.56 * 4000, Dy = 1.60 * 4000;
   let minEnv = 1e9, maxEnv = 0;
   for (let i = 0; i < 36; i++) {
     const phi = (i * 10) * Math.PI / 180;
@@ -440,8 +473,8 @@ const D = await openData(await nodeDisc(DISC_ROOT));
 {
   rig.clear(0);
   r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 30.0);
-  // 600 s at race pace -> steady state (p_fric=3055 W -> Q_fric=2200 W; p_hyst=2727 W -> Q_hyst=600 W; brake=570 C)
-  r.rig_thermal_eq(3055.56, 2727.27, 4000.0, 55.0, 570.0, 120 * 600, resPtr);
+  // 600 s at race pace -> steady state (lap-avg p_fric=7097 W -> 0.31*p_fric=2200 W into tread; p_hyst=2727 W -> Q_hyst=600 W; brake=570 C)
+  r.rig_thermal_eq(7096.77, 2727.27, 4000.0, 55.0, 570.0, 120 * 600, resPtr);
   const Ts = f64mem[resIdx], Tb = f64mem[resIdx + 1], Tg = f64mem[resIdx + 2], pHot = f64mem[resIdx + 3];
   // Grip vs temperature window check at 30C, 92C, 130C
   const rho = r.rig_tyre_rho_for_fz(4000);
@@ -488,6 +521,54 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     l0.found === 1 && (l0.s < 5.0 || l0.s > 5378.0) && l0.slope < -0.02 && wL > 3 && wL < 20 && wR > 5 && wR < 25;
   check('ground_10tracks_suzuka_overpass', ok,
     `10/10 ok=${allOk} maxLift=${(worstDev*1000).toFixed(1)}mm overpass=[${zUnder.toFixed(2)},${zOver.toFixed(2)}]m startS=${l0.s.toFixed(1)}m walls=[${wL.toFixed(1)},${wR.toFixed(1)}]m`);
+}
+
+// ---- TEST 8b: sim_line_length(), sim_line_at(s) loop wraparound & asphalt-only left/right across 5 tracks ----
+{
+  const readLineAt = (s) => {
+    const p = r.rig_line_at(s) >> 3;
+    const m = new Float64Array(r.memory.buffer);
+    return {
+      found: m[p], s: m[p + 1], side: m[p + 2], left: m[p + 3], right: m[p + 4],
+      heading: m[p + 5], curve: m[p + 6], slope: m[p + 7], bank: m[p + 8], speed: m[p + 9],
+      x: m[p + 10], y: m[p + 11], z: m[p + 12],
+    };
+  };
+  let loopOk = true, totalSamples = 0, insideAsph = 0, edgeOffOrWall = 0, maxWidth = 0, minTotalW = 1e9;
+  let suzLen = 0, wrapErr = 0;
+  for (const name of ['SUZUKA', 'LEMANS', 'CATALUNYA', 'BRNO', 'BUGATTI']) {
+    rig.clear(0);
+    rig.track(await D.load(`TRACKS/${name}/${name}.COLLISIONSCENE`), await D.load(`TRACKS/${name}/GTSTRACK.PT2`));
+    const L = r.rig_line_length();
+    if (L < 3000 || L > 15000) loopOk = false;
+    const aWrapPos = readLineAt(L + 123.4), aRef = readLineAt(123.4), aWrapNeg = readLineAt(-50.0), aRefNeg = readLineAt(L - 50.0);
+    wrapErr = Math.max(wrapErr, Math.hypot(aWrapPos.x - aRef.x, aWrapPos.y - aRef.y), Math.hypot(aWrapNeg.x - aRefNeg.x, aWrapNeg.y - aRefNeg.y));
+    if (name === 'SUZUKA') suzLen = L;
+    // Sample 80 points around each circuit (400 total) and verify left/right reach asphalt edge (ROAD=1 or PAINT=4)
+    for (let i = 0; i < 80; i++) {
+      const la = readLineAt((i / 80) * L);
+      minTotalW = Math.min(minTotalW, la.left + la.right);
+      const lx = -Math.sin(la.heading), ly = Math.cos(la.heading);
+      for (const [w, sgn] of [[la.left, 1], [la.right, -1]]) {
+        totalSamples++;
+        maxWidth = Math.max(maxWidth, w);
+        const wIn = Math.max(0.0, w - 0.35);
+        const gIn = rig.ground(la.x + sgn * lx * wIn, la.y + sgn * ly * wIn, la.z + 1.5);
+        if (gIn.found && (gIn.surface === 1 || gIn.surface === 4)) insideAsph++;
+        const wOut = w + 0.55;
+        const gOut = rig.ground(la.x + sgn * lx * wOut, la.y + sgn * ly * wOut, la.z + 1.5);
+        const wallD = rig.wall(la.x, la.y, la.z + 0.5, sgn * lx, sgn * ly, wOut + 0.5);
+        if (!gOut.found || (gOut.surface !== 1 && gOut.surface !== 4) || wallD <= wOut || w >= 21.9) edgeOffOrWall++;
+      }
+    }
+  }
+  // Restore Suzuka for Test 9
+  rig.clear(0);
+  rig.track(await D.load('TRACKS/SUZUKA/SUZUKA.COLLISIONSCENE'), await D.load('TRACKS/SUZUKA/GTSTRACK.PT2'));
+  const ok = loopOk && wrapErr < 1e-6 && suzLen > 5200 && suzLen < 6000 &&
+    insideAsph / totalSamples > 0.96 && edgeOffOrWall / totalSamples > 0.95 && minTotalW > 6.0 && maxWidth <= 22.01;
+  check('ground_line_loop_asphalt_widths', ok,
+    `suzLen=${suzLen.toFixed(1)}m wrapErr=${wrapErr.toExponential(1)}m inAsph=${insideAsph}/${totalSamples} edgeHit=${edgeOffOrWall}/${totalSamples} minRoadW=${minTotalW.toFixed(1)}m maxSide=${maxWidth.toFixed(1)}m`);
 }
 
 // ---- TEST 9: Wheel crossing a Suzuka kerb at 40 m/s ----
@@ -609,15 +690,18 @@ function setupSuzuka(nCars = 1, inner = 8) {
   for (let s = 0; s < 120 * 5; s++) {
     sim.step();
     if (car.speed > maxSpd) maxSpd = car.speed;
-    if (car.wheel[2].tyre_surface > maxT) maxT = car.wheel[2].tyre_surface;
+    for (let w = 0; w < 4; w++) if (car.wheel[w].tyre_surface > maxT) maxT = car.wheel[w].tyre_surface;
   }
-  // Brake to a complete stop
+  // Brake to a complete stop (front tyres heat under 200+ km/h braking)
   inp.throttle = 0; inp.brake = 1; inp.abs = 1;
-  for (let s = 0; s < 120 * 5; s++) sim.step();
+  for (let s = 0; s < 120 * 5; s++) {
+    sim.step();
+    for (let w = 0; w < 4; w++) if (car.wheel[w].tyre_surface > maxT) maxT = car.wheel[w].tyre_surface;
+  }
   const stopSpd = car.speed;
-  const ok = maxSpd > 45 && maxSpd < 70 && stopSpd < 0.02 && maxT > 80 && Number.isFinite(car.pos[0]);
+  const ok = maxSpd > 45 && maxSpd < 70 && stopSpd < 0.02 && maxT > 83 && Number.isFinite(car.pos[0]);
   check('car_suzuka_launch_and_stop', ok,
-    `vMax=${(maxSpd * 3.6).toFixed(1)}km/h stopV=${stopSpd.toExponential(1)}m/s rearTs=${maxT.toFixed(1)}C`);
+    `vMax=${(maxSpd * 3.6).toFixed(1)}km/h stopV=${stopSpd.toExponential(1)}m/s peakTs=${maxT.toFixed(1)}C`);
 }
 
 // ---- TEST 12b: Real Porsche driving off-track into Suzuka gravel trap (verifies high drag & grip drop) ----

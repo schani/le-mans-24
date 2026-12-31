@@ -642,27 +642,32 @@ static bool load_raceline(Track &t, const char *buf, int len) {
       ls.bank  = -(g.normal.x * lx    + g.normal.y * ly) / nz;
       auto measure_edge = [&](f64 dir_x, f64 dir_y) {
         int ah = area_hint;
-        f64 lo = 0.0, hi = 0.0;
-        for (f64 d = 0.5; d <= 22.0; d += 0.5) {
+        // Stop at the nearest wall (e.g. pit wall) or 22 m, and measure strictly to the edge of the asphalt (kerbs begin there)
+        const f64 w_lim = sim_wall({ls.pos.x, ls.pos.y, ls.pos.z + 0.5}, dir_x, dir_y, 22.0, nullptr);
+        f64 lo = 0.0, hi = w_lim, z_cur = ls.pos.z;
+        bool hit_edge = false;
+        for (f64 d = 0.5; d <= w_lim; d += 0.5) {
           SimGround sg; f64 su, sv;
-          const int ss = (int)sg.surface;
-          if (!query_hm_raw(t, ls.pos.x + dir_x * d, ls.pos.y + dir_y * d, ls.pos.z + 1.5, ah, false, sg, su, sv) ||
-              (ss != ROAD && ss != PIT && ss != PAINT && ss != KERB)) {
-            hi = d; break;
+          if (!query_hm_raw(t, ls.pos.x + dir_x * d, ls.pos.y + dir_y * d, z_cur + 0.5, ah, false, sg, su, sv)) {
+            hi = d; hit_edge = true; break;
           }
-          lo = d;
+          const int ss = (int)sg.surface;
+          if (ss != ROAD && ss != PAINT) {
+            hi = d; hit_edge = true; break;
+          }
+          lo = d; z_cur = sg.z;
         }
-        if (hi <= lo) return lo;
-        for (int it = 0; it < 3; it++) {
+        if (!hit_edge) return w_lim;
+        for (int it = 0; it < 4; it++) {
           const f64 mid = 0.5 * (lo + hi);
           SimGround sg; f64 su, sv;
-          if (query_hm_raw(t, ls.pos.x + dir_x * mid, ls.pos.y + dir_y * mid, ls.pos.z + 1.5, ah, false, sg, su, sv)) {
+          if (query_hm_raw(t, ls.pos.x + dir_x * mid, ls.pos.y + dir_y * mid, z_cur + 0.5, ah, false, sg, su, sv)) {
             const int ss = (int)sg.surface;
-            if (ss == ROAD || ss == PIT || ss == PAINT || ss == KERB) { lo = mid; continue; }
+            if (ss == ROAD || ss == PAINT) { lo = mid; z_cur = sg.z; continue; }
           }
           hi = mid;
         }
-        return lo;
+        return min(lo, w_lim);
       };
       ls.left  = measure_edge(lx, ly);
       ls.right = measure_edge(-lx, -ly);
@@ -697,10 +702,12 @@ static bool load_raceline(Track &t, const char *buf, int len) {
 
 } // namespace
 
+extern void sim_driver_track() __attribute__((weak));
+
 OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int line_length) {
   init_iso_waves();
   g_track = {};
-  if (!collision || length <= 0) return 1; // clean flat-ground mode
+  if (!collision || length <= 0) { if (sim_driver_track) sim_driver_track(); return 1; } // clean flat-ground mode
 
   Reader r{(const uint8_t *)collision, length, 0};
   if (!r.ok(12)) return 0;
@@ -772,7 +779,30 @@ OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int
   g_track.loaded = true;
   build_road_smoothing(g_track);
   if (line && line_length > 0) load_raceline(g_track, line, line_length);
+  if (sim_driver_track) sim_driver_track();
   return 1;
+}
+
+static void fill_line_out(const Track &t, int seg, f64 u, f64 side, SimLine &out) {
+  const LineSample &a = t.line[seg];
+  const LineSample &b = t.line[(seg + 1) % t.n_line];
+  const f64 px = mix(a.pos.x, b.pos.x, u);
+  const f64 py = mix(a.pos.y, b.pos.y, u);
+  const f64 pz = mix(a.pos.z, b.pos.z, u);
+  f64 tx = mix(a.tx, b.tx, u), ty = mix(a.ty, b.ty, u);
+  const f64 tl = max(1e-9, sqrt(tx * tx + ty * ty));
+  tx /= tl; ty /= tl;
+  out.found   = 1.0;
+  out.s       = a.s + a.seg_len * u;
+  out.side    = side;
+  out.left    = mix(a.left, b.left, u);
+  out.right   = mix(a.right, b.right, u);
+  out.heading = atan2(ty, tx);
+  out.curve   = mix(a.curve, b.curve, u);
+  out.slope   = mix(a.slope, b.slope, u);
+  out.bank    = mix(a.bank, b.bank, u);
+  out.speed   = mix(a.speed, b.speed, u);
+  out.x = px; out.y = py; out.z = pz;
 }
 
 bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
@@ -829,23 +859,36 @@ bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
   const LineSample &b = t.line[(best_seg + 1) % t.n_line];
   const f64 px = mix(a.pos.x, b.pos.x, best_u);
   const f64 py = mix(a.pos.y, b.pos.y, best_u);
-  const f64 pz = mix(a.pos.z, b.pos.z, best_u);
   f64 tx = mix(a.tx, b.tx, best_u), ty = mix(a.ty, b.ty, best_u);
   const f64 tl = max(1e-9, sqrt(tx * tx + ty * ty));
   tx /= tl; ty /= tl;
   // side: + to the LEFT of the line (left unit vector = (-ty, tx))
   const f64 side = (x - px) * (-ty) + (y - py) * tx;
-  out.found   = 1.0;
-  out.s       = a.s + a.seg_len * best_u;
-  out.side    = side;
-  out.left    = mix(a.left, b.left, best_u);
-  out.right   = mix(a.right, b.right, best_u);
-  out.heading = atan2(ty, tx);
-  out.curve   = mix(a.curve, b.curve, best_u);
-  out.slope   = mix(a.slope, b.slope, best_u);
-  out.bank    = mix(a.bank, b.bank, best_u);
-  out.speed   = mix(a.speed, b.speed, best_u);
-  out.x = px; out.y = py; out.z = pz;
+  fill_line_out(t, best_seg, best_u, side, out);
+  return true;
+}
+
+f64 sim_line_length() {
+  return g_track.n_line > 0 ? g_track.lap_length : 0.0;
+}
+
+bool sim_line_at(f64 s, SimLine &out) {
+  const Track &t = g_track;
+  if (!t.n_line || t.lap_length <= 0.0) { out = {}; return false; }
+  const f64 L = t.lap_length;
+  s -= floor(s / L) * L;
+  if (s >= L || s < 0.0) s = 0.0;
+
+  int lo = 0, hi = t.n_line - 1;
+  while (lo < hi) {
+    const int mid = (lo + hi + 1) >> 1;
+    if (t.line[mid].s <= s) lo = mid;
+    else hi = mid - 1;
+  }
+  const LineSample &a = t.line[lo];
+  const f64 u = clamp((s - a.s) / a.seg_len, 0.0, 1.0);
+  fill_line_out(t, lo, u, 0.0, out);
+  out.s = s;
   return true;
 }
 
