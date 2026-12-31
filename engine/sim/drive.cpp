@@ -335,8 +335,9 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
       f64 r_tot = abs(drive_gear_ratio(s, c.gear)) * s.final_drive;
       f64 w_w = (s.drive_layout == DRIVE_FWD) ? 0.5 * (c.spin[0] + c.spin[1]) : 0.5 * (c.spin[2] + c.spin[3]);
       f64 wheel_rpm = abs(w_w) * r_tot * (30.0 / PI);
-      f64 launch_hi = clamp(0.62 * s.rpm_redline, idle_rpm * 2.0, 4800.0);
-      f64 launch_lo = clamp(0.42 * s.rpm_redline, idle_rpm * 1.3, 3000.0);
+      const bool kart = s.clutch_max < 200.0; // (a small two-stroke pulls only near its highest revs: a clutch that bites at 3400 rpm leaves it crawling)
+      f64 launch_hi = kart ? 0.86 * s.rpm_redline : clamp(0.62 * s.rpm_redline, idle_rpm * 2.0, 4800.0);
+      f64 launch_lo = kart ? 0.60 * s.rpm_redline : clamp(0.42 * s.rpm_redline, idle_rpm * 1.3, 3000.0);
       if (wheel_rpm < launch_hi * 0.95) {
         // Race standing launch: let engine rev into torque/boost band before biting, avoid bogging
         f64 bite = smooth(launch_lo, launch_hi, rpm) * smooth(0.02, 0.20, thr);

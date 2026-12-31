@@ -188,22 +188,22 @@ let suz10;
     `s1.0=${fmt(suz10.lapTime)}, s0.8=${fmt(r08.lapTime)}, s0.6=${fmt(r06.lapTime)} (all off1=0, walls=0)`);
 }
 
-// 5. Diverse car archetypes on Suzuka (GT2, LMP, Group C, Kart, Truck)
+// 5. Diverse cars on Suzuka (GT2, LMP, Group C, kart, and the single-seater whose file is called "bigtruck": the disc gives it the Toyota's physics, so it must lap like one)
 {
   const models = ['viper51', 'toyota28', 'peugeot905', 'sauberc9', 'vertigo2', 'bigtruck'];
   const res = {};
   let okAll = true;
   const bad = [];
   for (const m of models) {
-    const r = await runFlyingLap('SUZUKA', m, { skill: 1.0, maxSec: m === 'bigtruck' ? 480 : 380 });
+    const r = await runFlyingLap('SUZUKA', m, { skill: 1.0, maxSec: 380 });
     res[m] = r;
     if (!(r.lapTime > 90 && r.off3 === 0 && r.walls === 0)) {
       okAll = false; bad.push(`${m}(t=${r.lapTime.toFixed(1)},off3=${r.off3},w=${r.walls})`);
     }
   }
-  const orderOk = res.peugeot905.lapTime < res.viper51.lapTime && res.viper51.lapTime < res.vertigo2.lapTime && res.vertigo2.lapTime < res.bigtruck.lapTime;
+  const orderOk = res.peugeot905.lapTime < res.viper51.lapTime && res.viper51.lapTime < res.vertigo2.lapTime && Math.abs(res.bigtruck.lapTime - res.toyota28.lapTime) < 1.5;
   check('5. Diverse cars on Suzuka', okAll && orderOk,
-    `905=${fmt(res.peugeot905.lapTime)}, GT-One=${fmt(res.toyota28.lapTime)}, Viper=${fmt(res.viper51.lapTime)}, Kart=${fmt(res.vertigo2.lapTime)}, Truck=${fmt(res.bigtruck.lapTime)}${bad.length ? ' bad=' + bad.join(',') : ''}`);
+    `905=${fmt(res.peugeot905.lapTime)}, GT-One=${fmt(res.toyota28.lapTime)}, Viper=${fmt(res.viper51.lapTime)}, Kart=${fmt(res.vertigo2.lapTime)}, Single-seater=${fmt(res.bigtruck.lapTime)}${bad.length ? ' bad=' + bad.join(',') : ''}`);
 }
 
 // 6. Pit lane speed limit (60 km/h)

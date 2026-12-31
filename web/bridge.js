@@ -11,7 +11,7 @@ export const AIDS = {
   off:    { slip: 0,     align: 0,    foot: 0.0, abs: 0.0, tc: 0.0, stability: 0.0  },
   strong: { slip: 0.130, align: 0.95, foot: 1.3, abs: 1.0, tc: 1.0, stability: 0.3  },
 };
-// The arcade style (SimWeather.style = 1): hands in a hurry. The tyres answer sooner there, so less is asked of them; half a stick means more, a key turns in at once, and the right foot gives way less. turn: how hard the hands see to it that the car turns as fast as the stick says, at once and no faster
+// The arcade style (SimWeather.style = 1): hands in a hurry. The tyres answer sooner there, so less is asked of them; half a stick means more, a key turns in at once, and the right foot gives way less. turn: how hard the hands see to it that the car turns as fast as the stick says (less for a short car like the kart), at once and no faster
 const REAL = { slip: 1, stick: 1.4, low: 0.72, time: 1, foot: 1, turn: 0, stability: 0 }, ARCADE = { slip: 0.92, stick: 1.15, low: 0.88, time: 0.6, foot: 0.4, turn: 0.14, stability: 0.15 };
 const DT = 1 / 120, EMPTY_FN = 0x8c026d8c;
 const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538, VT_COLLIDABLES = 0x8c1f1bbc, VT_CONE_PHYS = 0x8c1ef4e0, ENVIRONMENT = 0x8c27a898;
@@ -60,7 +60,7 @@ export class Hands {
       // And hands that feel the car turn faster than its way bends (calm) give a little. The pull to the side is felt slowly: taken as it is it feeds itself when slow, and the wheels tremble (verify/simbridge.mjs)
       this.pull += (car.accel[1] - this.pull) * DT / 0.2;
       const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (style.low + (1 - style.low) * this.want * this.want);
-      let lead = 0; if (style.turn) { let hold = 0; for (const w of car.wheel) hold += w.grip * w.load; this.hold += (hold / Math.max(car.mass, 100) - this.hold) * (this.hold ? DT / 0.4 : 1); lead = style.turn * clamp((v - 4) / 24, 0, 1) * (turn * 0.9 * this.hold / Math.max(v, 8) - car.omega_own[2]); }
+      let lead = 0; if (style.turn) { let hold = 0; for (const w of car.wheel) hold += w.grip * w.load; this.hold += (hold / Math.max(car.mass, 100) - this.hold) * (this.hold ? DT / 0.4 : 1); lead = style.turn * Math.min(1, (front - (car.wheel[2].hub[0] || -1.25)) / 2.2) * clamp((v - 4) / 24, 0, 1) * (turn * 0.9 * this.hold / Math.max(v, 8) - car.omega_own[2]); }
       const target = clamp(turn * (dMax * (1 - slow) + preset.slip * style.slip * slow) + slow * (preset.align * way + calm + lead), -dMax, dMax);
       this.delta += clamp(target - this.delta, -6 * DT, 6 * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);

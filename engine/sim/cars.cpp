@@ -553,7 +553,7 @@ static void setup_gokart(CarSpec &s) {
   build_aero_map(s, 0.0, 0.0, 0.72, 0.0, 0.0, 0.015, 0.04, 0.04);
 
   s.rpm_idle = 2000; s.rpm_redline = 11500; s.rpm_cutoff = 12000; s.rpm_cutoff_hyst = 300;
-  s.engine_inertia = 0.03; s.engine_spin_dir = 0.0; s.turbo_max_boost = 0.0;
+  s.engine_inertia = 0.004; s.engine_spin_dir = 0.0; s.turbo_max_boost = 0.0;
   s.eng_fric[0] = 2.5; s.eng_fric[1] = 0.008; s.eng_fric[2] = 5e-6;
   static const f64 rpms[8] = {0, 2000, 4000, 6000, 8000, 9800, 11200, 12000};
   static const f64 trqs[8] = {6, 10, 16, 22, 26, 28, 25, 19}; // ~29 kW (39 bhp) shifter kart
@@ -589,50 +589,6 @@ static void setup_gokart(CarSpec &s) {
     ax.travel_bump = 0.015; ax.travel_droop = -0.015; ax.bs_start = 0.008; ax.bs_k1 = 220e3; ax.bs_k3 = 0; ax.bs_c = 1200;
     ax.ds_k = 180e3; ax.ds_c = 1000;
     ax.damp_sb = 1800; ax.damp_fb = 1200; ax.damp_sr = 2200; ax.damp_fr = 1500; ax.damp_kb = 0.05; ax.damp_kr = 0.05;
-  }
-}
-
-static void setup_bigtruck(CarSpec &s) {
-  // Racing semi-truck (bigtruck): 5300 kg FIA ETRC race truck, 13L turbo-diesel 1050 bhp / 4200 Nm @ 1500 rpm.
-  init_common_gt(s);
-  s.mass_dry = 5200.0;
-  s.mass_driver = 80.0;
-  s.fuel_cap = 150.0; s.fuel_pos = {0.0, 0.0, 0.55};
-  s.axle[0].x = +1.70; s.axle[1].x = -1.70;
-  s.axle[0].track = 1.95; s.axle[1].track = 1.90;
-  s.cg_x = +0.25; s.cg_z = 0.92;
-  s.inertia_sprung = {3800, 12500, 13500};
-  s.steer_ratio = 20.0; s.steer_max_wheel = 35.0 * (PI / 180.0);
-  s.aero_area = 6.2; s.aero_drag_z = 1.50;
-  build_aero_map(s, 0.0, 0.0, 0.72, 0.0, 0.0, 0.05, 0.22, 0.24);
-
-  s.rpm_idle = 650; s.rpm_redline = 2500; s.rpm_cutoff = 2700; s.rpm_cutoff_hyst = 100;
-  s.engine_inertia = 1.40;
-  s.turbo_max_boost = 2.2; s.turbo_rpm_lo = 950; s.turbo_rpm_hi = 1500; s.turbo_tau_spool = 0.55; s.turbo_tau_bov = 0.15;
-  s.eng_fric[0] = 90; s.eng_fric[1] = 0.4; s.eng_fric[2] = 0.001;
-  static const f64 rpms[8] = {0, 650, 1000, 1300, 1600, 2000, 2400, 2700};
-  static const f64 trqs[8] = {1500, 2200, 3400, 4200, 4150, 3600, 2800, 2000};
-  fill_torque_curve(s, 8, rpms, trqs, 0.35);
-
-  s.clutch_max = 6500.0; s.halfshaft_k = 55000.0; s.halfshaft_c = 300.0; s.diff_inertia = 0.6;
-  s.num_gears = 6;
-  s.gear_ratio[0] = -4.5; s.gear_ratio[1] = 4.20; s.gear_ratio[2] = 2.85; s.gear_ratio[3] = 2.00; s.gear_ratio[4] = 1.45; s.gear_ratio[5] = 1.08; s.gear_ratio[6] = 0.82;
-  s.final_drive = 2.65;
-  s.shift_up_rpm = 2350; s.shift_down_rpm = 1250;
-
-  s.brake_max_torque = 36000.0; s.brake_bias = 0.60; s.handbrake_torque = 14000.0;
-  s.rotor_cap[0] = 14000; s.rotor_cap[1] = 14000; s.rotor_area[0] = 0.42; s.rotor_area[1] = 0.42;
-
-  for (int a = 0; a < 2; a++) {
-    AxleSpec &ax = s.axle[a];
-    ax.unsprung_mass = 140; ax.wheel_inertia = 8.5;
-    ax.ride_height = 0.22;
-    ax.tyre_radius = 0.50; ax.tyre_rim = 0.285; ax.tyre_width = 0.38;
-    ax.tyre_grip = 0.72; ax.tyre_stiffness = 1.4; ax.tyre_best_temp = 75;
-    ax.camber0 = -0.5 * (PI / 180.0); ax.camber1 = -0.1; ax.camber2 = 0;
-    ax.mr0 = 1.0; ax.spring_k = 260e3; ax.arb_k = 85e3;
-    ax.travel_bump = 0.12; ax.travel_droop = -0.12; ax.bs_start = 0.08; ax.bs_k1 = 800e3; ax.bs_k3 = 1e8; ax.bs_c = 12000;
-    ax.damp_sb = 24000; ax.damp_fb = 11000; ax.damp_sr = 34000; ax.damp_fr = 15000; ax.damp_kb = 0.06; ax.damp_kr = 0.06;
   }
 }
 
@@ -706,7 +662,7 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     setup_gt2_v8(s, false, trim);
   } else if (starts_ci(name, name_len, "agusta")) {
     setup_gt2_v8(s, true, trim);
-  } else if (starts_ci(name, name_len, "toyota")) {
+  } else if (starts_ci(name, name_len, "toyota") || starts_ci(name, name_len, "bigtruck")) { // ("bigtruck" is only the file's name: it is the single-seater of Team Infogrames, and the disc gives it the physics of this Toyota)
     // 1998-99 Toyota GT-One TS020: 900 kg, 2.80 m WB, 3.6L TT V8 ~600 bhp (447 kW) / 650 Nm; 1999 LM trap 339 (race) - 351 km/h (qual)
     setup_proto_modern(s, 900, 2.800, 1.60, 1.64, -0.15, 447, 650, 8000, 6500, true, 1.85, 345, 1.85, 2.65, 0.375, 0.49, 6, trim);
   } else if (starts_ci(name, name_len, "bmw")) {
@@ -768,8 +724,6 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     setup_group_c(s, 850, 2.660, 1.62, 1.56, 507, 680, 8800, 8000, true, 366.0, 1.45, 2.55, 0.355, 0.60, 5, trim);
   } else if (starts_ci(name, name_len, "vertigo") || starts_ci(name, name_len, "gokart")) {
     setup_gokart(s);
-  } else if (starts_ci(name, name_len, "bigtruck")) {
-    setup_bigtruck(s);
   } else {
     setup_from_disc(s, d, trim);
   }

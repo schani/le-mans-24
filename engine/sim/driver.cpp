@@ -128,11 +128,9 @@ static void build_car_ggv(int slot) {
 
   // Effective steady-state grip factors accounting for lateral load transfer, load sensitivity & non-ABS braking
   f64 mu0 = clamp(f.grip, 0.5, 2.6);
-  // Heavy high-CG vehicles (e.g. 5.2 t racing truck) have much higher roll/pitch weight transfer and 0.54 m tyres
-  f64 cg_fac = (f.mass > 2500.0) ? 0.56 : 1.0;
-  cp.mu_lat = 0.905 * mu0 * cg_fac;
-  cp.mu_brk = 0.78 * mu0 * cg_fac;
-  cp.mu_acc = 0.85 * mu0 * cg_fac;
+  cp.mu_lat = 0.905 * mu0;
+  cp.mu_brk = 0.78 * mu0;
+  cp.mu_acc = 0.85 * mu0;
 
   // No artificial top-speed ceiling in GGV: engine power and aero drag naturally limit straight-line speed
   f64 p_wheel = max(5000.0, f.power * 0.92);
