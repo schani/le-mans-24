@@ -1,3 +1,4 @@
+import { lenses, splitter } from './nose.js';
 import { cabin } from './cabin.js';
 import { ducts, diffuser } from './ducts.js';
 import { wing } from './wing.js';
@@ -8,7 +9,7 @@ export const EXACT = [0.0012, 0.0035, 0.012], WORDS = 7; const CELLS = 16, MOST 
 const dot3 = (a, i, b, j) => a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
 export function rounded(parts) {
-  const rear = ducts(parts); cabin(parts, rear.V, rear.I);
+  lenses(parts); const rear = ducts(parts); cabin(parts, rear.V, rear.I);
   const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), Nn = new Float64Array(all * 3); let c = 0;
   parts.forEach((p, k) => { p.k = k; }); for (const p of parts) { p.from = c; for (let i = 0; i < p.n; i++, c++) { const o = i * 11, key = Math.round(p.v[o] * 1024) + 4096 + (Math.round(p.v[o + 1] * 1024) + 4096) * 16384 + (Math.round(p.v[o + 2] * 1024) + 4096) * 268435456; let k = place.get(key); if (k === undefined) { place.set(key, k = P.length / 3); P.push(p.v[o], p.v[o + 1], p.v[o + 2]); } at[c] = k; for (let j = 0; j < 3; j++) Nn[c * 3 + j] = p.v[o + 3 + j]; } }
   // edges: which triangles touch them, and whether their normals agree at both ends
@@ -53,7 +54,7 @@ export function fittings(T) { const V = [], I = [], n = T.length, hit = (o, k, w
   const corner = (p, m, col) => (V.push(...p, ...m, 0, 0, col), V.length / 9 - 1), tube = (P, R, col, side) => { let old = null; P.forEach((p, i) => { const q = P[Math.max(0, i - 1)], z = P[Math.min(P.length - 1, i + 1)], d = z.map((x, k) => x - q[k]), l = Math.hypot(...d), t = d.map(x => x / l), e = side, f = [t[1] * e[2] - t[2] * e[1], t[2] * e[0] - t[0] * e[2], t[0] * e[1] - t[1] * e[0]], ring = Array.from({ length: 6 }, (_, k) => { const a = k / 6 * 2 * Math.PI, m = [0, 1, 2].map(j => e[j] * Math.cos(a) + f[j] * Math.sin(a)); return corner(p.map((x, j) => x + m[j] * R[i]), m, col); }); if (old) for (let k = 0; k < 6; k++) { const k1 = (k + 1) % 6; I.push(old[k], old[k1], ring[k], ring[k], old[k1], ring[k1]); } old = ring; }); };
   // In place of texture coordinates, the offset from the edge, marked for place() in shaders.js.
   wing(T, (p, m, col, x, y) => (V.push(...p, ...m, x - 32, y, col), V.length / 9 - 1), I);
-  diffuser(hit, V, I);
+  diffuser(hit, V, I); splitter(T,V,I,hit);
   // antenna: on the roof behind its highest point, on open cars on the deck in front of the driver
   let top = null, x0 = 0; for (let x = -0.9; x <= 0.9; x += 0.1) { const y = hit([x, 0, 0.02], 1, -1, 0.8); if (y !== null && (top === null || y > top)) { top = y; x0 = x; } } if (top !== null) { const wide = [-0.28, 0.28].every(z => { const y = hit([x0, 0, z], 1, -1, 0.7); return y !== null && y > top - 0.09; }); for (const [x, z] of wide ? [[x0 - 0.22, 0.13], [x0 - 0.1, 0.1], [x0, 0.02]] : [[1.25, 0.2], [1.05, 0.2], [1.45, 0.12]]) { const y = hit([x, 0, z], 1, -1, 0.85); if (y === null) continue; const l = wide ? 0.36 : 0.30; tube([[x, y - 0.01, z], [x, y + 0.012, z], [x - 0.003, y + 0.03, z]], [0.021, 0.017, 0.007], 0xff141414, [0, 0, 1]); tube([0, 0.33, 0.66, 1].map(t => [x - 0.003 - l * 0.30 * t - 0.03 * t * t, y + 0.03 + l * t, z]), [0.0042, 0.0036, 0.003, 0.0022], 0xff101010, [0, 0, 1]); break; } }
   // hooks at the tail on the right and at the nose on the left, far out: in the middle there are names

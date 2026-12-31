@@ -7,7 +7,8 @@ export function ducts(parts) {
     for (let i = 0; i < v.length; i += 33) {
       if (v[i+6] || v[i+7] || v[i+17] || v[i+18] || v[i+28] || v[i+29]) continue;
       const pts = [0, 11, 22].map(j => [...v.subarray(i+j, i+j+3)]);
-      if (pts.some(([x,y]) => x > -1.4 || y > 0.58 || y < 0.035)) continue;
+      const direction = pts[0][0] > 0 ? -1 : 1;
+      if (pts.some(([x,y]) => direction*x > -1.4 || y > 0.58 || y < 0.035)) continue;
       const [[x,y,z],[a,b,c],[d,e,f]] = pts;
       if (Math.abs((b-y)*(f-z) - (e-y)*(c-z)) < 0.013) continue;
       const tri = { pts, v, i };
@@ -23,11 +24,11 @@ export function ducts(parts) {
           Math.abs(A[2]-C[2]) + Math.abs(B[2]-D[2]) > w*0.24 || Math.abs(A[0]-B[0]) + Math.abs(C[0]-D[0]) > w*0.35 ||
           Math.abs(C[0]-A[0]) + Math.abs(D[0]-B[0]) > h*1.25) continue;
         const z = (A[2]+B[2])/2, y = (A[1]+C[1])/2;
-        if (used.some(([a,b]) => Math.abs(a-z) < w*0.55 && Math.abs(b-y) < h*0.6)) continue;
-        used.push([z,y]);
+        if (used.some(([a,b,s]) => s===direction && Math.abs(a-z) < w*0.55 && Math.abs(b-y) < h*0.6)) continue;
+        used.push([z,y,direction]);
         // Move the back wall forward into the car. The same amount comes off the
         // walls and braces in the vertex shader with distance, closing the hole again.
-        const depth = Math.min(h*0.72, 0.14);
+        const depth = direction*Math.min(h*0.72, 0.14);
         for (const u of [tri,other]) { u.done = true; for (let k = u.i; k < u.i+33; k += 11) { u.v[k+6] = -36; u.v[k+7] = depth; } }
         const point = (u,v,d) => [0,1,2].map(k => (A[k]*(1-u) + B[k]*u)*(1-v) + (C[k]*(1-u) + D[k]*u)*v).concat(d);
         const corner = ([x,y,z,d],colour) => (V.push(x+d,y,z,0,0,0,-35,d,colour), V.length/9-1);
@@ -43,6 +44,11 @@ export function ducts(parts) {
         for (const u of [0,1-0.025/w]) {
           rect(u,0,u+0.025/w,1,depth*0.56,0xff68696a);
           rect(u,0,u+0.006/w,1,depth*0.55,0xffa2a5a8);
+        }
+        if(direction<0) {
+          const bars=Math.ceil(w/0.026);
+          for(let k=1;k<bars;k++)rect((k-0.14)/bars,0,k/bars,1,depth*0.64,0xff676b6f);
+          continue;
         }
         if (Math.abs(z) > 0.42 && w > 0.21 && h > 0.15) {
           // Ribbed cooling hose from the inner wall to the back of the box.
