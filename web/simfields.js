@@ -8,4 +8,5 @@ export const FIELDS = {
   SimEvent: { size: 10, fields: [["car",0,0],["other",1,0],["speed",2,0],["push",3,0],["at",4,3],["normal",7,3]] },
   SimGround: { size: 8, fields: [["found",0,0],["z",1,0],["normal",2,3],["grip",5,0],["drag",6,0],["surface",7,0]] },
   SimLine: { size: 13, fields: [["found",0,0],["s",1,0],["side",2,0],["left",3,0],["right",4,0],["heading",5,0],["curve",6,0],["slope",7,0],["bank",8,0],["speed",9,0],["x",10,0],["y",11,0],["z",12,0]] },
+  SimCone: { size: 15, fields: [["pos",0,3],["q",3,4],["vel",7,3],["omega",10,3],["active",13,0],["hit",14,0]] },
 };
