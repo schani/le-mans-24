@@ -2,7 +2,7 @@
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
 import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
 export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
-class Stop extends Error {} class Over extends Error {} let disc, wasm, sin;
+class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady;
 // disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
 const BLOCK = 1 << 19, KEEP = 40;
 async function discFiles(files, remote) { const ctl = new Int32Array(new SharedArrayBuffer(8)), buffer = new Uint8Array(new SharedArrayBuffer(BLOCK)), w = new Worker(new URL('disc-reader.js', import.meta.url)); await new Promise((r, no) => { w.onmessage = r; w.onerror = () => no(new Error('The disc reader could not be loaded.')); w.postMessage({ files, remote, ctl: ctl.buffer, buffer: buffer.buffer }); });
@@ -17,10 +17,14 @@ const text = async n => new TextDecoder('latin1').decode(await disc.load(n));
 const records = (t, name) => t.split('~' + name).slice(1).map(b => Object.fromEntries([...b.matchAll(/^\s*(\w+)[ \t]+(?:"([^"]*)"|(\S+))/gm)].map(m => [m[1], m[2] ?? m[3]])));
 onmessage = async ({ data: m }) => { try {
   if (m.cmd === 'disc') { const load = async u => { const r = await fetch(new URL(u, import.meta.url)); if (!r.ok) throw new Error(`${u} could not be loaded (${r.status}).`); const all = +r.headers.get('Content-Length'); if (!all || !r.body) return r.arrayBuffer(); let n = 0, told = 0; // (the page shows how far it is: over a slow connection the engine takes a minute)
-      return new Response(r.body.pipeThrough(new TransformStream({ transform(b, c) { n += b.length; const part = Math.min(1, n / all); if (all > 1e6 && part >= told + 0.01) postMessage({ cmd: 'loading', part: told = part }); c.enqueue(b); } }))).arrayBuffer(); }; [disc, wasm, sin] = await Promise.all([discFiles(m.files, m.remote).then(l => m.kept ? openKept(l[0], m.kept) : openDisc(l)), load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]);
+      return new Response(r.body.pipeThrough(new TransformStream({ transform(b, c) { n += b.length; const part = Math.min(1, n / all); if (all > 1e6 && part >= told + 0.01) postMessage({ cmd: 'loading', part: told = part }); c.enqueue(b); } }))).arrayBuffer(); };
+    // compile the engine in the background so the posters can open as soon as the disc is checked
+    engineReady = Promise.all([load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]).then(r => { [wasm, sin] = r; }); engineReady.catch(() => {});
+    disc = await discFiles(m.files, m.remote).then(l => m.kept ? openKept(l[0], m.kept) : openDisc(l));
     if (!disc.files.has('/LEMANS24.BIN') || await sum(await disc.load('/LEMANS24.BIN')) !== PROGRAM) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast. The page needs exactly that one.');
-    postMessage({ cmd: 'disc', tracks: records(await text('/TRACKS.TXT'), 'lmTrackInfo'), cars: records(await text('/TEAMS.TXT'), 'StaticTeamData') }); }
-  else if (m.cmd === 'start') await start(m); } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
+    const [tr, ca] = await Promise.all([text('/TRACKS.TXT'), text('/TEAMS.TXT')]);
+    postMessage({ cmd: 'disc', tracks: records(tr, 'lmTrackInfo'), cars: records(ca, 'StaticTeamData') }); }
+  else if (m.cmd === 'start') { await engineReady; await start(m); } } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 
 async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth = 1, jobs = [], graphics, motors: shared }) {
   const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), lastRescue = Atomics.load(C, CTL.RESCUE), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
@@ -51,7 +55,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   // samples of sound in store. If the simulated motors were late, this computer is busy with other things: some more, and less again after half a minute without trouble
   const lates = shared && new Int32Array(shared); let ahead = 2600, late = lates?.[M.LATE], calm = 0; const store = () => { const l = lates?.[M.LATE]; if (l !== late) { late = l; calm = 0; ahead = Math.min(5000, ahead + 600); } else if (++calm > 30 && ahead > 2600) ahead -= 100; };
   // one vertical blank: hand over the sound, then sleep until it is due. The sound card's clock leads: the speed is trimmed to keep its queue at a constant length
-  const frame = () => { const d = e.device, from = C[CTL.WPOS]; sound(); if (motors && racing) motors.frame(from, C[CTL.WPOS] - from); const loading = e.r32(0x8c26d010) !== 0; // the loading bar is in use
+  const frame = () => { if (Atomics.load(C, CTL.STATE) === 2) throw new Over(); const d = e.device, from = C[CTL.WPOS]; sound(); if (motors && racing) motors.frame(from, C[CTL.WPOS] - from); const loading = e.r32(0x8c26d010) !== 0; // the loading bar is in use
     if (racing) { if (loading) throw new Over(); } // the race was finished or given up: the game, without its own menus, would load the next one. ("Restart session" does not load anything.)
     else if (loading) bar = true; else if (bar) { racing = true; next = performance.now(); postMessage({ cmd: 'racing' }); }
     if (test) { if (d.vblanks >= test.frames) throw new Stop('done'); return; } if (!racing) return; // loading runs as fast as it can
@@ -60,13 +64,15 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     if (bridge?.attached) {
       const mid = next - VBLANK * k * 0.5;
       while ((left = mid - performance.now()) > 0.2) Atomics.wait(C, CTL.WAKE, 0, left);
+      if (Atomics.load(C, CTL.STATE) === 2) throw new Over();
       if (sub < 3) dispatchSub(++sub);
       while ((left = next - performance.now()) > 0.2) Atomics.wait(C, CTL.WAKE, 0, left);
+      if (Atomics.load(C, CTL.STATE) === 2) throw new Over();
       if (sub === 1) dispatchSub(++sub);
     } else {
       while ((left = next - performance.now()) > 0.2) Atomics.wait(C, CTL.WAKE, 0, left);
     }
-    if (Atomics.load(C, CTL.STATE) === 1) { postMessage({ cmd: 'paused' }); while (Atomics.load(C, CTL.STATE) === 1) Atomics.wait(C, CTL.STATE, 1); next = performance.now(); }
+    if (Atomics.load(C, CTL.STATE) === 1) { postMessage({ cmd: 'paused' }); while (Atomics.load(C, CTL.STATE) === 1) Atomics.wait(C, CTL.STATE, 1); if (Atomics.load(C, CTL.STATE) === 2) throw new Over(); next = performance.now(); }
     woke = performance.now(); if (woke - stat.t > 1000) { const s = (woke - stat.t) / 1000; settle(); store(); postMessage({ cmd: 'stat', delay, ahead, before: stat.before / stat.n, copy: stat.copy / stat.n, picture: stat.picture / stat.n, speed: (d.vblanks - stat.v) / s * VBLANK / 1000, fps: stat.n / s, busy: stat.busy / s / 10, sound: (C[CTL.WPOS] - Atomics.load(C, CTL.RPOS)) / 44.1, gaps: C[CTL.GAPS] }); stat.t = woke; stat.v = d.vblanks; stat.n = 0; stat.busy = stat.before = stat.copy = stat.picture = 0; } };
   const pad = () => { if (test?.pad) return test.at(e.device.vblanks); const a = Atomics.load(C, CTL.AXES); return { buttons: Atomics.load(C, CTL.BUTTONS), rt: a & 255, lt: a >>> 8 & 255, x: a >>> 16 & 255, y: a >>> 24 }; };
   // vibration: the game sends the motor's state at every step; pass on changes, and what goes on for long
@@ -85,4 +91,4 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   let known = graphics !== 'new' && graphics !== 'poster'; const show = ta => { const U = new Uint32Array(ta.scene.buffer), n = U[N.GROUPS]; if (!racing || !n) return; known = true; const t = track(e, [...U.subarray(N.GROUP, N.GROUP + n)], U[N.LAMPS]), gate = new Int32Array(new SharedArrayBuffer(4)); port.postMessage({ track: t, gate: gate.buffer }, [t.vertices.buffer, t.indices.buffer]); Atomics.wait(gate, 0, 0, 60000); };
   e = new Engine(o); if (rtc) e.device.rtc = rtc; e.i16 = new Int16Array(e.memory.buffer); await e.init(); if (shared) { motors = new Motors(e, shared); if (bridge) motors.bridge = bridge; }
   if (jobs.length) { bases = Array.from({ length: 2 }, () => new Uint8Array(new SharedArrayBuffer(baseSize(e)))); seqs = new Int32Array(new SharedArrayBuffer(8)); await Promise.all(jobs.map(p => new Promise(r => { p.onmessage = r; p.postMessage({ init: { wasm, sin, buffers: bases.map(b => b.buffer), seq: seqs.buffer, simRing } }); }))); }
-  const t0 = performance.now(); try { e.run(); postMessage({ cmd: 'end' }); } catch (x) { if (x instanceof Over) return postMessage({ cmd: 'end' }); if (!(x instanceof Stop)) throw x; let h = 0; const b = HEAP >> 2; for (let i = 0x10000 >> 2; i < 0x1000000 >> 2; i++) h = Math.imul(h ^ e.u32[b + i], 0x01000193); postMessage({ cmd: 'test', hash: h >>> 0, samples: e.u32[e.x.soundSamples.value >> 2], renders: e.device.renders, vblanks: e.device.vblanks, ms: performance.now() - t0 }); } }
+  const t0 = performance.now(); try { e.run(); postMessage({ cmd: 'end' }); } catch (x) { if (x instanceof Over) return Atomics.load(C, CTL.STATE) === 2 ? undefined : postMessage({ cmd: 'end' }); if (!(x instanceof Stop)) throw x; let h = 0; const b = HEAP >> 2; for (let i = 0x10000 >> 2; i < 0x1000000 >> 2; i++) h = Math.imul(h ^ e.u32[b + i], 0x01000193); postMessage({ cmd: 'test', hash: h >>> 0, samples: e.u32[e.x.soundSamples.value >> 2], renders: e.device.renders, vblanks: e.device.vblanks, ms: performance.now() - t0 }); } finally { e = motors = bridge = simRing = curSnap = bases = seqs = null; port.close(); for (const p of jobs) p.close(); } }
