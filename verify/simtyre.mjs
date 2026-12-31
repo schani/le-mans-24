@@ -732,8 +732,46 @@ const D = await openData(await nodeDisc(DISC_ROOT));
   const allHit = cm[14] === 1 && cm[29] === 1 && cm[44] === 1;
   const maxDist = Math.max(cm[0] - 6, cm[15] - 8, cm[30] - 10);
   const ok = nPlaced === 3 && simCone.e.sim_cone_count() === 3 && coneEv >= 3 && allHit && maxDist > 5.0 && simCone.cars[0].speed > 27.0;
-  check('contact_cones_launch_events', ok,
-    `placed=${nPlaced} events(-3)=${coneEv} allHit=${allHit} maxTravel=${maxDist.toFixed(1)}m carV=${simCone.cars[0].speed.toFixed(1)}m/s`);
+  // Verify cone state lives in SimWorld (whole-world save/restore is bit-for-bit identical with flying cones)
+  const snapCone = simCone.save();
+  for (let s = 0; s < 30; s++) simCone.step();
+  const cAfter1 = Float64Array.from(new Float64Array(simCone.e.memory.buffer, stPtr, 3 * 15));
+  simCone.restore(snapCone);
+  for (let s = 0; s < 30; s++) simCone.step();
+  const cAfter2 = Float64Array.from(new Float64Array(simCone.e.memory.buffer, stPtr, 3 * 15));
+  let coneDiff = 0;
+  for (let i = 0; i < cAfter1.length; i++) if (cAfter1[i] !== cAfter2[i]) coneDiff++;
+  check('contact_cones_launch_events', ok && coneDiff === 0,
+    `placed=${nPlaced} events(-3)=${coneEv} allHit=${allHit} maxTravel=${maxDist.toFixed(1)}m carV=${simCone.cars[0].speed.toFixed(1)}m/s saveDiff=${coneDiff}`);
+}
+
+// ---- TEST 10c: 4 tyre compounds (Soft/Hard/Inter/Wet) crossover & auto wet start via sim_car / sim_service ----
+{
+  const simCmp = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+  const pTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');
+  const measureGrip = (wet, cmp, kmh = 120) => {
+    simCmp.clear(8);
+    simCmp.weather.wet = wet;
+    simCmp.weather.tyre_start = 92;
+    simCmp.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
+    if (cmp > 0) simCmp.service(0, -1, cmp);
+    simCmp.place(0, 0, 0, 0, 0, kmh / 3.6);
+    simCmp.step();
+    return simCmp.cars[0].wheel[2].grip;
+  };
+  // Dry (wet=0): Soft(1) > Hard(2) > Inter(3) > Wet(4)
+  const d1 = measureGrip(0.0, 1), d2 = measureGrip(0.0, 2), d3 = measureGrip(0.0, 3), d4 = measureGrip(0.0, 4);
+  // Damp (wet=0.3): Inter(3) > Soft(1)
+  const m1 = measureGrip(0.3, 1), m3 = measureGrip(0.3, 3), mAuto = measureGrip(0.3, 0);
+  // Wet (wet=0.7) & Flooded (wet=1.0 @ 180 km/h): Wet(4) > Inter(3) >> Soft(1)
+  const w1 = measureGrip(0.7, 1), w3 = measureGrip(0.7, 3), w4 = measureGrip(0.7, 4), wAuto = measureGrip(0.7, 0);
+  const f1 = measureGrip(1.0, 1, 180), f3 = measureGrip(1.0, 3, 180), f4 = measureGrip(1.0, 4, 180);
+  const ok = d1 > d2 && d2 > d3 && d3 > d4 &&
+    m3 > m1 && Math.abs(mAuto - m3) < 1e-6 &&
+    w4 > w3 && w3 > w1 && Math.abs(wAuto - w4) < 1e-6 &&
+    f4 > f3 && f3 > f1 * 2.5;
+  check('tyre_4compounds_wet_crossover', ok,
+    `dry=[${[d1,d2,d3,d4].map(x=>x.toFixed(2)).join(',')}] w0.3(S,I,auto)=[${m1.toFixed(2)},${m3.toFixed(2)},${mAuto.toFixed(2)}] w0.7(S,I,W,auto)=[${[w1,w3,w4,wAuto].map(x=>x.toFixed(2)).join(',')}] w1.0@180(S,I,W)=[${[f1,f3,f4].map(x=>x.toFixed(2)).join(',')}]`);
 }
 
 // ---- PART B: FULL INTEGRATED CAR TESTS (Porsche 911 GT2 #64 on Suzuka) ----
