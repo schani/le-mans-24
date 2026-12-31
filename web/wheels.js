@@ -68,6 +68,24 @@ export class Wheels {
     const ids = this._ids; ids.clear();
     for (let i = 0, L = cars.length; i < L; i++) { const c = cars[i]; if (c.d < FAR) { near.push(c); ids.set(c.id, c); } }
     if (!near.length) return;
+    // Match nearby cars to per-wheel simulation data when the new simulation is active (own spin, camber, steer, travel, brake heat)
+    const simMap = this._simMap ??= new Map(); simMap.clear();
+    const W = pic.wheels;
+    if (W && W.length > 4) {
+      const WU = new Uint32Array(W.buffer, W.byteOffset, 4), sn = WU[2], sOff = WU[3];
+      if (sn > 0 && sOff + sn * 28 <= W.length) {
+        const ex = cam.eye[0], ey = cam.eye[1], ez = cam.eye[2];
+        for (let i = 0; i < near.length; i++) {
+          const c = near[i], cx = c.at[0] + ex, cy = c.at[1] + ey, cz = c.at[2] + ez;
+          let best = -1, bestD = 9;
+          for (let j = 0; j < sn; j++) {
+            const o = sOff + j * 28, dx = W[o] - cx, dy = W[o + 1] - cy, dz = W[o + 2] - cz, d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD) { bestD = d2; best = o; }
+          }
+          if (best >= 0) simMap.set(c.id, best);
+        }
+      }
+    }
     const P = i => { const q = i * 8, w = gz / Math.max(X[q + 2], 1e-9), a = (X[q] / 320 - 1) * w * gx, b = (1 - X[q + 1] / 240) * w * gy; return [m0 * a + m1 * b + m2 * w, m3 * a + m4 * b + m5 * w, m6 * a + m7 * b + m8 * w]; };
     const all = this._all; all.length = 0;
     for (let li = 0; li < 2; li++) { const list = li ? lists.glass : lists.solid; for (let i = 0, L = list.length; i < L; i++) { const r = list[i]; if (r.c === 2 || r.c === 4) { const t = R[r.q + 10] & 0x1fffff; if (t === TABLES[0] || t === TABLES[1]) all.push(r); } } }
@@ -159,7 +177,22 @@ export class Wheels {
       }
     } else if (dt > 1 || dt < 0) k.heat = 0;
     if (!k.hasLast || dt) { k.hasLast = true; k.lx = atx; k.ly = aty; k.lz = atz; k.la = angle; k.lt = time; }
-    const w = this.list[this.n++]; w.d = d; w.cx = cx; w.cy = cy; w.cz = cz; w.ax = ax; w.ay = ay; w.az = az; w.ux = e2x; w.uy = e2y; w.uz = e2z; w.angle = angle; w.k = k; return w;
+    const w = this.list[this.n++]; w.d = d; w.cx = cx; w.cy = cy; w.cz = cz; w.ax = ax; w.ay = ay; w.az = az; w.ux = e2x; w.uy = e2y; w.uz = e2z; w.angle = angle; w.k = k;
+    const sOff = this._simMap?.get(car.id);
+    if (sOff !== undefined) {
+      const W = pic.wheels, q = sOff + 4 + ((k.front ? 0 : 2) + (k.side > 0 ? 1 : 0)) * 6;
+      const steer = W[q], camber = W[q + 1], turned = W[q + 2], spin = W[q + 3], bTemp = W[q + 5];
+      const ah = car.ahead, rt = car.right, s = k.side, cs = Math.cos(steer), ss = Math.sin(steer), cc = Math.cos(camber), sc = Math.sin(camber);
+      const fx = cs * ah[0] - ss * rt[0], fy = cs * ah[1] - ss * rt[1], fz = cs * ah[2] - ss * rt[2];
+      const a0x = s * (cs * rt[0] + ss * ah[0]), a0y = s * (cs * rt[1] + ss * ah[1]), a0z = s * (cs * rt[2] + ss * ah[2]);
+      const nax = cc * a0x - sc * up[0], nay = cc * a0y - sc * up[1], naz = cc * a0z - sc * up[2];
+      const nux = cc * up[0] + sc * a0x, nuy = cc * up[1] + sc * a0y, nuz = cc * up[2] + sc * a0z;
+      const ne1x = nay * nuz - naz * nuy, ne1y = naz * nux - nax * nuz, ne1z = nax * nuy - nay * nux;
+      const rSign = (ne1x * fx + ne1y * fy + ne1z * fz) >= 0 ? -1 : 1;
+      w.ax = nax; w.ay = nay; w.az = naz; w.ux = nux; w.uy = nuy; w.uz = nuz;
+      w.angle = rSign * turned; k.spin = rSign * spin; k.heat = Math.max(0, Math.min(1, (bTemp - 260) / 480));
+    }
+    return w;
   }
   // is this the brake disc, the rim, …: lies wholly within one of the wheels?
   belongs(r, pic, X, M, gx, gy, gz, P, seenList) {

@@ -17,12 +17,16 @@ function player(e, out, U) { const { u32 } = e, w = a => u32[HEAP + (a & 0xfffff
 // The wheels of all cars, for the marks they leave (marks.js). Word 0: number of cars; from word 4 on 24 words for each: for each wheel (front left, front right, rear left, rear right) x, y, height of the point where it touches the ground, and how much it slides there with
 // what it stands on; width of the front and of the rear tyres; direction ahead and direction up of the car. As the game's own lmSkidder::v1 (0x8c0774b0) has it: the car at +0x48, its measures at +4, plPhysics at +0x24 with the 3 x 4 matrix at +0x80, wheels at +0x58, 172 bytes each
 export const GROUND = { AIR: 0, ROAD: 1, KERB: 2, GRASS: 3, SAND: 4 };
-export function wheels(e, out) { const { u32, f32 } = e, w = a => u32[HEAP + (a & 0xffffff) >> 2], f = a => f32[HEAP + (a & 0xffffff) >> 2], U = new Uint32Array(out.buffer, out.byteOffset, out.length), ptr = p => p >>> 24 === 0x8c; let n = 0; U[0] = 0; out[1] = e.part ?? 1; if (!e.cars) return; // (word 1: how much of a step this is; between.js)
+export function wheels(e, out) { const { u32, f32 } = e, w = a => u32[HEAP + (a & 0xffffff) >> 2], f = a => f32[HEAP + (a & 0xffffff) >> 2], U = new Uint32Array(out.buffer, out.byteOffset, out.length), ptr = p => p >>> 24 === 0x8c; let n = 0; U[0] = U[2] = U[3] = 0; out[1] = e.simView ? 1 : (e.part ?? 1); if (!e.cars) return; // (word 1: how much of a step this is; between.js. With the new simulation every 120 Hz step has true slip)
   for (const s of e.skidders) { if (w(s) !== SKIDDER) { e.looked = 0; continue; } const c = w(s + 0x48), g = ptr(c) ? w(c + 4) : 0, h = ptr(c) ? w(c + 0x24) : 0; if (!ptr(g) || !ptr(h) || w(h) !== PHYSICS) continue; const m = h + 0x80, q = 4 + n * 24;
     for (let k = 0; k < 4; k++) { const v = c + 0x58 + k * 172, a = g + k * 52 + 0x1ac, x = f(a), y = f(a + 4), z = f(a + 8) + f(v), fl = w(v + 0x14), on = w(v + 0xc) >>> 8 & 255; for (let j = 0; j < 3; j++) out[q + k * 4 + j] = f(m + j * 4) * x + f(m + 12 + j * 4) * y + f(m + 24 + j * 4) * z + f(m + 36 + j * 4);
       U[q + k * 4 + 3] = (on ? fl & 8 ? GROUND.ROAD : fl & 4 ? GROUND.KERB : fl & 0x140 ? GROUND.GRASS : fl & 0x230 ? GROUND.SAND : 0 : 0) << 28 | Math.max(0, Math.min(1e5, f(v + 0x58))) * 1024; }
     out[q + 16] = f(g + 0x94); out[q + 17] = f(g + 0x124); for (let j = 0; j < 3; j++) { out[q + 18 + j] = f(m + j * 4); out[q + 21 + j] = f(m + 24 + j * 4); } n++; }
-  U[0] = n; }
+  U[0] = n;
+  // When the new simulation runs, append each wheel's own steer, camber, spin, travel and brake heat for wheels.js (28 floats/car)
+  const sv = e.simView; if (sv && sv.nCars > 0) { const base = 4 + n * 24, sf = sv.f32, off = sv.off, m = Math.min(24, sv.nCars); U[2] = m; U[3] = base;
+    for (let i = 0; i < m; i++) { const sb = off + 4 + i * 88, o = base + i * 28; out[o] = sf[sb]; out[o + 1] = sf[sb + 2]; out[o + 2] = -sf[sb + 1]; out[o + 3] = 0;
+      for (let k = 0; k < 4; k++) { const sw = sb + 26 + k * 15, q = o + 4 + k * 6; out[q] = sf[sw + 7]; out[q + 1] = sf[sw + 8]; out[q + 2] = sf[sw + 9]; out[q + 3] = sf[sw + 10]; out[q + 4] = sf[sw + 6]; out[q + 5] = sf[sw + 12]; } } } }
 export function notes(e, out) {
   const { u32, f32 } = e, U = new Uint32Array(out.buffer), x = e.x.sceneExtra() >> 2, E = e.r32(ENVIRONMENT) >>> 0; out.fill(0);
   for (let k = 0; k < 4; k++) U[k] = u32[x + k]; const n = U[0], g = U[1], c = U[2];
