@@ -5,7 +5,7 @@ import { HEAP } from './engine.js';
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_SLOT_WORDS = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
 export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
 export const AIDS = {
-  auto:   { sSpeed: 0.85, sCs: 0.65, abs: 0.5, tc: 0.5, stability: 0.25 },
+  auto:   { sSpeed: 0.85, sCs: 0.70, abs: 0.5, tc: 0.5, stability: 0.25 },
   mild:   { sSpeed: 0.60, sCs: 0.30, abs: 0.5, tc: 0.0, stability: 0.0  },
   off:    { sSpeed: 0.0,  sCs: 0.0,  abs: 0.0, tc: 0.0, stability: 0.0  },
   strong: { sSpeed: 1.0,  sCs: 0.85, abs: 1.0, tc: 1.0, stability: 0.6  },
@@ -53,7 +53,7 @@ export class Hands {
       const mass = car.mass > 200 ? car.mass : 1250;
       const ayMax = 0.92 * mu * (9.81 + Math.max(0, car.downforce_front) / (0.45 * mass));
       // Speed- & grip-aware rack envelope: Ackermann + speed-tapered slip margin (never leaks full lock at high speed)
-      const alphaMargin = 0.105 / (1 + v / 50);
+      const alphaMargin = 0.090 / (1 + v / 43);
       const dEnv = clamp(Math.atan(L * ayMax / (v * v + 18)) + alphaMargin, 0.035, dMax);
       const dCap = clamp(dEnv * (1 + (1 - sSpeed) * 0.75), 0.035, dMax);
       const gamma = dev === DEVICE.GAMEPAD ? 1.5 : 1.0;
