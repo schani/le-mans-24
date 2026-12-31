@@ -126,7 +126,7 @@ export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = 
     f32[b + 20] = brk;
     f32[b + 21] = c.fuel; f32[b + 22] = c.fuel_max || 75;
     const fl = (c.limiter > 0.5 ? 1 : 0) | (c.shifting > 0.2 ? 2 : 0) | (c.shifting < -0.2 ? 4 : 0) | (c.stalled > 0.5 ? 8 : 0);
-    u32[b + 23] = fl;
+    u32[b + 23] = fl | (((meta[i].raceIdx ?? i) & 0xff) << 8);
     u32[b + 24] = meta[i].carPtr >>> 0;
     f32[b + 25] = c.hit;
     for (let k = 0; k < 4; k++) {
@@ -163,10 +163,16 @@ export function injectSim(e, f32, u32, off) {
   const cm = r32(0x8c23f438);
   if (ptr(cm)) { w32(cm + 0x0c, 0); w32(cm + 0x24, 0); }
 
+  const game = r32(0x8c23dab0), race = ptr(game) ? r32(game + 0x48) : 0;
+  const list = ptr(race) ? r32(race + 0x04) : 0, nList = ptr(race) ? (r32(race + 0x0c) >>> 0) : 0;
+
   let wrote = 0;
   for (let i = 0; i < nCars; i++) {
     const b = off + SIM_HEAD + i * SIM_CAR_WORDS;
-    const car = u32[b + 24]; if (!ptr(car)) continue;
+    const rIdx = (u32[b + 23] >>> 8) & 0xff;
+    let car = (ptr(list) && rIdx < nList) ? r32(list + rIdx * 4) : u32[b + 24];
+    if (!ptr(car)) car = u32[b + 24];
+    if (!ptr(car)) continue;
     const vt = r32(car); if (vt !== VT_PLAYER && vt !== VT_AI) continue;
     const cp = r32(car + 0x190); if (!ptr(cp)) continue;
     const pd = r32(cp + 4), pp = r32(cp + 0x24);
@@ -272,27 +278,41 @@ export function injectSim(e, f32, u32, off) {
   return wrote > 0;
 }
 
+function callDc(e, addr, r4 = 0, r5 = 0, r6 = 0, r7 = 0, f4 = 0, f5 = 0) {
+  const entry = e.x.entry.value >> 2, spPtr = e.x.spPtr() >> 2, savedSp = e.u32[spPtr];
+  const sp = (savedSp - 256) & ~15;
+  e.u32[entry + 4] = r4; e.u32[entry + 5] = r5; e.u32[entry + 6] = r6; e.u32[entry + 7] = r7;
+  e.u32[entry + 15] = sp; e.f32[entry + 20] = f4; e.f32[entry + 21] = f5;
+  e.x.callFn(addr); e.u32[spPtr] = savedSp;
+  return e.u32[entry];
+}
+
 function callCrashSound(e, carPtr, otherPtr, push, angle) {
   try {
     if (e.r8(e.r32(0x8c23dbf8) + 0x65) !== 0) return;
     const cp = e.r32(carPtr + 0x190), pp = e.r32(cp + 0x24), colA = e.r32(cp + 0x28);
     if (!ptr(colA) || !ptr(pp)) return;
     const colB = otherPtr && ptr(otherPtr) ? e.r32(e.r32(otherPtr + 0x190) + 0x28) : 0;
-    const entry = e.x.entry.value >> 2, spPtr = e.x.spPtr() >> 2, savedSp = e.u32[spPtr];
-    const call = (addr, r4, r5 = 0, r6 = 0, r7 = 0, f4 = 0, f5 = 0) => {
-      const sp = (savedSp - 256) & ~15;
-      e.u32[entry + 4] = r4; e.u32[entry + 5] = r5; e.u32[entry + 6] = r6; e.u32[entry + 7] = r7;
-      e.u32[entry + 15] = sp; e.f32[entry + 20] = f4; e.f32[entry + 21] = f5;
-      e.x.callFn(addr); e.u32[spPtr] = savedSp;
-      return e.u32[entry];
-    };
     let mgr = e.r32(0x8c2b7580);
     if (!ptr(mgr)) {
-      mgr = call(0x8c010338, 196);
-      if (ptr(mgr)) { call(0x8c18ca28, mgr); e.w32(0x8c2b7580, mgr); }
+      mgr = callDc(e, 0x8c010338, 196);
+      if (ptr(mgr)) { callDc(e, 0x8c18ca28, mgr); e.w32(0x8c2b7580, mgr); }
     }
-    if (ptr(mgr)) call(0x8c18c084, mgr, colA, colB, pp, push, angle);
+    if (ptr(mgr)) callDc(e, 0x8c18c084, mgr, colA, colB, pp, push, angle);
   } catch { /* sound manager not ready */ }
+}
+
+function stopPitRefuelSound(e) {
+  try {
+    const pitSnd = e.r32(0x8c27a238), fuelSnd = ptr(pitSnd) ? e.r32(pitSnd) : 0;
+    if (ptr(fuelSnd)) {
+      const vt = e.r32(fuelSnd);
+      if (ptr(vt)) {
+        const stopFn = e.r32(vt + 0x1c);
+        if (ptr(stopFn)) callDc(e, stopFn, fuelSnd);
+      }
+    }
+  } catch { /* sound node not ready */ }
 }
 
 // ---- Main Bridge controller (lives in worker.js or Node test)
@@ -333,11 +353,13 @@ export class Bridge {
       const isPlayer = vt === VT_PLAYER;
       const model = this.modelOf(e, carPtr) || (isPlayer ? this.ini.carModel : '');
       meta.push({
-        slot: meta.length, carPtr, cp, pd, pp, isPlayer, model, midAxleX, maxSteer,
+        slot: meta.length, raceIdx: i, carPtr, cp, pd, pp, isPlayer, model, midAxleX, maxSteer,
         x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
         goodX: ox + midAxleX * fx, goodY: oy + midAxleX * fy, goodZ: oz + midAxleX * fz, goodH: Math.atan2(fy, fx),
         lastFuelLitres: e.rf(cp + 0x450), lastDcWear: e.rf(cp + 0xec), lastDcTyre: e.r32(cp + 0x48c) | 0,
-        pitStopTicks: 0, pitCrewTicks: 0, pitCrewTotal: 0, pitWantFuel: -1, pitWantCmp: 0, pitServiced: false, pitExitDist: 0, pitRoadTicks: 0, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
+        wasInPit: false, pitEntryX: 0, pitEntryY: 0, pitDist: 0, pitRoadTicks: 0, pitStopTicks: 0,
+        pitCrewActive: false, pitCrewStarted: false, pitCrewSteps: 0, pitStepToggle: 0, pitMenuIdle: 0, pitMenuSig: -1,
+        pitServiced: false, pitEarlyExit: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
       });
     }
     if (!meta.length) return false;
@@ -411,7 +433,32 @@ export class Bridge {
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
-    for (const m of this.meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
+    for (const m of this.meta) {
+      m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
+      m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
+      m.pitMenuIdle = 0; m.pitMenuSig = -1; m.pitServiced = false; m.pitEarlyExit = false;
+      m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0;
+    }
+  }
+
+  // Dreamcast swaps lmPlayerCar <-> lmAiCar in race->cars[raceIdx] via fn_8c04cb18 on pit entry, pit exit, and finish.
+  // Keep every car's cached pointers and motors.js lookup table bound to the live object.
+  syncCarPtrs(e) {
+    const list = e.r32(this.race + 0x04); if (!ptr(list)) return false;
+    let changed = false;
+    for (const m of this.meta) {
+      const cur = e.r32(list + m.raceIdx * 4);
+      if (!ptr(cur) || cur === m.carPtr) continue;
+      const vt = e.r32(cur); if (vt !== VT_PLAYER && vt !== VT_AI) continue;
+      const cp = e.r32(cur + 0x190); if (!ptr(cp)) continue;
+      const pd = e.r32(cp + 4), pp = e.r32(cp + 0x24);
+      if (!ptr(pd) || !ptr(pp) || e.r32(pp) !== VT_PHYS) continue;
+      this.byPtr.delete(m.carPtr >>> 0);
+      m.carPtr = cur; m.cp = cp; m.pd = pd; m.pp = pp;
+      this.byPtr.set(cur >>> 0, m);
+      changed = true;
+    }
+    return changed;
   }
 
   // Place a flipped, hanging, off-map or stuck car back onto its wheels on the nearest free spot of the racing line.
@@ -448,7 +495,17 @@ export class Bridge {
   }
 
   isLive(e, game) {
-    return this.attached && e.r32(0x8c26d010) === 0 && e.r32(game + 0x48) === this.race;
+    if (!this.attached || e.r32(0x8c26d010) !== 0) return false;
+    const curRace = e.r32(game + 0x48);
+    if (!ptr(curRace)) return false;
+    if (curRace !== this.race) {
+      // Dreamcast recreates lmRace on post-race replay and on "Restart session"; rebind seamlessly if car count matches
+      const nCars = e.r32(curRace + 0x0c) >>> 0, list = e.r32(curRace + 0x04);
+      if (!nCars || nCars > 40 || !ptr(list)) return false;
+      this.race = curRace;
+      this.syncCarPtrs(e);
+    }
+    return true;
   }
 
   isPaused(e, game) {
@@ -460,6 +517,7 @@ export class Bridge {
   step120(e, game, rawInput) {
     if (!this.isLive(e, game)) return null;
     if (this.isPaused(e, game)) return { slot: this.lastSlot, seq: this.seq, tick: this.tick, paused: true };
+    this.syncCarPtrs(e);
 
     const race = this.race, { sim, meta, ini } = this;
     const started = e.r8(race + 0x98) !== 0 || (ini.raceType === 6 && e.r32(race + 0x9c) > 0);
@@ -469,12 +527,28 @@ export class Bridge {
     // Detect replay start / end
     if (this.prevRepState !== 0 && repState === 0 && this.log.length > 0) {
       sim.restore(this.t0); this.hands.restore(this.hands0);
-      for (const m of meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
+      for (const m of meta) {
+        m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
+        m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
+        m.pitMenuIdle = 0; m.pitMenuSig = -1; m.pitServiced = false; m.pitEarlyExit = false;
+        m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0;
+        m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading;
+      }
       this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
     } else if (this.prevRepState === 0 && repState !== 0) {
       this.inReplay = false;
     }
     this.prevRepState = repState;
+    // Prevent Dreamcast's original-physics position checksum (fn_8c14a658) from falsely aborting new-sim replays on tick 0
+    if (this.inReplay && ptr(rep)) {
+      for (const m of meta) {
+        const ctrl = e.r32(rep + m.raceIdx * 4);
+        if (ptr(ctrl)) {
+          e.u8[HEAP + (ctrl + 0x60 & 0xffffff)] = 1;
+          e.u8[HEAP + (ctrl + 0x61 & 0xffffff)] = 0;
+        }
+      }
+    }
 
     // Detect "Restart session" in game's own pause menu
     if (!this.inReplay && this.wasStarted && !started && timer < 0.5) this.reset();
@@ -490,7 +564,7 @@ export class Bridge {
     } else {
       let pitMask = 0, finMask = 0;
       for (const m of meta) {
-        if (e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0) pitMask |= 1 << m.slot;
+        if (e.r8(m.carPtr + 0x50) !== 0) pitMask |= 1 << m.slot;
         if (e.r8(m.carPtr + 0x15c) !== 0) finMask |= 1 << m.slot;
       }
       raw = {
@@ -554,49 +628,53 @@ export class Bridge {
         }
       }
 
-      // Pit stop crew service (exact original fn_8c0444c8 crew times: 5 s tyres + 5 s downforce if changed + 5 s * fuel added)
+      // Pit stop: hold car while Dreamcast's own fn_8c0444c8 crew works (messages, sounds, fuel, tyres, downforce).
+      // Works anywhere in pit lane (including wrong stall), supports drive-through without stopping, and recovers early exit / early merge cleanly.
       let pitHold = this.inReplay ? (((raw.holdMask >>> m.slot) & 1) !== 0) : false;
       if (!this.inReplay) {
-        if (inPit) {
-          if (m.pitServiced) {
-            // Safeguard: if player merges back onto the main racing line (within 4.5 m) after service and misses Dreamcast's pit-exit gate, release pit limiter & restore main checkpoint path
-            m.pitExitDist += car.speed * DT;
-            const ln = m.pitExitDist > 150 ? sim.line(car.pos[0], car.pos[1], car.pos[2]) : null;
-            if (ln?.found && Math.abs(ln.side) < 4.5) m.pitRoadTicks++; else m.pitRoadTicks = 0;
-            if (m.pitRoadTicks >= 60 || m.pitExitDist > 700) {
-              e.u8[HEAP + (m.carPtr + 0x50 & 0xffffff)] = 0;
-              e.u8[HEAP + (m.carPtr + 0x1a0 & 0xffffff)] = 0;
-              const trk = e.r32(m.carPtr + 0x2c); if (ptr(trk)) e.w32(trk + 0x20, 0);
-              m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0;
-            }
-          } else if (m.pitCrewTotal > 0) {
-            pitHold = true;
-            if (++m.pitCrewTicks >= m.pitCrewTotal) {
-              sim.service(m.slot, m.pitWantFuel, m.pitWantCmp);
-              let list = this.pitEvents.get(this.tick);
-              if (!list) this.pitEvents.set(this.tick, list = []);
-              list.push({ slot: m.slot, fuelKg: m.pitWantFuel, cmp: m.pitWantCmp });
-              e.w32(m.carPtr + 0x1f4, 1); // repair bodywork damage in pit stop
-              m.pitServiced = true; m.pitExitDist = 0; m.pitRoadTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
+        if (inPit && !finished) {
+          if (!m.wasInPit) {
+            m.wasInPit = true; m.pitEntryX = car.pos[0]; m.pitEntryY = car.pos[1];
+            m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
+            m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
+            m.pitMenuIdle = 0; m.pitMenuSig = -1; m.pitServiced = false; m.pitEarlyExit = false;
+          }
+          if (m.pitCrewActive) {
+            // If the human hasn't confirmed the pit menu yet (crew hasn't started "CHANGING TIRES") and pushes throttle to abort, let them roll on
+            if (m.isPlayer && !m.pitCrewStarted && raw.throttle > 0.65 && raw.brake < 0.1) {
+              m.pitCrewActive = false; m.pitStopTicks = 0; m.pitMenuIdle = 0; pitHold = false;
+            } else {
+              pitHold = true;
             }
           } else {
-            if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
-            if (m.pitStopTicks === 30) {
-              const pitMgr = e.r32(m.carPtr + 0x74), pitSetup = ptr(pitMgr) ? e.r32(pitMgr + 0x3b8) : 0;
-              const fuelMax = car.fuel_max || 75, curFrac = clamp(car.fuel / fuelMax, 0, 1);
-              const wantFrac = ptr(pitSetup) ? clamp(e.rf(pitSetup), curFrac, 1) : 1.0;
-              const wantDf = ptr(pitSetup) ? (e.r32(pitSetup + 0x04) | 0) : (e.r32(m.cp + 0x488) | 0);
-              const dcTyre = ptr(pitSetup) ? (e.r32(pitSetup + 0x08) | 0) : (e.r32(m.cp + 0x48c) | 0);
-              const dfSec = wantDf !== (e.r32(m.cp + 0x488) | 0) ? 5.0 : 0.0;
-              const fuelSec = Math.max(0, wantFrac - curFrac) * 5.0;
-              m.pitWantFuel = wantFrac * fuelMax;
-              m.pitWantCmp = (dcTyre >= 0 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
-              m.pitCrewTotal = Math.round((5.0 + dfSec + fuelSec) * 120);
-              m.pitCrewTicks = 0; pitHold = true;
+            // Stopping anywhere inside the pit lane (before service) calls the pit crew
+            if (!m.pitServiced && m.isPlayer && car.speed < 0.8 && raw.throttle < 0.25) {
+              if (++m.pitStopTicks >= 30 && e.r32(m.carPtr) === VT_AI) {
+                e.w32(m.carPtr + 0x23c, 32);
+                e.w32(m.carPtr + 0x274, 0);
+                e.w32(m.carPtr + 0x278, 9999);
+                e.w32(m.carPtr + 0x29c, 0);
+                e.u8[HEAP + (m.carPtr + 0x271 & 0xffffff)] = 0;
+                m.pitCrewActive = true; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
+                m.pitMenuIdle = 0; m.pitMenuSig = -1;
+                pitHold = true;
+              }
+            } else {
+              m.pitStopTicks = 0;
+            }
+            // Early exit / merge safeguard (serviced OR drive-through): if car returns onto main racing line or reverses back out of pit entry, invoke fn_8c043f88 on next 30 Hz step
+            if (!m.pitCrewActive) {
+              m.pitDist += car.speed * DT;
+              const fromEntry = Math.hypot(car.pos[0] - m.pitEntryX, car.pos[1] - m.pitEntryY);
+              const ln = (m.pitDist > 35 || fromEntry > 20) ? sim.line(car.pos[0], car.pos[1], car.pos[2]) : null;
+              if (ln?.found && Math.abs(ln.side) < 4.5) m.pitRoadTicks++; else m.pitRoadTicks = 0;
+              if (m.pitRoadTicks >= 45 || m.pitDist > 800) m.pitEarlyExit = true;
             }
           }
         } else {
-          m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.pitExitDist = 0; m.pitRoadTicks = 0;
+          m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
+          m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
+          m.pitMenuIdle = 0; m.pitMenuSig = -1; m.pitServiced = false; m.pitEarlyExit = false;
         }
         if (pitHold) raw.holdMask |= 1 << m.slot;
       }
@@ -633,12 +711,13 @@ export class Bridge {
   applyToEngine(e, game) {
     if (!this.isLive(e, game)) return false;
     const { sim, meta, conesMeta, pendingEvents } = this;
+    let repacked = this.syncCarPtrs(e);
     // Live weather wetness sync + detect Dreamcast pit-crew service (fn_8c02bb84) BEFORE overwriting carPhysics
     sim.weather.wet = readWetness(e);
-    let serviced = false;
     if (!this.inReplay) {
       for (const m of meta) {
-        const inPit = e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0;
+        if (m.pitCrewActive) continue;
+        const inPit = e.r8(m.carPtr + 0x50) !== 0;
         const curFuelLitres = e.rf(m.cp + 0x450), curWear = e.rf(m.cp + 0xec), curDcTyre = e.r32(m.cp + 0x48c) | 0;
         const fuelUp = curFuelLitres > m.lastFuelLitres + 0.5;
         const tyreChg = (m.lastDcWear > 0.002 && curWear < 1e-4) || (inPit && curDcTyre !== m.lastDcTyre);
@@ -651,14 +730,91 @@ export class Bridge {
           if (!list) this.pitEvents.set(this.tick, list = []);
           list.push({ slot: m.slot, fuelKg, cmp });
           m.pitServiced = true;
-          serviced = true;
+          repacked = true;
         }
         m.lastDcTyre = curDcTyre;
       }
     }
-    if (serviced) packSim(sim, meta.length, meta, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS, this.seq, this.tick, conesMeta);
+    if (repacked) packSim(sim, meta.length, meta, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS, this.seq, this.tick, conesMeta);
+
+    // Preserve Dreamcast's smooth live refuel gauge while fn_8c0444c8 is actively servicing a car
+    const savedFuels = meta.map(m => (m.pitCrewActive && m.pitCrewStarted) ? e.rf(m.cp + 0x450) : -1);
     const ok = injectSim(e, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS);
     if (!ok) return false;
+    for (let i = 0; i < meta.length; i++) {
+      if (savedFuels[i] >= 0) e.f32[HEAP + (meta[i].cp + 0x450 & 0xffffff) >> 2] = savedFuels[i];
+    }
+
+    // Run Dreamcast's own pit crew state machine (fn_8c0444c8) & early pit-exit recovery (fn_8c043f88)
+    if (!this.inReplay) {
+      let needRepack = false;
+      for (const m of meta) {
+        if (m.pitEarlyExit) {
+          m.pitEarlyExit = false;
+          if (e.r8(m.carPtr + 0x50) !== 0) {
+            stopPitRefuelSound(e);
+            if (e.r32(m.carPtr) === VT_AI) {
+              try { callDc(e, 0x8c043f88, m.carPtr); } catch {}
+              this.syncCarPtrs(e);
+            }
+            if (e.r8(m.carPtr + 0x50) !== 0) {
+              e.u8[HEAP + (m.carPtr + 0x50 & 0xffffff)] = 0;
+              const trk = e.r32(m.carPtr + 0x2c); if (ptr(trk)) e.w32(trk + 0x20, 0);
+              const hud = e.r32(m.carPtr + 0x74); if (ptr(hud)) try { callDc(e, 0x8c03ed5c, hud); } catch {}
+            }
+            m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitServiced = false; m.pitCrewActive = false;
+            needRepack = true;
+          }
+          continue;
+        }
+        if (!m.pitCrewActive) continue;
+        if (e.r8(m.carPtr + 0x50) === 0 || e.r32(m.carPtr) !== VT_AI) {
+          stopPitRefuelSound(e);
+          m.pitCrewActive = false; m.pitCrewStarted = false;
+          continue;
+        }
+        // If Pit Menu is still open, wait while the human adjusts options, then auto-confirm after 2.5 s of idle
+        const hud = e.r32(m.carPtr + 0x74);
+        if (ptr(hud) && e.r8(hud + 0x354) === 0) {
+          const pm = hud + 852;
+          const sig = ((e.r32(pm + 0x18) & 15) << 20) ^ ((e.r32(pm + 0x1c) & 15) << 16) ^ ((e.r32(pm + 0x20) & 15) << 12) ^ (Math.round(e.rf(pm + 0x24) * 100) & 0xfff);
+          if (sig !== m.pitMenuSig) { m.pitMenuSig = sig; m.pitMenuIdle = 0; }
+          else if (++m.pitMenuIdle >= 75) {
+            try { callDc(e, 0x8c194848, pm); } catch {}
+            e.u8[HEAP + (hud + 0x354 & 0xffffff)] = 1;
+          }
+        }
+        // Step fn_8c0444c8 at 15 Hz (every 2nd 30 Hz step, matching F(car, 0x280) = 15.0)
+        if ((m.pitStepToggle ^= 1) === 1) {
+          e.f32[HEAP + (m.pp + 0x6c & 0xffffff) >> 2] = 0; // ensure speed <= 0.555 m/s while held
+          // Safety release if traffic check (0x27e) holds too long after service timer elapsed
+          if ((e.r32(m.carPtr + 0x274) | 0) > (e.r32(m.carPtr + 0x278) | 0) + 30) e.u8[HEAP + (m.carPtr + 0x27e & 0xffffff)] = 1;
+          try { callDc(e, 0x8c0444c8, m.carPtr); } catch {}
+          if ((e.r32(m.carPtr + 0x274) | 0) >= 2) m.pitCrewStarted = true;
+        }
+        m.pitCrewSteps++;
+        if (e.r8(m.carPtr + 0x271) !== 0 || m.pitCrewSteps > 600) {
+          if (e.r8(m.carPtr + 0x271) === 0) stopPitRefuelSound(e);
+          const car = sim.cars[m.slot], tank = e.rf(m.pd + 0x3e0) || 100;
+          const fuelKg = clamp(e.rf(m.cp + 0x450) / tank, 0, 1) * (car.fuel_max || 75);
+          const dcTyre = e.r32(m.cp + 0x48c) | 0;
+          const cmp = dcTyreToSim(dcTyre);
+          sim.service(m.slot, fuelKg, cmp);
+          let list = this.pitEvents.get(this.tick);
+          if (!list) this.pitEvents.set(this.tick, list = []);
+          list.push({ slot: m.slot, fuelKg, cmp });
+          e.w32(m.carPtr + 0x1f4, 1); // repair bodywork damage in pit stop
+          m.pitCrewActive = false; m.pitCrewStarted = false; m.pitServiced = true;
+          m.pitStopTicks = 0; m.pitCrewSteps = 0; m.lastDcTyre = dcTyre;
+          needRepack = true;
+        }
+      }
+      if (needRepack) {
+        packSim(sim, meta.length, meta, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS, this.seq, this.tick, conesMeta);
+        injectSim(e, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS);
+      }
+    }
+
     for (const m of meta) {
       e.u8[HEAP + (m.cp + 0x420 & 0xffffff)] = 0;
       e.u8[HEAP + (m.cp + 0x421 & 0xffffff)] = 0;
