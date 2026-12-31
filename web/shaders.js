@@ -1,4 +1,6 @@
+import { BOWL, CLEAR } from './nose.js';
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
+import { PANELS, PANEL_PAINT, LENS, LENS_PAINT, WEATHER } from './bodywork.js';
 import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { ROOMS } from './rooms.js'; import { WEAR } from './wear.js';
 export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
@@ -95,9 +97,11 @@ export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; uniform
 // ---- what comes from the game's own polygon stream: cars, people, smoke. Corners: x and y in 640 x 480, z = 1 / w; normal seen from the camera
 const STREAM = `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aCol; layout(location = 3) in vec4 aOfs; layout(location = 4) in vec4 aNormal; uniform vec4 uGame; uniform mat4 uWhole; // inverse scales of the game's projection; for bodies from shape.js, whose corners are given in the car's own frame: where the car is
-vec3 place() { if (uWhole[3][3] > 0.5) return (uWhole * vec4(aPos, 1.0)).xyz; float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
+vec3 place() { if (uWhole[3][3] > 0.5) { vec3 p = aPos;
+    if (abs(aUv.x + 24.0) < 0.3) { float a = uWhole[0].w; vec2 d = vec2(aUv.x + 24.0, aUv.y); p.yz += mat2(cos(a),sin(a),-sin(a),cos(a))*d-d; }
+    if (aUv.x < -31.9 && aUv.x > -32.1) p.xy -= vec2(aUv.x + 32.0, aUv.y) * smoothstep(8.0, 27.0, length(uWhole[3].xyz)); if (aUv.x < -39.5 && aUv.x > -40.5) p.xy -= vec2(aUv.x + 40.0, aUv.y) * smoothstep(8.0, 28.0, length(uWhole[3].xyz)); if (aUv.x == -36.0 || aUv.x == -35.0) p.x += aUv.y * (float(aUv.x == -36.0) - smoothstep(8.0, 28.0, length(uWhole[3].xyz))); return (uWhole * vec4(p, 1.0)).xyz; } float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
 `;
-export const CAR_VS = F + PLACE + STREAM + `out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; vUv = aUv; gl_Position = clip(vP); }`;
+export const CAR_VS = F + PLACE + STREAM + `out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; if (aUv.x == -35.0) vCol.rgb *= 1.0 - smoothstep(10.0, 26.0, length(uWhole[3].xyz)); vUv = aUv; gl_Position = clip(vP); }`;
 export const CAR_CAST_VS = F + STREAM + `uniform mat4 uLight; out vec2 vUv; void main() { vUv = aUv; vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; uniform bool uHoles; void main() { if (uHoles && texture(uTex, vUv).a < 0.4) discard; }`;
 // uKind: 0 painted body, 1 textured body, 2 wheels, driver and other parts, 3 glass, 4 thing without normals that stands beside the track, 5 smoke and dust, 6 lights, 7 marks on the ground, 8 hills on the horizon, 9 flames
@@ -105,6 +109,7 @@ export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
 uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
 uniform vec4 uCar[3], uShape[2]; uniform sampler2DArray uDetail; // from the camera's place to the car's: ahead, up, to the right; how far the car reaches back and ahead, half its width, height | places of the front and rear wheels along the car, across, 1: open racing car (cut into a nose, a middle and a tail)
+${PANELS}${LENS}${BOWL}
 float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
 float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 void main() {
@@ -119,8 +124,11 @@ void main() {
   if (uKind == 5) { float s = sunlight(vP, vec3(0, 1, 0)), g = pow(clamp(dot(-v, l), 0.0, 1.0), 6.0); c = mix(alb, vec3(lum(alb)), 0.3) * (uSunCol.rgb * s * (0.2 + 0.8 * g) + around(vP, vec3(0, 1, 0), open)); float behind = uProj.z / max(NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy * 0.5), 0)).r, 1e-7) - 1.0 / gl_FragCoord.w; o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a * clamp(behind * 1.6, 0.0, 1.0)); return; }
   vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = uKind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
   float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
-  if (uKind == 4 || uKind == 7) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
-  if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.0); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp(0.45 + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0)); o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
+  if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
+  if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
+    if (abs(vUv.x+12.0)<0.01) c *= vec3(0.67,0.83,0.92);
+${CLEAR}
+    o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
   bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
   float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
@@ -131,10 +139,13 @@ void main() {
     // where nose, middle and tail meet: a gap, with fasteners on both sides
     if (near > 0.0 && uShape[1].w > 0.5) { float slant = inversesqrt(max(1.0 - G.x * G.x, 0.04)); float s1 = abs(G.z) > 0.65 ? L.y : L.z; for (int i = 0; i < 2; i++) { float d = (L.x - (i == 0 ? uShape[1].x - 0.47 : uShape[1].y + 0.47)) * slant, gap = cover(d, 0.0032, px); alb *= 1.0 - 0.92 * gap * near; f *= 1.0 - gap * near; bent += uCar[0].xyz * clamp(d / 0.006, -1.0, 1.0) * cover(d, 0.008, px) * 0.35 * near; vec2 q = vec2(abs(d) - 0.03, (fract(s1 / 0.125) - 0.5) * 0.125); float pin = clamp((0.0075 - length(q)) / px + 0.5, 0.0, 1.0) * near; alb = mix(alb, vec3(0.10), pin); f0 = mix(f0, vec3(0.6), pin); f *= 1.0 - pin; }
       // slits that let the air out above the wheels
-      vec2 q = vec2(L.x - (L.x > 0.5 * (uShape[1].x + uShape[1].y) ? uShape[1].x + 0.02 : uShape[1].y - 0.02), across - uShape[1].z); if (G.y > 0.55 && abs(q.x) < 0.17 && abs(q.y) < 0.12) { float in1 = clamp((0.105 - abs(q.y)) / px + 0.5, 0.0, 1.0) * clamp((0.15 - abs(q.x)) / px + 0.5, 0.0, 1.0), x = fract(q.x / 0.05 + 0.5) - 0.5, slit = cover((x + 0.12) * 0.05, 0.0085, px) * in1 * near; alb *= 1.0 - 0.95 * slit; f *= 1.0 - slit; f0 *= 1.0 - slit; bent += uCar[0].xyz * smoothstep(-0.05, 0.3, x) * smoothstep(0.5, 0.3, x) * 0.5 * in1 * near; } }
+      vec2 q = vec2(L.x - (uShape[1].x + 0.02), across - uShape[1].z); if (G.y > 0.55 && abs(q.x) < 0.17 && abs(q.y) < 0.12) { float in1 = clamp((0.105 - abs(q.y)) / px + 0.5, 0.0, 1.0) * clamp((0.15 - abs(q.x)) / px + 0.5, 0.0, 1.0), x = fract(q.x / 0.05 + 0.5) - 0.5, slit = cover((x + 0.12) * 0.05, 0.0085, px) * in1 * near; alb *= 1.0 - 0.95 * slit; f *= 1.0 - slit; f0 *= 1.0 - slit; bent += uCar[0].xyz * smoothstep(-0.05, 0.3, x) * smoothstep(0.5, 0.3, x) * 0.5 * in1 * near; } }
+${PANEL_PAINT}
     // dirt that the wheels throw up, rubber on the nose, soot at the tail
     vec2 back = uShape[1].xy - L.x; vec2 spray = smoothstep(vec2(0.05), vec2(0.35), back) * smoothstep(vec2(1.5), vec2(0.4), back); float low = smoothstep(0.36, 0.05, L.y), dirt = max(low * 0.6, max(spray.x, spray.y) * smoothstep(0.62, 0.12, L.y) * step(0.3, abs(G.z))); dirt = max(dirt, smoothstep(-0.5, -0.9, G.x) * 0.45); dirt = clamp(dirt * (0.35 + 1.1 * spots.b) - 0.10 + 0.25 * (fine.b - 0.5) * dirt, 0.0, 1.0);
     float speck = smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
+${WEATHER}
+${LENS_PAINT}
     // flakes of metal in the paint; not right in front of the eye, where each would be a white square
     if (px < 0.01 && px > 0.0018 && dark > 0.03) { vec3 i = floor(L / 0.0035); float a = hash3(i), b = hash3(i + 17.0); vec3 m = normalize(n + (vec3(a, b, hash3(i + 31.0)) - 0.5) * 0.7); gleam = pow(max(dot(m, normalize(v + l)), 0.0), 900.0) * (1.0 - dirt) * smoothstep(0.0018, 0.0036, px) * (1.0 - smoothstep(0.0036, 0.007, px)) * 0.35; }
     if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }
