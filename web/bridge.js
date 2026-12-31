@@ -792,7 +792,7 @@ export class Bridge {
           try { callDc(e, 0x8c0444c8, m.carPtr); } catch {}
           if ((e.r32(m.carPtr + 0x274) | 0) >= 2) m.pitCrewStarted = true;
         }
-        m.pitCrewSteps++;
+        if (!ptr(hud) || e.r8(hud + 0x354) !== 0) m.pitCrewSteps++; // (as long as the player is choosing in the pit menu, nothing runs out)
         if (e.r8(m.carPtr + 0x271) !== 0 || m.pitCrewSteps > 600) {
           if (e.r8(m.carPtr + 0x271) === 0) stopPitRefuelSound(e);
           const car = sim.cars[m.slot], tank = e.rf(m.pd + 0x3e0) || 100;
