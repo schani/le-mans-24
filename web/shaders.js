@@ -1,5 +1,5 @@
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
-import { PANELS, PANEL_PAINT } from './bodywork.js';
+import { PANELS, PANEL_PAINT, LENS, LENS_PAINT } from './bodywork.js';
 import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { ROOMS } from './rooms.js'; import { WEAR } from './wear.js';
 export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
@@ -100,7 +100,7 @@ export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
 uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
 uniform vec4 uCar[3], uShape[2]; uniform sampler2DArray uDetail; // from the camera's place to the car's: ahead, up, to the right; how far the car reaches back and ahead, half its width, height | places of the front and rear wheels along the car, across, 1: open racing car (cut into a nose, a middle and a tail)
-${PANELS}
+${PANELS}${LENS}
 float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
 float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 void main() {
@@ -132,6 +132,7 @@ ${PANEL_PAINT}
     // dirt that the wheels throw up, rubber on the nose, soot at the tail
     vec2 back = uShape[1].xy - L.x; vec2 spray = smoothstep(vec2(0.05), vec2(0.35), back) * smoothstep(vec2(1.5), vec2(0.4), back); float low = smoothstep(0.36, 0.05, L.y), dirt = max(low * 0.6, max(spray.x, spray.y) * smoothstep(0.62, 0.12, L.y) * step(0.3, abs(G.z))); dirt = max(dirt, smoothstep(-0.5, -0.9, G.x) * 0.45); dirt = clamp(dirt * (0.35 + 1.1 * spots.b) - 0.10 + 0.25 * (fine.b - 0.5) * dirt, 0.0, 1.0);
     float speck = smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
+${LENS_PAINT}
     // flakes of metal in the paint; not right in front of the eye, where each would be a white square
     if (px < 0.01 && px > 0.0018 && dark > 0.03) { vec3 i = floor(L / 0.0035); float a = hash3(i), b = hash3(i + 17.0); vec3 m = normalize(n + (vec3(a, b, hash3(i + 31.0)) - 0.5) * 0.7); gleam = pow(max(dot(m, normalize(v + l)), 0.0), 900.0) * (1.0 - dirt) * smoothstep(0.0018, 0.0036, px) * (1.0 - smoothstep(0.0036, 0.007, px)) * 0.35; }
     if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }

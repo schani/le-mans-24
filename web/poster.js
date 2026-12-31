@@ -1,6 +1,6 @@
 // The race as a printed poster: a few flat inks with hard edges, laid over each other, photographed on film (grain.js). It stands on the new graphics (scene.js) and takes from there the track, the cameras, the sun and its shadows;
 // but no surface is lit as in reality. Each one has two or three inks, and light, shade and its texture only decide which of them is printed. Nothing is reflected, and the sky is a picture of its own.
-import { PANELS, PANEL_INK } from './bodywork.js';
+import { PANELS, PANEL_INK, LENS } from './bodywork.js';
 import { Scene } from './scene.js'; import { HEAD, FRAME, COMMON, PLACE, SHADOW, SCREEN } from './glsl.js'; import { VOLUME } from './surround.js'; import { TRACK_VS, CAR_VS, BACK_VS, TEXTURES } from './shaders.js'; import { N } from './world.js'; import { Renderer, VS as FLAT_VS, FS as FLAT_FS } from './render.js'; import { VS as MARKS_VS } from './marks.js'; import { read } from './readout.js'; import { Ladder } from './ladder.js'; import { SPEED, rush } from './speed.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { ROOMS } from './rooms.js'; import { WEAR } from './wear.js'; import { Edge } from './edge.js'; import { NAMES, HUES, NEAREST, inksFor, lettersFor } from './inks.js'; import { GRAIN as FILM, film, reel } from './grain.js'; import { cuts } from './cuts.js';
 const F = HEAD + FRAME + COMMON, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const FILM_AT = 16, ROUGH_AT = 22, DEEP_AT = 21, LINED_AT = 30, // which texture units the grain, the roughness and the distances use (the new graphics have glow, shade in corners and reflections there, there are none here)
@@ -60,7 +60,7 @@ void main() {
   o = vec4(lit, PASS == 2 ? a * 0.6 : a); }`; // (the ground keeps more of its ink in the distance, for the road to stay in sight)
 const CAR_FS = F + INK + SHADOW + VOLUME + LAMPS + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex, uNear; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase, uCar[3], uShape[2]; uniform bool uFlat, uBody; layout(location = 0) out vec4 o; // uBody: solid things; cars are marked by alpha 0 then: the strokes of speed.js stay behind them. Kinds: see CAR_FS in shaders.js
-${PANELS}
+${PANELS}${LENS}
 void main() {
   vec4 k = uFlat ? fCol : vCol; if (uBase.a > 0.0) k.rgb = uBase.rgb; if (uMode.z == 0) k.a = 1.0; vec4 t = vec4(1.0); if (uMode.x == 1) { t = texture(uTex, vUv); if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
   if (PASS == 1) k.a = clamp((k.a - 0.5) / max(fwidth(k.a), 0.05) + 0.5, 0.0, 1.0); float d = length(vP); vec3 v = -vP / d, l = uSun.xyz; vec4 grain = rough(vUv * 2.0), q = rough((vP.xz + uEye.xz) / 7.0);

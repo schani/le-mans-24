@@ -27,5 +27,30 @@ export const PANEL_INK = `
     vec3 p = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0)));
     vec3 joint = panel(p, vec3(0.0, dot(uCar[1].xyz, g), 0.0), 0.5 * (length(dFdx(vP)) + length(dFdy(vP))));
     c = mix(mix(c, NAVY, joint.x), CREAM, joint.y);
+    if (uMode.x == 1) {
+      float glass = lens(p, dot(uCar[0].xyz, g), t.rgb);
+      c = mix(c, mix(RED, ORANGE, cut(t.r - 0.72)), glass);
+    }
   }
+`;
+// Follow the red in the original lens artwork (including the gaps between lamps).
+// The flutes are in the cover, the reflector sits a few centimetres behind it.
+export const LENS = `
+float lens(vec3 p, float back, vec3 texel) {
+  if (p.x > -1.46 || p.y < 0.24 || p.y > 0.74 || abs(p.z) < 0.34 || back > -0.28) return 0.0;
+  return smoothstep(0.035, 0.19, texel.r - max(texel.g, texel.b) * 1.65) * smoothstep(0.28, 0.65, -back);
+}
+`;
+export const LENS_PAINT = `
+    float glass = uMode.x == 1 ? lens(L, G.x, t.rgb) : 0.0;
+    if (glass > 0.0) {
+      vec2 offset = vec2(dot(v, uCar[2].xyz), dot(v, uCar[1].xyz));
+      vec2 cell = fract((L.zy - offset * 0.026) / vec2(0.072, 0.058)) - 0.5;
+      float bowl = max(0.0, 1.0 - 4.0 * dot(cell, cell));
+      float flutes = cos(L.y * 480.0) * (1.0 - smoothstep(0.002, 0.006, px));
+      float ruby = 0.28 + 0.4 * (bowl - 0.38) * near + 0.12 * flutes;
+      alb = mix(alb, vec3(ruby, 0.004, 0.002), glass);
+      level = mix(level, 0.1, glass); rough = mix(rough, 0.19, glass); f0 = mix(f0, vec3(0.055), glass);
+      bent += uCar[1].xyz * (glass * flutes * 0.18);
+    }
 `;
