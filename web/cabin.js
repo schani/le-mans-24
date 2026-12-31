@@ -2,9 +2,9 @@
 // the corners. Negative texture coordinates mark untextured fittings for place().
 export function cabin(parts, V, I) {
   const black = 0xff14181d, silver = 0xff9da4a7, red = 0xffdf4022;
-  let pivot = null, drop = 0;
+  let pivot = null;
   function vertex(p, n, col) {
-    const uv = pivot && p[0]>pivot[0]-0.10 ? [-24+p[1]-pivot[1],p[2]-pivot[2]] : [-23,drop];
+    const uv = pivot && p[0]>pivot[0]-0.10 ? [-24+p[1]-pivot[1],p[2]-pivot[2]] : [-23,0];
     V.push(...p,...n,...uv,col); return V.length/9-1;
   }
   const join = (a,b) => { for (let k=1;k<a.length;k++) I.push(a[k-1],b[k-1],a[k],a[k],b[k-1],b[k]); };
@@ -36,7 +36,6 @@ export function cabin(parts, V, I) {
       v[i*11+6]=-12;v[i*11+7]=0;
     }
     const x=(lo(0)+front)/2;
-    drop=0;
     for(const [a,b] of edges.values()) {
       rod(a,b,0.014,black,4);
       if(Math.abs(a[2])>w*0.58 && Math.abs(b[2])>w*0.58 && Math.max(a[1],b[1])>bottom+0.065) {
@@ -60,7 +59,6 @@ export function cabin(parts, V, I) {
   }
   if(parts[0].head) {
     const [x,y,z]=parts[0].head.at;
-    drop=0.32;
     const at=(u,h,s)=>[x+u,y+h,z+s];
     oval(at(-0.15,-0.14,0),[0.069,0.285,0.19],black);
     oval(at(0,-0.235,0),[0.13,0.19,0.196],0xff2b3749);
@@ -76,6 +74,23 @@ export function cabin(parts, V, I) {
       const {front,bottom,w}=glass;
       rod([front-0.14,bottom-0.071,-w*0.78],[front-0.14,bottom-0.071,w*0.78],0.073,black,8);
     } else {
+      // Join the low screen to the existing transparent draw, in front of the wheel.
+      const pane=parts.find(p=>p.t===2 && p.tcw!==undefined);
+      if(pane){
+        const strip=[];
+        let last;
+        for(let i=-6;i<=6;i++){
+          const u=i/6, dx=0.52-0.23*u*u;
+          const a=at(dx,-0.26,u*0.29), b=at(dx-0.084,-0.043-0.08*u*u,u*0.29);
+          if(last){
+            for(const p of [last[0],last[1],a,a,last[1],b])strip.push(...p,0.79,0.41,(p[2]-z)*2,-12,0,0xff759aaa,0,0);
+            rod(last[1],b,0.006,black,4);
+          }
+          last=[a,b];
+        }
+        const v=new Float64Array(pane.v.length+strip.length);
+        v.set(pane.v);v.set(strip,pane.v.length);pane.v=v;pane.n=v.length/11;
+      }
       const hoop=[[-0.18,-0.17],[-0.18,0.09],[-0.15,0.17],[-0.09,0.20],[0.09,0.20],[0.15,0.17],[0.18,0.09],[0.18,-0.17]];
       for(let i=1;i<hoop.length;i++)rod(at(-0.204,hoop[i-1][1],hoop[i-1][0]),at(-0.204,hoop[i][1],hoop[i][0]),0.021,black);
     }
