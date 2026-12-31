@@ -1,4 +1,4 @@
-import { lenses, splitter } from './nose.js';
+import { lenses } from './lamps.js'; import { splitter } from './nose.js';
 import { cabin } from './cabin.js';
 import { ducts, diffuser } from './ducts.js';
 import { wing } from './wing.js';
