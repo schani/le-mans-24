@@ -1,13 +1,8 @@
 // The game runs in this worker. It never returns to the event loop while a race is on: it sleeps on shared memory between frames, reads the disc image
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
 import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
-<<<<<<< HEAD
 export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
-class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady;
-=======
-export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
 class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks;
->>>>>>> main
 // disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
 const BLOCK = 1 << 19, KEEP = 40;
 async function discFiles(files, remote) { const ctl = new Int32Array(new SharedArrayBuffer(8)), buffer = new Uint8Array(new SharedArrayBuffer(BLOCK)), w = new Worker(new URL('disc-reader.js', import.meta.url)); await new Promise((r, no) => { w.onmessage = r; w.onerror = () => no(new Error('The disc reader could not be loaded.')); w.postMessage({ files, remote, ctl: ctl.buffer, buffer: buffer.buffer }); });
