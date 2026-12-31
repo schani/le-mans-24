@@ -70,7 +70,7 @@ export function diffuser(hit, V, I) {
   let x, y;
   for (let i = 0; i < 21; i++) {
     const p = -2.42 + i*0.045, a = hit([p,0,0.36],1,1,0.38);
-    if (a === null || a < 0.085 || a > 0.34) continue;
+    if (a === null || a < 0.085 || a > (p > -1.70 ? 0.26 : 0.34)) continue;
     const b = hit([p,0,-0.36],1,1,0.38);
     if (b === null || Math.abs(a-b) > 0.066) continue;
     x = p; y = Math.min(a,b); break;
