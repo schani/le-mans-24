@@ -19,9 +19,9 @@ struct SimTyre {
   f64 rBx1, rBx2, rCx1, rBy1, rBy2, rCy1;
   f64 qDz1, qDz2, qDz6, qDz8, qBz1, qBz2, qCz1, qEz1, qpz1;
   f64 qsx1, qsx2, qsy1, qsy3, qsy4, qsy8;
-  // 3-node thermal, working window, wear & flat-spots
-  f64 C_s, C_b, C_g;                    // heat capacities: surface, bulk, gas (J/K)
-  f64 A_tread, A_side, G_sb, G_bg, G_ga, h_road, G_brake;
+  // 3-node thermal + 3-zone tread surface, working window, wear & flat-spots
+  f64 C_s, C_b, C_g;                    // heat capacities: surface (total), bulk, gas (J/K)
+  f64 A_tread, A_side, G_sb, G_bg, G_ga, G_lat, h_road, G_brake;
   f64 T_opt, w_cold, w_hot, mu_floor;   // working window (C) and cold/hot floor
   f64 k_wear, k_overheat, k_flat;
   f64 m_corner;                         // nominal corner mass for low-speed critical damping (kg)
@@ -31,18 +31,21 @@ static constexpr int FLAT_BINS = 16;
 
 struct SimTyreState {
   f64 u, v;                             // contact-patch deflection lon/lat (m)
-  f64 T_s, T_b, T_g;                    // surface, bulk, gas temperatures (C)
-  f64 T_zone[3];                        // inner, middle, outer surface temperatures (C)
+  f64 T_s, T_b, T_g;                    // surface (mean), bulk (mean), gas temperatures (C)
+  f64 T_zone[3], T_b_zone[3];           // inner, middle, outer surface & bulk temperatures (C)
   f64 pressure;                         // current gauge pressure (bar)
   f64 wear, dirt;                       // 0..1 tread wear, 0..1 surface contamination
   f64 flat[FLAT_BINS];                  // circumferential flat-spot depth (m)
   // accumulated over the inner substeps of one 1/120 s step, consumed by sim_tyre_slow() / sim_tyre_show()
-  f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_camber, acc_dt, acc_dirt, acc_wear_mult;
+  f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_dt, acc_dirt, acc_wear_mult;
+  f64 acc_p_zone[3], acc_wz[3];         // per-zone tread heating power*h (J) and load-share*h
   f64 acc_slip_speed, acc_touch_dt;     // step-averaged slip_speed & touching time for spike-free 120 Hz output
   V3  acc_normal, acc_contact;          // step-averaged road normal & contact point (world)
   f64 show_slip_speed;                  // latched by sim_tyre_slow() for spike-free sim_tyre_show()
   V3  show_normal, show_contact;
   int show_valid;
+  int in_sign;                          // +1 if +yc is inside shoulder (right wheels), -1 if -yc (left wheels)
+  f64 prev_fy_norm;                     // previous substep outward lateral force ratio (in_sign * fy / fz)
   int area[4];                          // remembered ground area per enveloping cam (-1 none)
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho;                         // previous radial compression for vertical damping (m)
