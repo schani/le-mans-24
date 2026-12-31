@@ -66,13 +66,19 @@ export const PANEL_PAINT = `
     bent += uCar[2].xyz * (sign(L.z) * joint.z * 0.32);
 `;
 export const PANEL_INK = `
-  if (uKind < 2 && uShape[0].z > 0.0) {
+  if (vUv.x < -34.5) {
+    float metal = lum(k.rgb);
+    c = mix(NAVY, CREAM, metal > 0.62 ? 0.72 : metal > 0.32 ? 0.29 : 0.0);
+    if (k.r > 1.5*k.g) c = ORANGE;
+  } else if (uKind < 2 && uShape[0].z > 0.0) {
     vec3 p = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0)));
     float up = dot(uCar[1].xyz, g), px = 0.5 * (length(dFdx(vP)) + length(dFdy(vP)));
     float side = abs(dot(uCar[2].xyz, g));
     vec2 seam = shut(p, up, side, px);
     float rubber = grime(p, up, side);
-    c = mix(c, over(c), 0.54 * smoothstep(0.54, 0.61, rubber));
+    float trail = abs(p.z)-uShape[1].z-0.14*(p.x-uShape[1].y), width = max(px,0.002);
+    float streak = max(0.021-abs(trail-0.043),max(0.012-abs(trail+0.024),0.038-abs(trail-0.14)));
+    c = mix(c, over(c), 0.45 * clamp((streak-0.038*(1.0-rubber))/width+0.5,0.0,1.0)*smoothstep(0.28,0.68,rubber));
     c = mix(mix(c, NAVY, seam.x), CREAM, seam.y*0.24);
     vec3 fin = vent(p, up, px);
     c = mix(mix(c, NAVY, fin.x), CREAM, fin.y * 0.55);
