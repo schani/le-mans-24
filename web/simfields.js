@@ -1,0 +1,11 @@
+// made by engine/sim/fields.mjs from engine/sim/sim.h: where the numbers of the new simulation lie
+export const FIELDS = {
+  SimWeather: { size: 9, fields: [["air",0,0],["road",1,0],["wet",2,0],["wind_x",3,0],["wind_y",4,0],["density",5,0],["tyre_wear",6,0],["fuel_use",7,0],["tyre_start",8,0]] },
+  SimInput: { size: 12, fields: [["mode",0,0],["throttle",1,0],["brake",2,0],["clutch",3,0],["handbrake",4,0],["steer",5,0],["gear",6,0],["auto_gear",7,0],["auto_clutch",8,0],["abs",9,0],["tc",10,0],["stability",11,0]] },
+  SimPose: { size: 13, fields: [["pos",0,3],["q",3,4],["vel",7,3],["omega",10,3]] },
+  SimWheelState: { size: 37, fields: [["contact",0,3],["normal",3,3],["hub",6,3],["travel",9,0],["travel_speed",10,0],["steer",11,0],["camber",12,0],["turned",13,0],["spin",14,0],["load",15,0],["fx",16,0],["fy",17,0],["mz",18,0],["slip_ratio",19,0],["slip_angle",20,0],["slip_speed",21,0],["grip",22,0],["tyre_surface",23,0],["tyre_core",24,0],["tyre_gas",25,0],["tyre_zone",26,3],["pressure",29,0],["wear",30,0],["dirt",31,0],["flat",32,0],["brake_temp",33,0],["brake_torque",34,0],["surface",35,0],["touching",36,0]] },
+  SimCarState: { size: 204, fields: [["pos",0,3],["q",3,4],["vel",7,3],["omega",10,3],["speed_own",13,3],["omega_own",16,3],["accel",19,3],["mass_centre",22,3],["mass",25,0],["speed",26,0],["rpm",27,0],["rpm_max",28,0],["gear",29,0],["gears",30,0],["clutch",31,0],["throttle",32,0],["torque",33,0],["boost",34,0],["fuel",35,0],["limiter",36,0],["shifting",37,0],["abs",38,0],["tc",39,0],["stalled",40,0],["steer_wheel",41,0],["steer_torque",42,0],["downforce_front",43,0],["downforce_rear",44,0],["drag",45,0],["height_front",46,0],["height_rear",47,0],["draught",48,0],["surface",49,0],["off_road",50,0],["hit",51,0],["scrape",52,0],["line_s",53,0],["line_side",54,0],["laps",55,0],["wheel",56,4,"SimWheelState"]] },
+  SimEvent: { size: 10, fields: [["car",0,0],["other",1,0],["speed",2,0],["push",3,0],["at",4,3],["normal",7,3]] },
+  SimGround: { size: 8, fields: [["found",0,0],["z",1,0],["normal",2,3],["grip",5,0],["drag",6,0],["surface",7,0]] },
+  SimLine: { size: 13, fields: [["found",0,0],["s",1,0],["side",2,0],["left",3,0],["right",4,0],["heading",5,0],["curve",6,0],["slope",7,0],["bank",8,0],["speed",9,0],["x",10,0],["y",11,0],["z",12,0]] },
+};
