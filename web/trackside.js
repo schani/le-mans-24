@@ -9,9 +9,10 @@ float strand(float x, float width) {
 vec2 fence(vec2 uv, float post, bool ink) {
   vec2 p = vec2(uv.x - post, uv.y), q = p * (ink ? vec2(15, 12) : vec2(32, 26));
   float a = strand(q.x + q.y, 0.061), b = strand(q.x - q.y, 0.061);
-  float y = (p.y - 0.025) * 5.0, cable = strand(y, 0.042), clampBand = strand(y, 0.14) * strand(p.x, 0.075);
-  float frame = max(strand(p.x, 0.023), max(cable, clampBand));
-  return vec2(1.0 - (1.0 - a) * (1.0 - b) * (1.0 - frame), max(clampBand, strand(y + 0.011, 0.012)));
+  float y = (p.y - 0.025) * 5.0, cable = strand(y, 0.042), clampBand = strand(y, 0.105) * strand(p.x, 0.055);
+  float frame = max(strand(p.x, 0.032), max(cable, clampBand));
+  float glint = strand(p.x + 0.008, 0.009) * 0.65 + clampBand * (0.35 + 0.65 * strand(y + 0.028, 0.026));
+  return vec2(1.0 - (1.0 - a) * (1.0 - b) * (1.0 - frame), max(glint, strand(y + 0.011, 0.012)));
 }`;
 
 // Cast sections. The longitudinal repeat of a wall is about six metres;
