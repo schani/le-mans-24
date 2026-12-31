@@ -1,5 +1,6 @@
 #pragma once
-// Tyre model parameters (fixed per axle) and mutable state (pointer-free POD inside sim_world).
+// Tyre model parameters (fixed per axle), mutable state (pointer-free POD inside sim_world),
+// and internal wall/edge query declarations shared between ground.cpp and contact.cpp.
 #include "sim.h"
 
 struct SimTyre {
@@ -35,9 +36,29 @@ struct SimTyreState {
   f64 pressure;                         // current gauge pressure (bar)
   f64 wear, dirt;                       // 0..1 tread wear, 0..1 surface contamination
   f64 flat[FLAT_BINS];                  // circumferential flat-spot depth (m)
-  // accumulated over the inner substeps of one 1/120 s step, consumed by sim_tyre_slow()
+  // accumulated over the inner substeps of one 1/120 s step, consumed by sim_tyre_slow() / sim_tyre_show()
   f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_camber, acc_dt, acc_dirt, acc_wear_mult;
+  f64 acc_slip_speed, acc_touch_dt;     // step-averaged slip_speed & touching time for spike-free 120 Hz output
+  V3  acc_normal, acc_contact;          // step-averaged road normal & contact point (world)
   int area[4];                          // remembered ground area per enveloping cam (-1 none)
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho;                         // previous radial compression for vertical damping (m)
 };
+
+// Internal barrier primitives exposed by ground.cpp to contact.cpp (read-only after sim_track)
+struct TrackFace {
+  V3 n, u_axis, v_axis;
+  f64 u_off, v_off, plane_d;
+  V3 verts[4];
+  V3 bmin, bmax;
+  int n_verts;                          // 3 triangle, 4 quad
+  uint32_t flags;
+};
+
+struct TrackEdge {
+  V3 p0, p1, n;                         // n is normalized crease bisector
+};
+
+int sim_query_faces(V3 bmin, V3 bmax, const TrackFace **out, int max_out, f64 &thickness);
+int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
+f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
