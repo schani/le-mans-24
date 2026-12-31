@@ -120,20 +120,20 @@ export class Wood {
   bake() { const { s } = this, { gl } = s, T = gl.TEXTURE_2D_ARRAY, p = this.leafP, f = gl.createFramebuffer();
     // the twigs
     this.leaf = s.textures.array(512, 6, gl.RGBA8); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT); if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2); gl.bindFramebuffer(gl.FRAMEBUFFER, f); s.plain(); gl.viewport(0, 0, 512, 512); gl.useProgram(p.p); for (let k = 0; k < 6; k++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, 0, k); gl.uniform1i(p.u.uLayer, k); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.bindTexture(T, this.leaf); gl.generateMipmap(T);
-    // shrunk, thin leaves fade away, and a crown would lose them with distance. Read all five leaf layers once and build the denser mips on the CPU instead of 35 GPU readbacks
-    const rf = gl.createFramebuffer(), rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 2560, 512); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, rf); gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f);
-    for (let k = 0; k < 5; k++) { gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, 0, k); gl.blitFramebuffer(0, 0, 512, 512, k * 512, 0, (k + 1) * 512, 512, gl.COLOR_BUFFER_BIT, gl.NEAREST); }
-    const all = new Uint8Array(2560 * 512 * 4); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rf); gl.readPixels(0, 0, 2560, 512, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.deleteFramebuffer(rf); gl.deleteRenderbuffer(rb);
-    const prev0 = new Uint8Array(512 * 512 * 4), count = new Uint32Array(256);
+    // shrunk, thin leaves fade away, and a crown would lose them with distance. Blit all 5 layers x 7 GPU mips into one strip and read back once instead of 35 stalls
+    const rf = gl.createFramebuffer(), rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 2560, 768); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, rf); gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f);
+    for (let k = 0; k < 5; k++) for (let l = 0; l < 7; l++) { const n = 512 >> l, ox = k * 512 + (l ? 512 - (n << 1) : 0), oy = l ? 512 : 0; gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, l, k); gl.blitFramebuffer(0, 0, n, n, ox, oy, ox + n, oy + n, gl.COLOR_BUFFER_BIT, gl.NEAREST); }
+    const all = new Uint8Array(2560 * 768 * 4); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rf); gl.readPixels(0, 0, 2560, 768, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.deleteFramebuffer(rf); gl.deleteRenderbuffer(rb);
+    const count = new Uint32Array(256);
     for (let k = 0; k < 5; k++) {
-      let full = 0; for (let y = 0; y < 512; y++) { const s0 = (y * 2560 + k * 512) * 4, d0 = y * 2048; prev0.set(all.subarray(s0, s0 + 2048), d0); for (let i = d0 + 3, e = d0 + 2048; i < e; i += 4) if (prev0[i] >= 113) full++; } full /= 512 * 512;
-      let prev = prev0;
+      let full = 0; for (let y = 0; y < 512; y++) for (let i = (y * 2560 + k * 512) * 4 + 3, e = i + 2048; i < e; i += 4) if (all[i] >= 113) full++;
+      full /= 512 * 512;
       for (let l = 1; l < 7; l++) {
-        const n = 512 >> l, pn = n << 1, cur = new Uint8Array(n * n * 4), out = new Uint8Array(n * n * 4); count.fill(0);
-        for (let y = 0; y < n; y++) { const r0 = y * 2 * pn * 4, r1 = r0 + pn * 4, ro = y * n * 4; for (let x = 0; x < n; x++) { const a = r0 + x * 8, b = r1 + x * 8, o = ro + x * 4; cur[o] = prev[a] + prev[a + 4] + prev[b] + prev[b + 4] + 2 >> 2; cur[o + 1] = prev[a + 1] + prev[a + 5] + prev[b + 1] + prev[b + 5] + 2 >> 2; cur[o + 2] = prev[a + 2] + prev[a + 6] + prev[b + 2] + prev[b + 6] + 2 >> 2; const al = prev[a + 3] + prev[a + 7] + prev[b + 3] + prev[b + 7] + 2 >> 2; cur[o + 3] = al; count[al]++; } }
+        const n = 512 >> l, ox = k * 512 + 512 - (n << 1), d = new Uint8Array(n * n * 4); count.fill(0);
+        for (let y = 0; y < n; y++) { const s0 = ((512 + y) * 2560 + ox) * 4, d0 = y * n * 4; d.set(all.subarray(s0, s0 + n * 4), d0); for (let i = d0 + 3, e = d0 + n * 4; i < e; i += 4) count[d[i]]++; }
         let t = 256, sum = 0; while (t > 1 && sum < full * n * n) sum += count[--t]; const more = clamp(112 / t, 1, 6);
-        out.set(cur); for (let i = 3; i < out.length; i += 4) out[i] = Math.min(255, out[i] * more);
-        gl.texSubImage3D(T, l, 0, 0, k, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, out); prev = cur;
+        for (let i = 3; i < d.length; i += 4) d[i] = Math.min(255, d[i] * more);
+        gl.texSubImage3D(T, l, 0, 0, k, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
       }
     }
     gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.leafP = null; this.portraits(); }
