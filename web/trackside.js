@@ -13,3 +13,17 @@ vec2 fence(vec2 uv, float post, bool ink) {
   float frame = max(strand(p.x, 0.023), max(cable, clampBand));
   return vec2(1.0 - (1.0 - a) * (1.0 - b) * (1.0 - frame), max(clampBand, strand(y + 0.011, 0.012)));
 }`;
+
+// Cast sections. The longitudinal repeat of a wall is about six metres;
+// wall faces share their UVs with the narrow cap, which gets no tie holes.
+export const WALLS = `
+vec3 formwork(vec2 uv, bool ink) {
+  vec2 p = vec2(uv.x * 2.0, uv.y), w = max(fwidth(p), vec2(0.00001));
+  float x = abs(fract(p.x + 0.5) - 0.5), y = abs(fract(p.y) - 0.5);
+  vec2 tie = vec2(x - 0.085, (y - 0.26) * 0.52);
+  float r = length(tie), px = max(w.x, w.y * 0.52), fade = 1.0 - smoothstep(0.012, 0.07, px);
+  float hole = clamp(0.5 + (0.013 - r) / px, 0.0, 1.0) * fade;
+  float gap = strand(p.x, ink ? 0.018 : 0.012), lip = strand(p.x - 0.011, 0.008);
+  float edge = strand(p.y - 0.085, 0.021);
+  return vec3(max(hole, gap), lip + hole * clamp(-tie.y * 110.0, 0.0, 1.0), edge);
+}`;
