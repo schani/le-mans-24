@@ -61,7 +61,8 @@ enum { AIR, ROAD, KERB, PIT, PAINT, GRASS, DEEP_GRASS, GRAVEL, DEEP_GRAVEL, DIRT
 // ---- the ground, the walls and the line: ground.cpp ----
 bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out); // the surface below z + 2 m; area: remembers where the last hit was, one per asker, starts at -1; fine: with ribs of kerbs and small bumps
 f64 sim_wall(V3 from, f64 dx, f64 dy, f64 far, V3 *normal);                 // how far to the next wall in this direction (unit vector), at most far
-bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out);             // segment: as area
+bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out);             // segment: as area. SimLine.left and right: from the line to the edge of the asphalt; kerbs begin there
+f64 sim_line_length(); bool sim_line_at(f64 s, SimLine &out);              // the line as a closed loop: its length, and the same facts at s metres along it
 
 // ---- tyres: tyre.h, tyre.cpp. SimTyre (what a kind of tyre is) and SimTyreState (what changes) are defined in tyre.h by the tyre area ----
 struct SimTyre; struct SimTyreState;
@@ -90,6 +91,17 @@ void sim_contacts(SimBody *, int n, f64 h); // changes speeds by impulses, and p
 extern SimWeather sim_weather;
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal);
 void *sim_take(size_t bytes); void sim_clear(); // base.cpp: memory that stays until sim_clear(), which sim_new() calls: tracks, tables. Nothing is taken while the world steps
+
+// what a driver must know of his car, without looking into it: cars.cpp
+struct SimCarFacts { f64 wheelbase, width, length, lock, mass, power, downforce, downforce_front, drag, grip, brake; int gears; f64 up_speed[8]; }; // lock: road wheels at steer 1, rad; mass without fuel, driver in it; W; downforce and drag per (m/s)^2, downforce_front: the front's share; grip: of the tyres at their design load, warm; brake: greatest torque at the wheels, N m; up_speed[g]: where the next gear pulls more than g
+bool sim_car_facts(int slot, SimCarFacts &);
+
+// ---- the module's own driver (mode 3): driver.cpp. SimDriverState is defined in driver.h and lies in the world's block ----
+struct SimDriverState;
+void sim_driver_track();                                                   // at the end of sim_track(): his line
+void sim_driver_car(int slot);                                             // at the end of sim_car(): how fast this car can go where
+void sim_driver_new(int slot, SimDriverState &);                           // in sim_place()
+void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDriverState &, SimInput &out); // once in a step, before anything moves; cars, inputs: all CARS of them
 
 // ---- what the outside calls ----
 OUTSIDE(void *, sim_room)(int bytes);                                  // room for a file that the next call reads; -1: all this room is free again
