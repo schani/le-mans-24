@@ -1,0 +1,471 @@
+// Bridge between the new 120 Hz simulation (engine/sim, web/sim.js) and the original Dreamcast engine (web/engine.js).
+// Nothing here runs when the original simulation is chosen.
+import { HEAP } from './engine.js';
+
+export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_SLOT_WORDS = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
+export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
+export const AIDS = {
+  auto:   { sSpeed: 0.85, sCs: 0.65, abs: 0.5, tc: 0.5, stability: 0.25 },
+  mild:   { sSpeed: 0.60, sCs: 0.30, abs: 0.5, tc: 0.0, stability: 0.0  },
+  off:    { sSpeed: 0.0,  sCs: 0.0,  abs: 0.0, tc: 0.0, stability: 0.0  },
+  strong: { sSpeed: 1.0,  sCs: 0.85, abs: 1.0, tc: 1.0, stability: 0.6  },
+};
+const DT = 1 / 120, EMPTY_FN = 0x8c026d8c;
+const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538;
+const VT_PATCHES = [[0x8c1f18cc + 0x2c, EMPTY_FN], [0x8c1e8a08 + 0x2c, EMPTY_FN], [VT_PLAYER + 0xa8, EMPTY_FN], [VT_AI + 0xa8, EMPTY_FN]];
+const SURF_FLAGS = [0, 8, 4, 8, 8, 0x40, 0x40, 0x20, 0x20, 0x20]; // enum AIR..DIRT -> Dreamcast surface flags
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const ptr = a => (a >>> 24) === 0x8c;
+const wrapPi = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
+
+// ---- Virtual-hands steering filter & gear logic (deterministic at 120 Hz; never applies non-physical forces)
+export class Hands {
+  constructor() { this.reset(); }
+  reset() { this.delta = 0; this.gear = 1; this.revHold = 0; this.reversing = false; }
+  save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0]; }
+  restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; }
+  // raw: { steer (-1..1, + left), throttle (0..1), brake (0..1), handbrake (0..1), shiftUp, shiftDown, device }
+  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0 } = {}) {
+    const dev = raw.device ?? DEVICE.GAMEPAD;
+    const preset = AIDS[aids] ?? AIDS.auto;
+    const isWheel = dev === DEVICE.WHEEL;
+    const sSpeed = isWheel ? 0 : preset.sSpeed, sCs = isWheel ? 0 : preset.sCs;
+    const dMax = maxSteer > 0.1 && maxSteer < 1.2 ? maxSteer : 0.45;
+    const x = clamp(raw.steer ?? 0, -1, 1);
+
+    let outSteer;
+    if (isWheel) {
+      this.delta = x * dMax;
+      outSteer = x;
+    } else if (sSpeed === 0 && sCs === 0) {
+      if (dev === DEVICE.KEYBOARD) {
+        const target = x * dMax, rate = target === 0 || target * this.delta < 0 ? 6.0 : 3.5;
+        this.delta += clamp(target - this.delta, -rate * DT, rate * DT);
+        outSteer = clamp(this.delta / dMax, -1, 1);
+      } else {
+        this.delta = x * dMax;
+        outSteer = x;
+      }
+    } else {
+      const L = Math.max(1.5, Math.min(4.0, (car.wheel[0].hub[0] - car.wheel[2].hub[0]) || 2.5));
+      const vx = car.speed_own[0], vy = car.speed_own[1], v = Math.max(0, vx), r = car.omega_own[2];
+      const mu = 0.5 * ((car.wheel[0].grip || 1.35) + (car.wheel[1].grip || 1.35));
+      const mass = car.mass > 200 ? car.mass : 1250;
+      const ayMax = 0.95 * mu * (9.81 + Math.max(0, car.downforce_front) / (0.45 * mass));
+      const dEnv = clamp(Math.atan(L * ayMax / (v * v + 36)) + 0.14, 0.06, dMax);
+      const gamma = dev === DEVICE.GAMEPAD ? 2.0 : 1.0;
+      const u = Math.sign(x) * Math.abs(x) ** gamma;
+      const dCmd = u * (dMax + (dEnv - dMax) * sSpeed);
+
+      let dCs = 0;
+      if (v > 5 && sCs > 0) {
+        const beta = Math.atan2(vy, Math.max(vx, 5));
+        const betaEff = Math.abs(beta) > 0.02 ? beta - Math.sign(beta) * 0.02 : 0;
+        const rRef = (vx / (L * (1 + 0.0012 * vx * vx))) * dCmd;
+        dCs = sCs * clamp(0.75 * betaEff + 0.12 * (rRef - r), -dMax, dMax);
+      }
+      const target = clamp(dCmd + dCs, -dMax, dMax);
+      const vFrac = Math.min(1, v / 60);
+      const rIn = dev === DEVICE.KEYBOARD ? 2.6 - 1.5 * vFrac : 4.5 - 2.7 * vFrac;
+      const fast = Math.abs(target) < Math.abs(this.delta) || target * this.delta < 0 || (target - this.delta) * dCs > 0;
+      const rate = fast ? rIn * 1.8 : rIn;
+      this.delta += clamp(target - this.delta, -rate * DT, rate * DT);
+      outSteer = clamp(this.delta / dMax, -1, 1);
+    }
+
+    let thr = clamp(raw.throttle ?? 0, 0, 1), brk = clamp(raw.brake ?? 0, 0, 1), hb = clamp(raw.handbrake ?? 0, 0, 1);
+    const maxG = Math.max(1, Math.round(car.gears || 6));
+    if (manual) {
+      if (this.gear === 0 && car.gear !== 0) this.gear = Math.round(car.gear);
+      if (raw.shiftUp) this.gear = Math.min(maxG, this.gear + 1);
+      if (raw.shiftDown) this.gear = Math.max(-1, this.gear - 1);
+      out.auto_gear = 0; out.auto_clutch = 1; out.gear = this.gear;
+    } else {
+      const vx = car.speed_own[0];
+      if (!this.reversing) {
+        if (vx < 0.6 && brk > 0.35 && thr < 0.05) { if ((this.revHold += DT) > 0.25) this.reversing = true; }
+        else this.revHold = 0;
+      } else {
+        if (thr > 0.1 || (vx > -0.4 && brk < 0.05)) { this.reversing = false; this.revHold = 0; }
+      }
+      if (this.reversing) { out.auto_gear = 0; out.gear = -1; const t = brk; brk = thr; thr = t; }
+      else { out.auto_gear = 1; out.gear = Math.max(1, Math.round(car.gear || 1)); }
+      out.auto_clutch = 1;
+    }
+
+    out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
+    out.abs = preset.abs; out.tc = preset.tc; out.stability = isWheel ? 0 : preset.stability;
+    out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
+  }
+}
+
+// ---- Pack SimCarState[] into compact f32 ring slot (for between.js, wheels.js, motors.js)
+export function packSim(sim, nCars, meta, f32, u32, off, seq, tick) {
+  u32[off] = seq >>> 0; u32[off + 1] = tick >>> 0; u32[off + 2] = nCars >>> 0; u32[off + 3] = 0;
+  for (let i = 0; i < nCars; i++) {
+    const c = sim.cars[i], inp = sim.inputs[i], b = off + SIM_HEAD + i * SIM_CAR_WORDS;
+    f32[b] = c.pos[0]; f32[b + 1] = c.pos[1]; f32[b + 2] = c.pos[2];
+    f32[b + 3] = c.q[0]; f32[b + 4] = c.q[1]; f32[b + 5] = c.q[2]; f32[b + 6] = c.q[3];
+    f32[b + 7] = c.vel[0]; f32[b + 8] = c.vel[1]; f32[b + 9] = c.vel[2];
+    f32[b + 10] = c.omega[0]; f32[b + 11] = c.omega[1]; f32[b + 12] = c.omega[2];
+    f32[b + 13] = c.speed_own[0]; f32[b + 14] = c.speed_own[1]; f32[b + 15] = c.speed;
+    f32[b + 16] = c.rpm; f32[b + 17] = c.rpm_max || 8000; f32[b + 18] = c.gear;
+    f32[b + 19] = c.throttle;
+    const brk = inp.mode === 3 ? (c.wheel[0].brake_torque + c.wheel[1].brake_torque > 200 ? 0.6 : 0) : inp.brake;
+    f32[b + 20] = brk;
+    f32[b + 21] = c.fuel; f32[b + 22] = c.fuel_max || 75;
+    const fl = (c.limiter > 0.5 ? 1 : 0) | (c.shifting > 0.2 ? 2 : 0) | (c.shifting < -0.2 ? 4 : 0) | (c.stalled > 0.5 ? 8 : 0);
+    u32[b + 23] = fl;
+    u32[b + 24] = meta[i].carPtr >>> 0;
+    f32[b + 25] = c.hit;
+    for (let k = 0; k < 4; k++) {
+      const w = c.wheel[k], q = b + 26 + k * 15;
+      f32[q] = w.contact[0]; f32[q + 1] = w.contact[1]; f32[q + 2] = w.contact[2];
+      f32[q + 3] = w.normal[0]; f32[q + 4] = w.normal[1]; f32[q + 5] = w.normal[2];
+      f32[q + 6] = w.travel; f32[q + 7] = w.steer; f32[q + 8] = w.camber;
+      f32[q + 9] = w.turned; f32[q + 10] = w.spin; f32[q + 11] = w.slip_speed;
+      f32[q + 12] = w.brake_temp;
+      u32[q + 13] = (Math.max(0, Math.min(9, Math.round(w.surface))) & 15) | (w.touching > 0.5 ? 16 : 0);
+      f32[q + 14] = w.wear;
+    }
+  }
+}
+
+// ---- Inject a packed simRing slot into Dreamcast RAM (used in both worker.js and between.js)
+export function injectSim(e, f32, u32, off) {
+  if (e.r32(0x8c26d010) !== 0) return false;
+  const nCars = u32[off + 2]; if (!nCars || nCars > SIM_CARS) return false;
+  const U32 = e.u32, F32 = e.f32, U8 = e.u8;
+  const r32 = a => U32[HEAP + (a & 0xffffff) >> 2];
+  const w32 = (a, v) => { U32[HEAP + (a & 0xffffff) >> 2] = v; };
+  const rf = a => F32[HEAP + (a & 0xffffff) >> 2];
+  const wf = (a, v) => { F32[HEAP + (a & 0xffffff) >> 2] = v; };
+  const w8 = (a, v) => { U8[HEAP + (a & 0xffffff)] = v; };
+
+  // Keep original collision manager empty
+  const cm = r32(0x8c23f438);
+  if (ptr(cm)) { w32(cm + 0x0c, 0); w32(cm + 0x24, 0); }
+
+  let wrote = 0;
+  for (let i = 0; i < nCars; i++) {
+    const b = off + SIM_HEAD + i * SIM_CAR_WORDS;
+    const car = u32[b + 24]; if (!ptr(car)) continue;
+    const vt = r32(car); if (vt !== VT_PLAYER && vt !== VT_AI) continue;
+    const cp = r32(car + 0x190); if (!ptr(cp)) continue;
+    const pd = r32(cp + 4), pp = r32(cp + 0x24);
+    if (!ptr(pd) || !ptr(pp) || r32(pp) !== VT_PHYS) continue;
+
+    const px = f32[b], py = f32[b + 1], pz = f32[b + 2];
+    const qw = f32[b + 3], qx = f32[b + 4], qy = f32[b + 5], qz = f32[b + 6];
+    const vx = f32[b + 7], vy = f32[b + 8], vz = f32[b + 9];
+    const wx = f32[b + 10], wy = f32[b + 11], wz = f32[b + 12];
+    const spd = f32[b + 15];
+
+    const xx = qx * qx, yy = qy * qy, zz = qz * qz, xy = qx * qy, xz = qx * qz, yz = qy * qz, wxq = qw * qx, wyq = qw * qy, wzq = qw * qz;
+    const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy + wzq),    r02 = 2 * (xz - wyq);
+    const r10 = 2 * (xy - wzq),    r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz + wxq);
+    const r20 = 2 * (xz + wyq),    r21 = 2 * (yz - wxq),    r22 = 1 - 2 * (xx + yy);
+
+    const midAxleX = 0.5 * (rf(pd + 0x1a0) + rf(pd + 0x1a0 + 2 * 52));
+    const ox = px - midAxleX * r00, oy = py - midAxleX * r01, oz = pz - midAxleX * r02;
+    const cx = rf(pp + 0x74), cy = rf(pp + 0x78), cz = rf(pp + 0x7c);
+
+    wf(pp + 0x04, ox + cx * r00 + cy * r10 + cz * r20);
+    wf(pp + 0x08, oy + cx * r01 + cy * r11 + cz * r21);
+    wf(pp + 0x0c, oz + cx * r02 + cy * r12 + cz * r22);
+    wf(pp + 0x10, vx); wf(pp + 0x14, vy); wf(pp + 0x18, vz);
+    wf(pp + 0x2c, qw); wf(pp + 0x30, qx); wf(pp + 0x34, qy); wf(pp + 0x38, qz);
+    wf(pp + 0x3c, wx); wf(pp + 0x40, wy); wf(pp + 0x44, wz);
+    if (spd > 1e-4) { wf(pp + 0x60, vx / spd); wf(pp + 0x64, vy / spd); wf(pp + 0x68, vz / spd); }
+    else { wf(pp + 0x60, r00); wf(pp + 0x64, r01); wf(pp + 0x68, r02); }
+    wf(pp + 0x6c, spd);
+    wf(pp + 0x80, r00); wf(pp + 0x84, r01); wf(pp + 0x88, r02);
+    wf(pp + 0x8c, r10); wf(pp + 0x90, r11); wf(pp + 0x94, r12);
+    wf(pp + 0x98, r20); wf(pp + 0x9c, r21); wf(pp + 0xa0, r22);
+    wf(pp + 0xa4, ox); wf(pp + 0xa8, oy); wf(pp + 0xac, oz);
+
+    const maxSteer = rf(pd + 0x74);
+    const w0Steer = f32[b + 26 + 7], w1Steer = f32[b + 26 + 15 + 7];
+    wf(cp + 0x08, maxSteer > 1e-4 ? clamp((w0Steer + w1Steer) / maxSteer, -1.2, 1.2) : 0);
+    wf(cp + 0x1c, 0);
+    const thr = f32[b + 19], brk = f32[b + 20];
+    wf(cp + 0x0c, thr); wf(cp + 0x10, brk); wf(cp + 0x470, thr); wf(cp + 0x474, brk);
+    wf(cp + 0x40, f32[b + 13]); wf(cp + 0x44, f32[b + 14]);
+
+    const rpm = f32[b + 16], rpmMax = f32[b + 17] || 8000, rpmNorm = clamp(rpm / rpmMax, 0, 1);
+    const visMax = rf(pd + 0x278) || rpmMax, visRpm = rpmNorm * visMax;
+    wf(cp + 0x398, rpm * (Math.PI / 30)); wf(cp + 0x39c, visRpm); wf(cp + 0x3a0, visRpm); wf(cp + 0x3a4, rpmNorm);
+    w32(cp + 0x3b8, Math.round(f32[b + 18]) | 0);
+    wf(cp + 0x3c8, 0);
+    const fuel = f32[b + 21], fuelMax = f32[b + 22] || 75, tank = rf(pd + 0x3e0) || 100;
+    wf(cp + 0x450, clamp(fuel / fuelMax, 0, 1) * tank);
+    const flags = u32[b + 23];
+    w8(cp + 0x464, (flags & 4) ? 1 : 0); wf(cp + 0x468, (flags & 4) ? 0.8 : 0);
+
+    for (let k = 0; k < 4; k++) {
+      const q = b + 26 + k * 15, w = cp + 0x58 + k * 172, hd = pd + 0x1a0 + k * 52;
+      const travel = f32[q + 6], surfPack = u32[q + 13], surf = surfPack & 15, touch = (surfPack & 16) ? 1 : 0;
+      wf(w + 0x00, travel);
+      w8(w + 0x0d, touch);
+      w32(w + 0x14, touch ? (SURF_FLAGS[surf] ?? 8) : 0);
+      wf(w + 0x18, -wrapPi(f32[q + 9]));
+      // World hub from model rest mount + travel
+      const hx = rf(hd), hy = rf(hd + 4), hz = rf(hd + 8) + travel;
+      wf(w + 0x1c, ox + hx * r00 + hy * r10 + hz * r20);
+      wf(w + 0x20, oy + hx * r01 + hy * r11 + hz * r21);
+      wf(w + 0x24, oz + hx * r02 + hy * r12 + hz * r22);
+      if (touch) { wf(w + 0x2c, f32[q + 3]); wf(w + 0x30, f32[q + 4]); wf(w + 0x34, f32[q + 5]); }
+      else { wf(w + 0x2c, r20); wf(w + 0x30, r21); wf(w + 0x34, r22); }
+      wf(w + 0x38, f32[q]); wf(w + 0x3c, f32[q + 1]); wf(w + 0x40, f32[q + 2]);
+      wf(w + 0x54, f32[q + 12]);
+      const slip = f32[q + 11];
+      wf(w + 0x58, slip); w8(w + 0x68, slip > 2.0 ? 1 : 0);
+      wf(w + 0x74, f32[q + 10]); wf(w + 0x94, f32[q + 14]);
+    }
+    wrote++;
+  }
+  e.simView = { f32, u32, off, nCars };
+  return wrote > 0;
+}
+
+function callCrashSound(e, carPtr, otherPtr, push, angle) {
+  try {
+    if (e.r8(e.r32(0x8c23dbf8) + 0x65) !== 0) return;
+    const cp = e.r32(carPtr + 0x190), pp = e.r32(cp + 0x24), colA = e.r32(cp + 0x28);
+    if (!ptr(colA) || !ptr(pp)) return;
+    const colB = otherPtr && ptr(otherPtr) ? e.r32(e.r32(otherPtr + 0x190) + 0x28) : 0;
+    const entry = e.x.entry.value >> 2, spPtr = e.x.spPtr() >> 2, savedSp = e.u32[spPtr];
+    const call = (addr, r4, r5 = 0, r6 = 0, r7 = 0, f4 = 0, f5 = 0) => {
+      const sp = (savedSp - 256) & ~15;
+      e.u32[entry + 4] = r4; e.u32[entry + 5] = r5; e.u32[entry + 6] = r6; e.u32[entry + 7] = r7;
+      e.u32[entry + 15] = sp; e.f32[entry + 20] = f4; e.f32[entry + 21] = f5;
+      e.x.callFn(addr); e.u32[spPtr] = savedSp;
+      return e.u32[entry];
+    };
+    let mgr = e.r32(0x8c2b7580);
+    if (!ptr(mgr)) {
+      mgr = call(0x8c010338, 196);
+      if (ptr(mgr)) { call(0x8c18ca28, mgr); e.w32(0x8c2b7580, mgr); }
+    }
+    if (ptr(mgr)) call(0x8c18c084, mgr, colA, colB, pp, push, angle);
+  } catch { /* sound manager not ready */ }
+}
+
+// ---- Main Bridge controller (lives in worker.js or Node test)
+export class Bridge {
+  constructor({ sim, bundle, ini, ring = new ArrayBuffer(SIM_RING_BYTES) }) {
+    this.sim = sim; this.bundle = bundle; this.ini = ini; this.ring = ring;
+    this.ringF = new Float32Array(ring); this.ringU = new Uint32Array(ring);
+    this.hands = new Hands();
+    this.attached = false; this.race = 0; this.meta = []; this.byPtr = new Map();
+    this.seq = 0; this.lastSlot = 0; this.tick = 0;
+    this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
+    this.log = []; this.pendingEvents = []; this.t0 = null; this.hands0 = null;
+  }
+
+  modelOf(e, carPtr) {
+    try { return e.str(e.r32(e.r32(e.r32(e.r32(e.r32(carPtr + 0xa4) + 4)) + 20) + 12)).toLowerCase(); }
+    catch { return ''; }
+  }
+
+  attach(e, game) {
+    if (e.r32(0x8c26d010) !== 0) return false;
+    const race = e.r32(game + 0x48); if (!ptr(race)) return false;
+    const nCars = e.r32(race + 0x0c), list = e.r32(race + 0x04);
+    if (!nCars || nCars > 40 || !ptr(list)) return false;
+
+    // Validate car structs exist before patching (skip ghost cars etc. that are not player/AI)
+    const meta = [];
+    for (let i = 0; i < nCars && meta.length < SIM_CARS; i++) {
+      const carPtr = e.r32(list + i * 4); if (!ptr(carPtr)) return false;
+      const vt = e.r32(carPtr); if (vt !== VT_PLAYER && vt !== VT_AI) continue;
+      const cp = e.r32(carPtr + 0x190); if (!ptr(cp)) return false;
+      const pd = e.r32(cp + 4), pp = e.r32(cp + 0x24);
+      if (!ptr(pd) || !ptr(pp) || e.r32(pp) !== VT_PHYS) return false;
+      const midAxleX = 0.5 * (e.rf(pd + 0x1a0) + e.rf(pd + 0x1a0 + 2 * 52));
+      const maxSteer = e.rf(pd + 0x74) * 0.5 || 0.45;
+      const ox = e.rf(pp + 0xa4), oy = e.rf(pp + 0xa8), oz = e.rf(pp + 0xac);
+      const fx = e.rf(pp + 0x80), fy = e.rf(pp + 0x84), fz = e.rf(pp + 0x88);
+      const isPlayer = vt === VT_PLAYER;
+      const model = this.modelOf(e, carPtr) || (isPlayer ? this.ini.carModel : '');
+      meta.push({
+        slot: meta.length, carPtr, cp, pd, pp, isPlayer, model, midAxleX, maxSteer,
+        x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
+        lastFuelLitres: e.rf(cp + 0x450), pitStopTicks: 0, pitServiced: false,
+      });
+    }
+    if (!meta.length) return false;
+
+    // Patch old car physics & input vtables (ONLY in new-sim mode)
+    for (const [addr, fn] of VT_PATCHES) e.w32(addr, fn);
+    const cm = e.r32(0x8c23f438);
+    if (ptr(cm)) { e.w32(cm + 0x0c, 0); e.w32(cm + 0x24, 0); }
+
+    const { sim, bundle, ini } = this;
+    sim.clear(0);
+    if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
+    const trim = bundle.track.trim, initFuel = ini.raceType === 1 ? 25 : -1;
+    const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
+
+    for (const m of meta) {
+      const cd = bundle.car(m.model);
+      if (!sim.car(m.slot, cd.physics, cd.name, { trim, fuel: initFuel })) throw new Error(`sim_car failed for ${cd.name}`);
+      sim.place(m.slot, m.x, m.y, m.z, m.heading, 0);
+      const inp = sim.inputs[m.slot];
+      inp.mode = m.isPlayer ? 1 : 3;
+      inp.skill = m.isPlayer ? 0 : aiSkill;
+      inp.auto_gear = m.isPlayer && ini.manual ? 0 : 1;
+      inp.auto_clutch = 1;
+    }
+
+    this.race = race; this.meta = meta; this.byPtr = new Map(meta.map(m => [m.carPtr, m]));
+    this.hands.reset(); this.t0 = sim.save(); this.hands0 = this.hands.save();
+    this.attached = true; this.tick = 0; this.seq = 1; this.lastSlot = 0;
+    this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
+    this.log.length = 0; this.pendingEvents.length = 0;
+    packSim(sim, meta.length, meta, this.ringF, this.ringU, 0, this.seq, this.tick);
+    injectSim(e, this.ringF, this.ringU, 0);
+    return true;
+  }
+
+  reset() {
+    if (!this.attached) return;
+    this.sim.restore(this.t0); this.hands.restore(this.hands0);
+    this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
+    this.log.length = 0; this.pendingEvents.length = 0;
+    for (const m of this.meta) { m.pitStopTicks = 0; m.pitServiced = false; }
+  }
+
+  isLive(e, game) {
+    return this.attached && e.r32(0x8c26d010) === 0 && e.r32(game + 0x48) === this.race;
+  }
+
+  isPaused(e, game) {
+    const st = e.r32(game + 0x44);
+    return ptr(st) && e.r8(st + 0x37e) === 0 && e.r8(st + 0x3a3) === 0;
+  }
+
+  // Advance simulation by one 1/120 s step and pack into simRing. Returns { slot, seq, tick, paused }.
+  step120(e, game, rawInput) {
+    if (!this.isLive(e, game)) return null;
+    if (this.isPaused(e, game)) return { slot: this.lastSlot, seq: this.seq, tick: this.tick, paused: true };
+
+    const race = this.race, { sim, meta, ini } = this;
+    const started = e.r8(race + 0x98) !== 0 || (ini.raceType === 6 && e.r32(race + 0x9c) > 0);
+    const timer = e.rf(race + 0x9c);
+    const rep = e.r32(race + 0xcc), repState = ptr(rep) ? e.r32(rep + 0xa0) : 1;
+
+    // Detect replay start / end
+    if (this.prevRepState !== 0 && repState === 0 && this.log.length > 0) {
+      sim.restore(this.t0); this.hands.restore(this.hands0);
+      this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
+    } else if (this.prevRepState === 0 && repState !== 0) {
+      this.inReplay = false;
+    }
+    this.prevRepState = repState;
+
+    // Detect "Restart session" in game's own pause menu
+    if (!this.inReplay && this.wasStarted && !started && timer < 0.5) this.reset();
+    if (started) this.wasStarted = true;
+
+    let raw, effStarted;
+    if (this.inReplay) {
+      const idx = Math.min(this.replayTick++, this.log.length - 1);
+      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, device: DEVICE.GAMEPAD, started: 1 };
+      effStarted = !!raw.started;
+    } else {
+      raw = {
+        steer: rawInput?.steer ?? 0, throttle: rawInput?.throttle ?? 0, brake: rawInput?.brake ?? 0,
+        handbrake: rawInput?.handbrake ?? 0, shiftUp: rawInput?.shiftUp ? 1 : 0, shiftDown: rawInput?.shiftDown ? 1 : 0,
+        device: rawInput?.device ?? DEVICE.GAMEPAD, started: started ? 1 : 0,
+      };
+      this.log.push(raw);
+      effStarted = started;
+    }
+
+    const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
+    for (const m of meta) {
+      const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
+      const inPit = e.r8(m.carPtr + 0x1a0) !== 0;
+      const finished = e.r8(m.carPtr + 0x15c) !== 0;
+
+      if (!effStarted) {
+        inp.mode = 1; inp.throttle = m.isPlayer ? clamp(raw.throttle, 0, 1) : 0.2;
+        inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
+        inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
+        continue;
+      }
+
+      // Pit stop service detection (CPPitObserver refuel bump or 2 s stationary stop in pit lane)
+      if (inPit) {
+        const curFuelLitres = e.rf(m.cp + 0x450);
+        if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
+        if (!m.pitServiced && (curFuelLitres > m.lastFuelLitres + 2.0 || m.pitStopTicks === 240)) {
+          sim.service(m.slot, car.fuel_max || 75, 1);
+          m.pitServiced = true;
+        }
+      } else {
+        m.pitStopTicks = 0; m.pitServiced = false;
+      }
+
+      if (finished) {
+        inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;
+      } else if (m.isPlayer) {
+        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, speedLimit: inPit ? 16.67 : 0 });
+      } else {
+        inp.mode = 3; inp.skill = aiSkill; inp.speed_limit = inPit ? 16.67 : 0; inp.auto_gear = 1; inp.auto_clutch = 1;
+      }
+    }
+
+    sim.step();
+    this.tick++;
+
+    // Collect collision events for rumble & crash audio on next 30 Hz engine step
+    const nEv = sim.eventCount();
+    for (let k = 0; k < nEv; k++) {
+      const ev = sim.events[k], slot = Math.round(ev.car);
+      if (slot >= 0 && slot < meta.length) this.pendingEvents.push({ slot, other: Math.round(ev.other), speed: ev.speed, push: ev.push });
+    }
+
+    const slot = ++this.seq % SIM_SLOTS;
+    this.lastSlot = slot;
+    packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.tick);
+    return { slot, seq: this.seq, tick: this.tick, paused: false };
+  }
+
+  // Apply latest simRing slot and accumulated events into Dreamcast RAM at 30 Hz js_step.
+  applyToEngine(e, game) {
+    if (!this.isLive(e, game)) return false;
+    const ok = injectSim(e, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS);
+    if (!ok) return false;
+    const { meta, pendingEvents } = this;
+    for (const m of meta) {
+      e.u8[HEAP + (m.cp + 0x420 & 0xffffff)] = 0;
+      e.u8[HEAP + (m.cp + 0x421 & 0xffffff)] = 0;
+      m.lastFuelLitres = e.rf(m.cp + 0x450);
+    }
+    if (pendingEvents.length) {
+      let bestPlayer = null;
+      for (const ev of pendingEvents) {
+        const m = meta[ev.slot]; if (!m) continue;
+        e.u8[HEAP + (m.cp + (ev.other < 0 ? 0x420 : 0x421) & 0xffffff)] = 1;
+        const prev = e.rf(m.cp + 0x424);
+        if (ev.push > prev) e.f32[HEAP + (m.cp + 0x424 & 0xffffff) >> 2] = ev.push;
+        if (m.isPlayer && ev.speed > 2.5 && (!bestPlayer || ev.speed > bestPlayer.speed)) bestPlayer = ev;
+      }
+      if (bestPlayer) {
+        const m = meta[bestPlayer.slot], om = bestPlayer.other >= 0 ? meta[bestPlayer.other] : null;
+        callCrashSound(e, m.carPtr, om?.carPtr ?? 0, Math.min(20000, bestPlayer.push || bestPlayer.speed * 1000), 0.5);
+      }
+      pendingEvents.length = 0;
+    }
+    return true;
+  }
+
+  // Latest 120 Hz motor data for web/motors.js (by lmCar pointer).
+  motorState(carPtr) {
+    const m = this.byPtr.get(carPtr >>> 0); if (!m) return null;
+    const c = this.sim.cars[m.slot];
+    return { rpm: c.rpm, rpmMax: c.rpm_max || 8000, throttle: c.throttle, gear: Math.round(c.gear), limiter: c.limiter > 0.5, shifting: c.shifting };
+  }
+}
