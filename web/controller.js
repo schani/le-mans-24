@@ -42,6 +42,7 @@ export class Controllers {
   // connected controllers. One without a known layout counts only after one of its buttons was pressed or it was assigned: some mice and keyboards pretend to be controllers
   pads() { return [...navigator.getGamepads?.() ?? []].filter(g => g?.connected); }
   active(g) { return g.mapping === 'standard' || this.assigned[g.id] || this.used.has(g.index); }
+  isWheel(g = this.current()) { return !!g && (/wheel|g25|g27|g29|g920|g923|t150|t300|t500|tx |ts-pc|ts-xw|fanatec|csl |dd |moza|simagic|simucube|thrustmaster|driving force/i.test(g.id) || (g.mapping !== 'standard' && (this.assigned[g.id]?.left?.a != null || this.assigned[g.id]?.right?.a != null))); }
   layout(g) { return { ...g.mapping === 'standard' ? STANDARD : guess(g), ...this.assigned[g.id] }; }
   current() { const l = this.pads(); return l.find(g => g.index === this.last) ?? l.find(g => this.active(g)); }
 
@@ -49,7 +50,8 @@ export class Controllers {
   value(g, q) {
     if (!q) return 0; if (q.b != null) { const b = g.buttons[q.b]; return b ? Math.min(1, b.value || (b.pressed ? 1 : 0)) : 0; }
     const v = g.axes[q.a] ?? 0; if (Math.abs(v) > 1.01) return 0;
-    if (!q.r) return Math.max(0, Math.min(1, (q.s * v - DEAD) / (1 - DEAD - 0.02))); // stick: nothing at the centre, full a little before the stop
+    const dead = this.isWheel(g) ? 0.005 : DEAD;
+    if (!q.r) return Math.max(0, Math.min(1, (q.s * v - dead) / (1 - dead - 0.02))); // stick: nothing at the centre, full a little before the stop
     const k = g.index + ' ' + q.a; if (Math.abs(v - q.r) < 0.4) this.rested.add(k); if (!this.rested.has(k)) return 0; // a pedal reads 0, half pressed, until it has moved for the first time
     return Math.max(0, Math.min(1, ((v - q.r) / (-2 * q.r) - 0.03) / 0.95));
   }
