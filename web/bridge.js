@@ -5,10 +5,11 @@ import { HEAP } from './engine.js';
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
 export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
 export const AIDS = {
-  auto:   { sSpeed: 0.85, sCs: 0.70, abs: 0.5, tc: 0.5, stability: 0.25 },
-  mild:   { sSpeed: 0.60, sCs: 0.30, abs: 0.5, tc: 0.0, stability: 0.0  },
-  off:    { sSpeed: 0.0,  sCs: 0.0,  abs: 0.0, tc: 0.0, stability: 0.0  },
-  strong: { sSpeed: 1.0,  sCs: 0.85, abs: 1.0, tc: 1.0, stability: 0.6  },
+  // slip: how far the front tyres are turned against the way they roll at full steering (radians; they hold best at about 0.16 and have nine tenths of it at 0.09); align: how far the wheels follow that way by themselves, as a steering wheel does that one lets run; foot: how much the right foot gives way when the rear tyres slide
+  auto:   { slip: 0.150, align: 0.90, foot: 1.0, abs: 1.0, tc: 0.5, stability: 0.0 },
+  mild:   { slip: 0.175, align: 0.65, foot: 0.5, abs: 0.5, tc: 0.0, stability: 0.0  },
+  off:    { slip: 0,     align: 0,    foot: 0.0, abs: 0.0, tc: 0.0, stability: 0.0  },
+  strong: { slip: 0.130, align: 0.95, foot: 1.3, abs: 1.0, tc: 1.0, stability: 0.3  },
 };
 const DT = 1 / 120, EMPTY_FN = 0x8c026d8c;
 const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538, VT_COLLIDABLES = 0x8c1f1bbc, VT_CONE_PHYS = 0x8c1ef4e0, ENVIRONMENT = 0x8c27a898;
@@ -21,18 +22,17 @@ const dcTyreToSim = c => (c >= 0 && c <= 3) ? c + 1 : 1; // 0 Soft, 1 Hard, 2 In
 const weatherCompound = wet => wet >= 0.60 ? 4 : wet >= 0.25 ? 3 : 1;
 const readWetness = e => { const env = e.r32(ENVIRONMENT); return ptr(env) ? clamp(e.rf(env + 0xac), 0, 1) : 0; };
 
-// ---- Virtual-hands steering filter & gear logic (deterministic at 120 Hz; never applies non-physical forces)
+// ---- What the driver's hands do: the stick and the keys ask for a force to the side, not for an angle of the wheels (deterministic at 120 Hz; never adds a force of its own)
 export class Hands {
   constructor() { this.reset(); }
-  reset() { this.delta = 0; this.gear = 1; this.revHold = 0; this.reversing = false; }
-  save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0]; }
-  restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; }
+  reset() { this.delta = 0; this.gear = 1; this.revHold = 0; this.reversing = false; this.want = 0; this.foot = 1; this.pull = 0; }
+  save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0, this.want, this.foot, this.pull]; }
+  restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; this.want = s[4] ?? 0; this.foot = s[5] ?? 1; this.pull = s[6] ?? 0; }
   // raw: { steer (-1..1, + left), throttle (0..1), brake (0..1), handbrake (0..1), shiftUp, shiftDown, device }
   step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0 } = {}) {
     const dev = raw.device ?? DEVICE.GAMEPAD;
     const preset = AIDS[aids] ?? AIDS.auto;
     const isWheel = dev === DEVICE.WHEEL;
-    const sSpeed = isWheel ? 0 : preset.sSpeed, sCs = isWheel ? 0 : preset.sCs;
     const dMax = maxSteer > 0.1 && maxSteer < 1.2 ? maxSteer : 0.45;
     const x = clamp(raw.steer ?? 0, -1, 1);
 
@@ -40,7 +40,7 @@ export class Hands {
     if (isWheel) {
       this.delta = x * dMax;
       outSteer = x;
-    } else if (sSpeed === 0 && sCs === 0) {
+    } else if (!preset.slip) {
       if (dev === DEVICE.KEYBOARD) {
         const target = x * dMax, rate = target === 0 || target * this.delta < 0 ? 6.0 : 3.5;
         this.delta += clamp(target - this.delta, -rate * DT, rate * DT);
@@ -50,41 +50,24 @@ export class Hands {
         outSteer = x;
       }
     } else {
-      const L = Math.max(1.5, Math.min(4.0, (car.wheel[0].hub[0] - car.wheel[2].hub[0]) || 2.5));
-      const vx = car.speed_own[0], vy = car.speed_own[1], v = Math.max(0, vx), r = car.omega_own[2];
-      const mu = 0.5 * ((car.wheel[0].grip || 1.35) + (car.wheel[1].grip || 1.35));
-      const mass = car.mass > 200 ? car.mass : 1250;
-      const ayMax = 0.92 * mu * (9.81 + Math.max(0, car.downforce_front) / (0.45 * mass));
-      // Speed- & grip-aware rack envelope: Ackermann + speed-tapered slip margin (never leaks full lock at high speed)
-      const alphaMargin = 0.090 / (1 + v / 43);
-      const dEnv = clamp(Math.atan(L * ayMax / (v * v + 18)) + alphaMargin, 0.035, dMax);
-      const dCap = clamp(dEnv * (1 + (1 - sSpeed) * 0.75), 0.035, dMax);
-      const gamma = dev === DEVICE.GAMEPAD ? 1.5 : 1.0;
-      const u = Math.sign(x) * Math.abs(x) ** gamma;
-      const dCmd = u * dCap;
-
-      let dCs = 0;
-      if (v > 5 && sCs > 0) {
-        const beta = Math.atan2(vy, Math.max(vx, 5));
-        const betaEff = Math.abs(beta) > 0.025 ? beta - Math.sign(beta) * 0.025 : 0;
-        const rRef = (vx / (L * (1 + 0.00022 * vx * vx))) * dCmd;
-        // Only oppose excess yaw in the direction of oversteer (r - rRef matching oversteer), never fight clean turn-in
-        const yawErr = rRef - r;
-        dCs = sCs * clamp(0.85 * betaEff + 0.11 * yawErr, -dMax, dMax);
-      }
-      const target = clamp(dCmd + dCs, -dMax, dMax);
-      // Scale steering rate with dCap so taps stay calm at 280 km/h and direct at 60 km/h; countersteer moves quickly
-      const tauIn = dev === DEVICE.KEYBOARD ? 0.22 : 0.085;
-      const rIn = Math.max(0.22, dCap / tauIn);
-      const isCs = Math.abs(dCs) > 0.02 && (target - this.delta) * dCs > 0;
-      const fast = Math.abs(target) < Math.abs(this.delta) || target * this.delta < 0;
-      const rate = isCs ? Math.max(rIn * 2.5, 2.2) : fast ? rIn * 2.0 : rIn;
-      this.delta += clamp(target - this.delta, -rate * DT, rate * DT);
+      const vx = car.speed_own[0], v = Math.max(0, vx), front = car.wheel[0].hub[0] || 1.25, keys = dev === DEVICE.KEYBOARD;
+      // a key is pressed or not: the hands take their time to turn in, more of it at speed, and less to go back
+      const goal = keys ? 0.95 * x : Math.sign(x) * Math.abs(x) ** 1.4, back = goal * this.want < 0 || Math.abs(goal) < Math.abs(this.want), time = keys ? (back ? 0.16 : 0.26 + 0.24 * Math.min(1, v / 70)) : back ? 0.07 : 0.12 + 0.08 * Math.min(1, v / 70);
+      this.want += clamp(goal - this.want, -DT / time, DT / time);
+      // the way the front axle moves, seen from the car: wheels that point there roll freely. In a slide this alone steers against it.
+      // And hands that feel the car turn faster than its way bends (calm) give a little. The pull to the side is felt slowly: taken as it is it feeds itself when slow, and the wheels tremble (verify/simbridge.mjs)
+      this.pull += (car.accel[1] - this.pull) * DT / 0.2;
+      const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (0.72 + 0.28 * this.want * this.want), target = clamp(turn * (dMax * (1 - slow) + preset.slip * slow) + slow * (preset.align * way + calm), -dMax, dMax);
+      this.delta += clamp(target - this.delta, -6 * DT, 6 * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);
     }
 
     let thr = clamp(raw.throttle ?? 0, 0, 1), brk = clamp(raw.brake ?? 0, 0, 1), hb = clamp(raw.handbrake ?? 0, 0, 1);
     const maxG = Math.max(1, Math.round(car.gears || 6));
+    if (preset.foot && !isWheel) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
+      let far = 0; for (const w of car.wheel) if (w.hub[0] < 0 && w.load > 600) { const side = Math.abs(Math.tan(w.slip_angle)) / 0.16; far = Math.max(far, (Math.hypot(side, Math.max(0, w.slip_ratio) / 0.11) - 1) * Math.min(1, side * 3)); }
+      this.foot += clamp(clamp(1 - 2 * preset.foot * far, 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
+    }
     if (manual) {
       if (this.gear === 0 && car.gear !== 0) this.gear = Math.round(car.gear);
       if (raw.shiftUp) this.gear = Math.min(maxG, this.gear + 1);
@@ -108,6 +91,9 @@ export class Hands {
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
   }
 }
+
+// How much a tyre slides, as the original means it: about 1 at the edge of its grip; it squeals from 1.4 on, smokes from 1.7 (rear) and 4 (front). A tyre that holds also creeps over the road, the faster it rolls the more: that is no slide; nor does a wheel burn that hardly touches the road
+export const slide = w => { const far = Math.hypot(Math.tan(w.slip_angle) / 0.115, w.slip_ratio / 0.085); return Math.min(1, far * far) + w.slip_speed * Math.max(0, 1 - 1.15 / Math.max(far, 1)) * Math.min(1, w.load / 1500); };
 
 // ---- Pack SimCarState[] and SimCone[] into compact f32 ring slot (for between.js, wheels.js, motors.js)
 export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = null) {
@@ -134,7 +120,7 @@ export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = 
       f32[q] = w.contact[0]; f32[q + 1] = w.contact[1]; f32[q + 2] = w.contact[2];
       f32[q + 3] = w.normal[0]; f32[q + 4] = w.normal[1]; f32[q + 5] = w.normal[2];
       f32[q + 6] = w.travel; f32[q + 7] = w.steer; f32[q + 8] = w.camber;
-      f32[q + 9] = w.turned; f32[q + 10] = w.spin; f32[q + 11] = w.slip_speed;
+      f32[q + 9] = w.turned; f32[q + 10] = w.spin; f32[q + 11] = slide(w);
       f32[q + 12] = w.brake_temp;
       u32[q + 13] = (Math.max(0, Math.min(9, Math.round(w.surface))) & 15) | (w.touching > 0.5 ? 16 : 0);
       f32[q + 14] = w.wear;

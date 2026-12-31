@@ -7,16 +7,16 @@ import { Engine, HEAP } from '../web/engine.js';
 import { Between, baseSize, save } from '../web/between.js';
 import { openSim } from '../web/sim.js';
 import { openSimData, parseIni } from '../web/simdata.js';
-import { Bridge, Hands, DEVICE, SIM_SLOT_WORDS, injectSim } from '../web/bridge.js';
+import { Bridge, Hands, DEVICE, SIM_SLOT_WORDS, injectSim, slide } from '../web/bridge.js';
 
 let fail = 0;
 const check = (ok, label, detail) => { console.log(`${ok ? 'OK  ' : 'FAIL'} ${label}: ${detail}`); if (!ok) fail++; };
 
 // ---- 1. Unit tests for Hands steering & gear filter
 {
-  const mkCar = (vx, vy, r, mu = 1.4, gears = 6) => ({
-    speed_own: [vx, vy, 0], omega_own: [0, 0, r], mass: 1250, downforce_front: 0.3 * vx * vx, gear: 1, gears,
-    wheel: [{ hub: [1.2, 0.8, 0.33], grip: mu }, { hub: [1.2, -0.8, 0.33], grip: mu }, { hub: [-1.2, 0.8, 0.34], grip: mu }, { hub: [-1.2, -0.8, 0.34], grip: mu }],
+  const mkCar = (vx, vy, r, tyre = {}, gears = 6) => ({
+    speed_own: [vx, vy, 0], omega_own: [0, 0, r], accel: [0, vx * r, 0], mass: 1250, gear: 1, gears,
+    wheel: [[1.2, 0.8, 0.33], [1.2, -0.8, 0.33], [-1.2, 0.8, 0.34], [-1.2, -0.8, 0.34]].map(hub => ({ hub, load: 3000, slip_angle: 0, slip_ratio: 0, slip_speed: 0, ...(hub[0] < 0 ? tyre : {}) })),
   });
   const out = {};
   // Wheel bypasses filter 1:1
@@ -24,15 +24,24 @@ const check = (ok, label, detail) => { console.log(`${ok ? 'OK  ' : 'FAIL'} ${la
   hW.step({ steer: 0.73, throttle: 1, brake: 0, device: DEVICE.WHEEL }, mkCar(70, -4, 0.5), out, { aids: 'auto' });
   check(Math.abs(out.steer - 0.73) < 1e-9 && out.stability === 0, 'hands-wheel-1to1', `steer=${out.steer.toFixed(4)} stab=${out.stability}`);
 
-  // Gamepad full lock narrows monotonically with speed (60, 150, 280 km/h)
-  const capAt = kmh => { const h = new Hands(), o = {}, c = mkCar(kmh / 3.6, 0, 0); for (let i = 0; i < 60; i++) h.step({ steer: 1, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, c, o, { aids: 'auto' }); return o.steer; };
-  const s60 = capAt(60), s150 = capAt(150), s280 = capAt(280);
-  check(s60 > s150 && s150 > s280 && s280 > 0.1 && s60 <= 1, 'hands-speed-cap', `60=${s60.toFixed(3)} 150=${s150.toFixed(3)} 280=${s280.toFixed(3)}`);
+  // Full steering turns the front wheels as far as the tyres hold best (0.155 rad), at any speed, and up to the stop only when walking; half the stick asks for much less; keys take longer
+  const run = (kmh, steer, time, device, aids = 'auto') => { const h = new Hands(), o = {}, c = mkCar(kmh / 3.6, 0, 0); for (let i = 0; i < time * 120; i++) h.step({ steer, throttle: 0.5, brake: 0, device }, c, o, { aids }); return Math.abs(o.steer * 0.45); };
+  const full = [60, 150, 280].map(v => run(v, 1, 1, DEVICE.GAMEPAD)), half = run(100, 0.5, 1, DEVICE.GAMEPAD), slow = run(5, 1, 1, DEVICE.GAMEPAD), tap = run(100, 1, 0.1, DEVICE.KEYBOARD);
+  check(full.every(d => Math.abs(d - 0.15) < 0.002) && slow > 0.4, 'hands-full', `60/150/280 km/h: ${full.map(d => d.toFixed(3)).join(' ')} rad, 5 km/h: ${slow.toFixed(3)}`);
+  check(half > 0.03 && half < 0.06 && tap > 0.015 && tap < 0.05, 'hands-gentle', `half the stick ${half.toFixed(3)} rad, a key for 0.1 s ${tap.toFixed(3)}`);
+  // The right foot: full gas as long as the rear tyres hold, less when they slide in a bend; not for a wheel with pedals, not without aids
+  const gas = (tyre, device, aids = 'auto') => { const h = new Hands(), o = {}, c = mkCar(20, 0, 0, tyre); for (let i = 0; i < 60; i++) h.step({ steer: 0, throttle: 1, brake: 0, device }, c, o, { aids }); return o.throttle; };
+  const spin = { slip_ratio: 0.2, slip_angle: 0.08 }, holds = gas({ slip_ratio: 0.08, slip_angle: 0.08 }, DEVICE.KEYBOARD), ahead = gas({ slip_ratio: 0.2 }, DEVICE.KEYBOARD), spins = gas(spin, DEVICE.KEYBOARD), pedal = gas(spin, DEVICE.WHEEL), bare = gas(spin, DEVICE.KEYBOARD, 'off');
+  check(holds === 1 && ahead === 1 && spins < 0.3 && pedal === 1 && bare === 1, 'hands-foot', `holds ${holds} spins straight ahead ${ahead} in a bend ${spins.toFixed(2)} pedals ${pedal} off ${bare}`);
 
   // Countersteer sign: left-turn oversteer (vy < 0, r > 0) commands right countersteer (< 0); right-turn oversteer (vy > 0, r < 0) commands left (> 0)
   const hL = new Hands(), oL = {}; for (let i = 0; i < 15; i++) hL.step({ steer: 0, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, mkCar(40, -6, 0.8), oL, { aids: 'auto' });
   const hR = new Hands(), oR = {}; for (let i = 0; i < 15; i++) hR.step({ steer: 0, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, mkCar(40, 6, -0.8), oR, { aids: 'auto' });
   check(oL.steer < -0.15 && oR.steer > 0.15 && Math.abs(oL.steer + oR.steer) < 1e-6, 'hands-countersteer', `leftSlide=${oL.steer.toFixed(3)} rightSlide=${oR.steer.toFixed(3)}`);
+
+  // Tyre noise, smoke and marks: a tyre that holds makes none, however fast it creeps over the road; one beyond its best does; not one in the air
+  const w = (slip_angle, slip_ratio, slip_speed, load = 3500) => slide({ slip_angle, slip_ratio, slip_speed, load }), holding = w(0.05, 0.03, 4), edge = w(0.11, 0, 5), burning = w(0.3, 0.2, 8), light = w(0.3, 0.2, 8, 100);
+  check(holding < 1 && edge < 1.4 && burning > 4 && light < 1.6, 'slide', `half the grip ${holding.toFixed(2)}, all of it ${edge.toFixed(2)}, beyond ${burning.toFixed(2)}, hardly touching ${light.toFixed(2)}`);
 
   // Manual gear edges
   const hM = new Hands(), oM = {}, cM = mkCar(30, 0, 0);
@@ -60,6 +69,16 @@ const makeSim = async () => {
   const { createStubSim } = await import('/home/schani/Work/le-mans-24/build/sim/bridge/stub_sim.mjs');
   return createStubSim();
 };
+
+// ---- 1b. The hands must not make the front wheels tremble: stick held still, gas on and off, hard cold tyres, a flat plain (the first version of these hands did at 58 km/h, as their own feeling for the car fed itself)
+{
+  const sim = await makeSim(); let worst = [0, 'none'], n = 0;
+  if (sim.service) for (const name of ['porsche64', 'toyota28', 'viper51', 'panoz44']) { const txt = (await simData.car('', name)).physics;
+    for (const kmh of [30, 45, 58, 80, 110, 160, 240]) for (const stick of [0.03, 0.5]) { sim.clear(8); sim.car(0, txt, name, { trim: 1, fuel: 75 }); sim.place(0, 0, 0, 0, 0, kmh / 3.6); sim.service(0, 75, 2); const h = new Hands(), c = sim.cars[0], o = sim.inputs[0]; h.gear = c.gear; let lo = 9, hi = -9; n++;
+      for (let k = 0; k < 360; k++) { h.step({ steer: k < 10 ? 0.4 : stick, throttle: c.speed < kmh / 3.6 && k % 24 < 12 ? 0.95 : 0, brake: 0, handbrake: 0, device: DEVICE.GAMEPAD }, c, o, { aids: 'auto', maxSteer: 0.45 }); sim.step(); if (k >= 180) { lo = Math.min(lo, o.steer * 0.45); hi = Math.max(hi, o.steer * 0.45); } }
+      if (hi - lo > worst[0]) worst = [hi - lo, `${name} ${kmh} km/h stick ${stick}`]; } }
+  check((n === 56 || !sim.service) && worst[0] < 0.04, 'hands-no-trembling', `${n} runs, front wheels move ${worst[0].toFixed(3)} rad at most (${worst[1]})`);
+}
 console.log('INFO sim backend:', simWasmPath ?? 'stub_sim.mjs');
 
 const fnv = buf => { let h = 2166136261 >>> 0; for (let i = 0; i < buf.length; i++) h = Math.imul(h ^ buf[i], 16777619) >>> 0; return h; };
@@ -257,7 +276,7 @@ if (simWasmPath) {
       const d = (pts[i][0] - c.pos[0]) ** 2 + (pts[i][1] - c.pos[1]) ** 2;
       if (d < bestD) { bestD = d; best = i; }
     }
-    const n = pts.length, la = wrap ? Math.max(2, Math.min(7, Math.round(c.speed / 11))) : 2;
+    const n = pts.length; let la = wrap ? Math.max(2, Math.min(7, Math.round(c.speed / 11))) : 2; if (!wrap) while (best + la < n - 1 && Math.hypot(pts[best + la][0] - c.pos[0], pts[best + la][1] - c.pos[1]) < c.speed * 0.6) la++; // (whoever looks less than half a second ahead weaves)
     const tgt = wrap ? pts[(best + la) % n] : pts[Math.min(best + la, n - 1)];
     const h = Math.atan2(2 * (c.q[1] * c.q[2] + c.q[0] * c.q[3]), 1 - 2 * (c.q[2] * c.q[2] + c.q[3] * c.q[3]));
     let err = (Math.atan2(tgt[1] - c.pos[1], tgt[0] - c.pos[0]) - h + Math.PI) % (2 * Math.PI);

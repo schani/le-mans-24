@@ -143,7 +143,7 @@ The new one (`engine/sim/`, C++, 235 KB of WebAssembly) was written from scratch
 
 `web/bridge.js` connects it with the original, which goes on running the race: lights, laps, positions, cameras, pits, replay and sounds. 30 times a second it writes the places and speeds of the cars into the original's memory, where the old handling is switched off.
 
-"Driving aids: Auto" suits keyboard and controller: steering that gets calmer with speed, some help with counter-steering, anti-lock brakes and traction control. A steering wheel always acts directly. "Off" is as in 1998: nothing. R (or a press on the left stick) puts a car back on the road that lies on its roof or is stuck; after a few seconds that happens by itself.
+"Driving aids: Auto" suits keyboard and controller: the stick and the keys do not turn the front wheels by an angle, they ask for a share of the tyres' grip. Half the stick is a gentle bend at any speed, all of it takes the front tyres to where they hold best and not beyond; when the tail steps out, the wheels follow the way the car really goes, which is steering against the slide. A right foot eases off when the rear tyres slide in a bend, and there are anti-lock brakes and traction control. A steering wheel always acts directly. "Off" is as in 1998: nothing. R (or a press on the left stick) puts a car back on the road that lies on its roof or is stuck; after a few seconds that happens by itself.
 
 A lap of Suzuka in the Porsche 911 GT2 with number 64 takes 1:52.6 with the original's handling and 2:08.9 with the new one: the original's tyres hold far more than real ones.
 
