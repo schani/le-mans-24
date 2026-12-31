@@ -1,3 +1,4 @@
+import { ducts } from './ducts.js';
 import { wing } from './wing.js';
 // Worker that rounds the bodies of the cars for shape.js: it takes one model as the game draws it, and gives back one with curved surfaces through all of the game's own corners.
 // How a surface curves is told by the game's normals: where two triangles share an edge and their normals there, the surface goes on smoothly. Where they do not (a crease) or where a part ends, the line itself is what has to be round: it goes on
@@ -6,6 +7,7 @@ export const EXACT = [0.0012, 0.0035, 0.012], WORDS = 7; const CELLS = 16, MOST 
 const dot3 = (a, i, b, j) => a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
 export function rounded(parts) {
+  const rear = ducts(parts);
   const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), Nn = new Float64Array(all * 3); let c = 0;
   parts.forEach((p, k) => { p.k = k; }); for (const p of parts) { p.from = c; for (let i = 0; i < p.n; i++, c++) { const o = i * 11, key = Math.round(p.v[o] * 1024) + 4096 + (Math.round(p.v[o + 1] * 1024) + 4096) * 16384 + (Math.round(p.v[o + 2] * 1024) + 4096) * 268435456; let k = place.get(key); if (k === undefined) { place.set(key, k = P.length / 3); P.push(p.v[o], p.v[o + 1], p.v[o + 2]); } at[c] = k; for (let j = 0; j < 3; j++) Nn[c * 3 + j] = p.v[o + 3 + j]; } }
   // edges: which triangles touch them, and whether their normals agree at both ends
@@ -41,6 +43,7 @@ export function rounded(parts) {
         if (n === 1) { const [p, q, r] = ab ? [a, b, c] : bc ? [b, c, a] : [c, a, b], m = mid(p, q); cut(p, m, r); cut(m, q, r); return; } const [p, q, r] = !ab ? [c, a, b] : !bc ? [a, b, c] : [b, c, a], x = mid(p, q), y = mid(r, p); cut(p, x, y); cut(x, q, r); cut(x, r, y); }; // (two sides divided: both touch p)
       cut([CELLS, 0], [0, CELLS], [0, 0]); } ranges.push([start, I.length - start]); } levels.push(ranges); }
   const own = fittings(new Float64Array(parts.filter(p => p.t === 0).flatMap(p => Array.from({ length: p.n * 3 }, (_, i) => p.v[Math.floor(i / 3) * 11 + i % 3])))), first = V.length / 9, extra = [I.length, own.I.length]; for (const x of own.V) V.push(x); for (const i of own.I) I.push(first + i);
+  const start = V.length / 9; for (const x of rear.V) V.push(x); for (const i of rear.I) I.push(start+i); extra[1] += rear.I.length;
   const n = V.length / 9, B = new ArrayBuffer(n * WORDS * 4), F = new Float32Array(B), U = new Uint32Array(B); for (let i = 0, o = 0; i < V.length; i += 9, o += WORDS) { F[o] = V[i]; F[o + 1] = V[i + 1]; F[o + 2] = V[i + 2]; F[o + 3] = V[i + 6]; F[o + 4] = V[i + 7]; U[o + 5] = V[i + 8]; const l = Math.hypot(V[i + 3], V[i + 4], V[i + 5]); U[o + 6] = l < 0.1 ? 0 : [3, 4, 5].reduce((s, k, j) => s | (Math.round(V[i + k] / l * 511) & 1023) << j * 10, 1 << 30) >>> 0; }
   return { data: U, index: n > 65535 ? new Uint32Array(I) : new Uint16Array(I), levels, extra, edges: E, P }; }
 // Parts that the original's cars do not have: an antenna and hooks to tow the car away by. Where they go is found by feeling along the body: `T`: its triangles, nine numbers each. Gives corners as in rounded() above and triangles
