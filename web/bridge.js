@@ -337,7 +337,7 @@ export class Bridge {
         x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
         goodX: ox + midAxleX * fx, goodY: oy + midAxleX * fy, goodZ: oz + midAxleX * fz, goodH: Math.atan2(fy, fx),
         lastFuelLitres: e.rf(cp + 0x450), lastDcWear: e.rf(cp + 0xec), lastDcTyre: e.r32(cp + 0x48c) | 0,
-        pitStopTicks: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
+        pitStopTicks: 0, pitCrewTicks: 0, pitCrewTotal: 0, pitWantFuel: -1, pitWantCmp: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
       });
     }
     if (!meta.length) return false;
@@ -411,7 +411,7 @@ export class Bridge {
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
-    for (const m of this.meta) { m.pitStopTicks = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
+    for (const m of this.meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
   }
 
   // Place a flipped, hanging, off-map or stuck car back onto its wheels on the nearest free spot of the racing line.
@@ -469,7 +469,7 @@ export class Bridge {
     // Detect replay start / end
     if (this.prevRepState !== 0 && repState === 0 && this.log.length > 0) {
       sim.restore(this.t0); this.hands.restore(this.hands0);
-      for (const m of meta) { m.pitStopTicks = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
+      for (const m of meta) { m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
       this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
     } else if (this.prevRepState === 0 && repState !== 0) {
       this.inReplay = false;
@@ -547,20 +547,45 @@ export class Bridge {
         }
       }
 
-      // Fallback pit service if stationary in pit lane >= 2 s without CPPitObserver trigger (e.g. practice)
+      // Pit stop crew service (exact original fn_8c0444c8 crew times: 5 s tyres + 5 s downforce if changed + 5 s * fuel added)
+      let pitHold = false;
       if (inPit) {
-        if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
-        if (!m.pitServiced && m.pitStopTicks === 240) {
-          const dcTyre = e.r32(m.cp + 0x48c) | 0;
-          const cmp = (dcTyre >= 1 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
-          sim.service(m.slot, car.fuel_max || 75, cmp);
-          m.pitServiced = true;
+        if (m.pitCrewTotal > 0 && !m.pitServiced) {
+          pitHold = true;
+          if (++m.pitCrewTicks >= m.pitCrewTotal) {
+            if (!this.inReplay) {
+              sim.service(m.slot, m.pitWantFuel, m.pitWantCmp);
+              let list = this.pitEvents.get(this.tick);
+              if (!list) this.pitEvents.set(this.tick, list = []);
+              list.push({ slot: m.slot, fuelKg: m.pitWantFuel, cmp: m.pitWantCmp });
+              e.w32(m.carPtr + 0x1f4, 1); // repair bodywork damage in pit stop
+            }
+            m.pitServiced = true; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
+          }
+        } else if (!m.pitServiced) {
+          if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
+          if (m.pitStopTicks === 30) {
+            const pitMgr = e.r32(m.carPtr + 0x74), pitSetup = ptr(pitMgr) ? e.r32(pitMgr + 0x3b8) : 0;
+            const fuelMax = car.fuel_max || 75, curFrac = clamp(car.fuel / fuelMax, 0, 1);
+            const wantFrac = ptr(pitSetup) ? clamp(e.rf(pitSetup), curFrac, 1) : 1.0;
+            const wantDf = ptr(pitSetup) ? (e.r32(pitSetup + 0x04) | 0) : (e.r32(m.cp + 0x488) | 0);
+            const dcTyre = ptr(pitSetup) ? (e.r32(pitSetup + 0x08) | 0) : (e.r32(m.cp + 0x48c) | 0);
+            const dfSec = wantDf !== (e.r32(m.cp + 0x488) | 0) ? 5.0 : 0.0;
+            const fuelSec = Math.max(0, wantFrac - curFrac) * 5.0;
+            m.pitWantFuel = wantFrac * fuelMax;
+            m.pitWantCmp = (dcTyre >= 0 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
+            m.pitCrewTotal = Math.round((5.0 + dfSec + fuelSec) * 120);
+            m.pitCrewTicks = 0; pitHold = true;
+          }
         }
       } else {
-        m.pitStopTicks = 0; m.pitServiced = false;
+        m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false;
       }
 
-      if (finished) {
+      if (pitHold) {
+        inp.mode = 1; inp.throttle = 0; inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
+        inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
+      } else if (finished) {
         inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;
       } else if (m.isPlayer) {
         this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, speedLimit: inPit ? 16.67 : 0 });
@@ -572,11 +597,11 @@ export class Bridge {
     sim.step();
     this.tick++;
 
-    // Collect collision events for rumble & crash audio on next 30 Hz engine step
+    // Collect collision events for rumble, damage & crash audio on next 30 Hz engine step
     const nEv = sim.eventCount();
     for (let k = 0; k < nEv; k++) {
       const ev = sim.events[k], slot = Math.round(ev.car);
-      if (slot >= 0 && slot < meta.length) this.pendingEvents.push({ slot, other: Math.round(ev.other), speed: ev.speed, push: ev.push });
+      if (slot >= 0 && slot < meta.length) this.pendingEvents.push({ slot, other: Math.round(ev.other), speed: ev.speed, push: ev.push, ax: ev.at[0], ay: ev.at[1], az: ev.at[2] });
     }
 
     const slot = ++this.seq % SIM_SLOTS;
@@ -622,17 +647,39 @@ export class Bridge {
       m.lastDcWear = e.rf(m.cp + 0xec);
     }
     if (pendingEvents.length) {
-      let bestPlayer = null;
+      const pMeta = meta.find(o => o.isPlayer), pCar = pMeta ? sim.cars[pMeta.slot] : null;
+      let bestSound = null;
       for (const ev of pendingEvents) {
         const m = meta[ev.slot]; if (!m) continue;
         e.u8[HEAP + (m.cp + (ev.other < 0 ? 0x420 : 0x421) & 0xffffff)] = 1;
         const prev = e.rf(m.cp + 0x424);
         if (ev.push > prev) e.f32[HEAP + (m.cp + 0x424 & 0xffffff) >> 2] = ev.push;
-        if (m.isPlayer && ev.speed > 2.5 && (!bestPlayer || ev.speed > bestPlayer.speed)) bestPlayer = ev;
+        // Directional bodywork damage bits at carPtr+0x1f4 (fn_8c052484: 2 front, 8 rear, 4 left, 16 right; skip cones other === -3)
+        if (ev.other !== -3 && (ev.speed > 4.0 || ev.push > 2000)) {
+          const c = sim.cars[m.slot], dx = ev.ax - c.pos[0], dy = ev.ay - c.pos[1], dz = ev.az - c.pos[2];
+          const qw = c.q[0], qx = c.q[1], qy = c.q[2], qz = c.q[3];
+          const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy + qw * qz), r02 = 2 * (qx * qz - qw * qy);
+          const r10 = 2 * (qx * qy - qw * qz), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz + qw * qx);
+          const lx = dx * r00 + dy * r01 + dz * r02, ly = dx * r10 + dy * r11 + dz * r12;
+          let dmg = 0;
+          if (lx > e.rf(m.pd + 0x3cc) * 0.75) dmg |= 2;
+          else if (lx < e.rf(m.pd + 0x3c0) * 0.75) dmg |= 8;
+          else if (ly > e.rf(m.pd + 0x3d0) * 0.75) dmg |= 4;
+          else if (ly < e.rf(m.pd + 0x3c4) * 0.75) dmg |= 16;
+          if (dmg) e.w32(m.carPtr + 0x1f4, e.r32(m.carPtr + 0x1f4) | dmg);
+        }
+        // Crash audio for player or any opponent within 70 m (fn_8c052400)
+        if (ev.other !== -3 && ev.speed > 2.5) {
+          const c = sim.cars[m.slot];
+          const near = m.isPlayer || (pCar && Math.hypot(c.pos[0] - pCar.pos[0], c.pos[1] - pCar.pos[1]) < 70);
+          if (near && (!bestSound || (m.isPlayer && !bestSound.isPlayer) || ev.speed > bestSound.speed)) {
+            bestSound = { ...ev, isPlayer: m.isPlayer };
+          }
+        }
       }
-      if (bestPlayer) {
-        const m = meta[bestPlayer.slot], om = bestPlayer.other >= 0 ? meta[bestPlayer.other] : null;
-        callCrashSound(e, m.carPtr, om?.carPtr ?? 0, Math.min(20000, bestPlayer.push || bestPlayer.speed * 1000), 0.5);
+      if (bestSound) {
+        const m = meta[bestSound.slot], om = bestSound.other >= 0 ? meta[bestSound.other] : null;
+        callCrashSound(e, m.carPtr, om?.carPtr ?? 0, Math.min(20000, bestSound.push || bestSound.speed * 1000), 0.5);
       }
       pendingEvents.length = 0;
     }
