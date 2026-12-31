@@ -263,8 +263,19 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   }
   const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
   const f64 lam_dirt = 1.0 - 0.22 * clamp(st.dirt, 0.0, 1.0);
-  const f64 lam_mu = grip_g * lam_temp * lam_wear * lam_dirt;
-  const f64 lam_K = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
+  // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning for racing slicks (0% tread voids).
+  // Sources: Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), Horne NASA V_p = 6.36*sqrt(p_kPa) (~25 m/s @ 2 bar).
+  f64 lam_wet = 1.0;
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+  if (wet > 1e-6 && dom_surf <= PAINT) {
+    const f64 f_visc = 1.0 / (1.0 + 1.85 * pow(wet, 1.3));
+    const f64 v_aqua = 25.0 * sqrt(max(0.5, st.pressure) / t.p0) / max(0.25, pow(wet, 0.6));
+    const f64 v_over = max(0.0, abs(vx) - 0.4 * v_aqua) / v_aqua;
+    const f64 f_aqua = max(0.22, 1.0 / (1.0 + 0.65 * wet * v_over * v_over));
+    lam_wet = f_visc * f_aqua;
+  }
+  const f64 lam_mu = grip_g * lam_temp * lam_wear * lam_dirt * lam_wet;
+  const f64 lam_K = (0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0)) * (0.45 + 0.55 * lam_wet);
 
   // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
   const f64 g2 = gamma * gamma;
