@@ -61,6 +61,8 @@ struct DiscPhys {
   f64 gear[8] = {-3.5, 3.1, 2.1, 1.5, 1.2, 0.98, 0.82, 0.72};
   f64 tcurve[32];
   bool has_tcurve = false;
+  bool has_spin_dir = false;
+  f64 spin_dir = -1.0;
 };
 
 static void parse_disc(const char *txt, int len, DiscPhys &d) {
@@ -107,6 +109,7 @@ static void parse_disc(const char *txt, int len, DiscPhys &d) {
     else if (eq_key(ks, kl, "engine.idleVel")) d.idle_rpm = parse_f64(p, le);
     else if (eq_key(ks, kl, "engine.torqueCurve.maxTorque")) d.max_torque = parse_f64(p, le);
     else if (eq_key(ks, kl, "engine.finalDriveRatio")) d.final_drive = parse_f64(p, le);
+    else if (eq_key(ks, kl, "engineSpinDir")) { d.spin_dir = parse_f64(p, le); d.has_spin_dir = true; }
     else if (kl > 27 && starts_ci(ks, kl, "engine.torqueCurve.aValues")) {
       const char *np = ks + 26;
       int idx = (int)parse_f64(np, ks + kl);
@@ -194,6 +197,7 @@ static void init_common_gt(CarSpec &s) {
   s.aero_yaw_drag_gain = 0.35;
 
   s.throttle_exp = 1.10;
+  s.engine_spin_dir = -1.0; // CW viewed from rear (+X forward) for standard longitudinal crank
   s.eng_fric[0] = 18.0; s.eng_fric[1] = 0.055; s.eng_fric[2] = 6e-5;
   s.bsfc = 7.6e-8;
   s.fuel_idle = 0.0005;
@@ -234,8 +238,8 @@ static void init_common_gt(CarSpec &s) {
   f.unsprung_mass = 32; r.unsprung_mass = 38;
   f.wheel_inertia = 1.15; r.wheel_inertia = 1.40;
   f.ride_height = 0.075; r.ride_height = 0.090;
-  f.tyre_radius = 0.325; f.tyre_rim = 0.229; f.tyre_width = 0.270; f.tyre_grip = 1.00; f.tyre_stiffness = 1.0; f.tyre_best_temp = 92; f.tyre_hardness = 0.45;
-  r.tyre_radius = 0.340; r.tyre_rim = 0.229; r.tyre_width = 0.325; r.tyre_grip = 1.02; r.tyre_stiffness = 1.0; r.tyre_best_temp = 92; r.tyre_hardness = 0.45;
+  f.tyre_radius = 0.325; f.tyre_rim = 0.229; f.tyre_width = 0.270; f.tyre_grip = 0.96; f.tyre_stiffness = 1.0; f.tyre_best_temp = 92; f.tyre_hardness = 0.45;
+  r.tyre_radius = 0.340; r.tyre_rim = 0.229; r.tyre_width = 0.325; r.tyre_grip = 1.00; r.tyre_stiffness = 1.0; r.tyre_best_temp = 92; r.tyre_hardness = 0.45;
 
   f.camber0 = -3.2 * (PI / 180.0); f.camber1 = -0.35; f.camber2 = -2.0;
   f.toe0 = -0.05 * (PI / 180.0);   f.toe1 = 0.02;
@@ -253,10 +257,10 @@ static void init_common_gt(CarSpec &s) {
 
   f.travel_bump = 0.055; f.travel_droop = -0.060; f.bs_start = 0.032; f.bs_k1 = 350e3; f.bs_k3 = 4e8; f.bs_c = 3500; f.ds_k = 300e3; f.ds_c = 2500;
   r.travel_bump = 0.055; r.travel_droop = -0.060; r.bs_start = 0.032; r.bs_k1 = 420e3; r.bs_k3 = 4e8; r.bs_c = 4000; r.ds_k = 300e3; r.ds_c = 2500;
-  f.spring_k = 158e3; f.spring_k2 = 0; f.arb_k = 35e3;
-  r.spring_k = 208e3; r.spring_k2 = 0; r.arb_k = 28e3;
-  f.damp_sb = 10700; f.damp_fb = 4500; f.damp_sr = 15200; f.damp_fr = 6200; f.damp_kb = 0.05; f.damp_kr = 0.05;
-  r.damp_sb = 13200; r.damp_fb = 5500; r.damp_sr = 19000; r.damp_fr = 7800; r.damp_kb = 0.05; r.damp_kr = 0.05;
+  f.spring_k = 135e3; f.spring_k2 = 0; f.arb_k = 30e3;
+  r.spring_k = 180e3; r.spring_k2 = 0; r.arb_k = 28e3;
+  f.damp_sb = 9800; f.damp_fb = 4200; f.damp_sr = 14000; f.damp_fr = 5800; f.damp_kb = 0.05; f.damp_kr = 0.05;
+  r.damp_sb = 12200; r.damp_fb = 5200; r.damp_sr = 17500; r.damp_fr = 7200; r.damp_kb = 0.05; r.damp_kr = 0.05;
 }
 
 static void init_common_proto(CarSpec &s, bool carbon_brakes) {
@@ -315,23 +319,23 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
   init_common_gt(s);
   s.mass_dry = 1150.0;
   s.fuel_cap = 75.0; // 100 L * 0.75 kg/L
-  s.fuel_pos = {+1.15, 0.0, 0.35}; // front trunk safety cell
+  s.fuel_pos = {+0.80, 0.0, 0.35}; // FT3 100L race cell behind front strut towers (inside wheelbase)
   f64 wb = 2.272;
   s.axle[0].x = +0.5 * wb;
   s.axle[1].x = -0.5 * wb;
   s.axle[0].track = 1.520;
   s.axle[1].track = 1.590;
-  // Static weight dist ~40/60 F/R at half fuel -> dry+driver CG slightly behind 40% so with front fuel it hits 40/60
-  s.cg_x = -0.265;
+  // Static weight dist ~40/60 F/R at half fuel -> dry+driver CG at -0.258 m (38.6% empty -> 41.3% full, 2.7% shift)
+  s.cg_x = -0.258;
   s.cg_z = 0.440;
   s.inertia_sprung = {410.0, 1520.0, 1740.0};
 
-  // Aero: trim 0 = Le Mans low drag (Cd 0.44, Cl 0.58, ~294 km/h), trim 1 = Suzuka high DF (Cd 0.49, Cl 0.88, ~282 km/h)
+  // Aero: trim 0 = Le Mans low drag (Cd 0.44, Cl 0.58, ~295 km/h), trim 1 = Suzuka high DF (Cd 0.49, Cl 0.92, ~283 km/h)
   s.aero_area = 2.02;
   s.aero_drag_z = 0.52;
   f64 cd0 = mix(0.44, 0.49, trim);
-  f64 cl_tot = mix(0.58, 0.88, trim);
-  f64 bal_f = mix(0.38, 0.40, trim);
+  f64 cl_tot = mix(0.58, 0.92, trim);
+  f64 bal_f = mix(0.39, 0.42, trim);
   build_aero_map(s, cl_tot * bal_f, cl_tot * (1.0 - bal_f), cd0, 0.25, 0.80, 0.028, 0.075, 0.090);
 
   // M64/82 3.6L twin-turbo flat-six with dual 33.8 mm restrictors (peak 358 kW / 480 bhp @ 5800-6000 rpm, 655 Nm @ 4500 rpm)
@@ -537,7 +541,7 @@ static void setup_gokart(CarSpec &s) {
   build_aero_map(s, 0.0, 0.0, 0.72, 0.0, 0.0, 0.015, 0.04, 0.04);
 
   s.rpm_idle = 2000; s.rpm_redline = 11500; s.rpm_cutoff = 12000; s.rpm_cutoff_hyst = 300;
-  s.engine_inertia = 0.03; s.turbo_max_boost = 0.0;
+  s.engine_inertia = 0.03; s.engine_spin_dir = 0.0; s.turbo_max_boost = 0.0;
   s.eng_fric[0] = 2.5; s.eng_fric[1] = 0.008; s.eng_fric[2] = 5e-6;
   static const f64 rpms[8] = {0, 2000, 4000, 6000, 8000, 9800, 11200, 12000};
   static const f64 trqs[8] = {6, 10, 16, 22, 26, 28, 25, 19}; // ~29 kW (39 bhp) shifter kart
@@ -745,6 +749,7 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
   // Always keep disc collision box (what one sees is what one hits — DECISIONS.md)
   s.box_min = d.box_min;
   s.box_max = d.box_max;
+  if (d.has_spin_dir) s.engine_spin_dir = d.spin_dir;
 
   // Compute design static corner loads (at 25 kg or half-tank design fuel) and static tyre hub heights
   f64 m_fuel_des = min(25.0, 0.5 * s.fuel_cap);
@@ -776,5 +781,53 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
 
   default_fuel = s.fuel_cap;
   def.loaded = 1;
+  return true;
+}
+
+bool sim_car_facts(int slot, SimCarFacts &out) {
+  const CarDef *def = car_def_at(slot);
+  if (!def) return false;
+  const CarSpec &s = def->spec;
+  out = {};
+  out.wheelbase = s.axle[0].x - s.axle[1].x;
+  out.width = max(s.box_max.y - s.box_min.y, max(s.axle[0].track, s.axle[1].track));
+  out.length = s.box_max.x - s.box_min.x;
+  out.lock = s.steer_max_wheel;
+  out.mass = s.mass_dry + s.mass_driver;
+
+  f64 p_max = 0.0;
+  for (int i = 0; i < 32; i++) {
+    f64 w = s.rpm_cutoff * (i / 31.0) * (PI / 30.0);
+    p_max = max(p_max, s.torque_wot[i] * w);
+  }
+  out.power = p_max;
+
+  // Nominal ride-height aero coefficients sit at grid index (2, 2) = 10
+  f64 clf = s.aero_clf[10], clr = s.aero_clr[10], cd = s.aero_cd[10];
+  f64 q1 = 0.5 * sim_weather.density * s.aero_area;
+  out.downforce = q1 * (clf + clr);
+  out.downforce_front = (clf + clr > 1e-9) ? (clf / (clf + clr)) : 0.5;
+  out.drag = q1 * cd;
+  out.grip = 0.5 * (s.axle[0].tyre_grip + s.axle[1].tyre_grip) * 1.62;
+  out.brake = s.brake_max_torque;
+  out.gears = s.num_gears;
+
+  // Optimal upshift speed for each gear g: where gear g+1 pulls more wheel torque than gear g (capped at redline)
+  f64 r_drv = (s.drive_layout == DRIVE_FWD) ? s.axle[0].hub_z0 : s.axle[1].hub_z0;
+  for (int g = 1; g < s.num_gears && g < 8; g++) {
+    f64 rg = s.gear_ratio[g] * s.final_drive;
+    f64 rn = s.gear_ratio[g + 1] * s.final_drive;
+    f64 v_red = (s.rpm_redline * (PI / 30.0)) * r_drv / max(rg, 0.1);
+    f64 v_best = v_red;
+    for (int k = 1; k <= 80; k++) {
+      f64 v = v_red * (0.55 + 0.45 * (k / 80.0));
+      f64 rpm_g = (v / r_drv) * rg * (30.0 / PI);
+      f64 rpm_n = (v / r_drv) * rn * (30.0 / PI);
+      f64 f_g = drive_torque_wot(s, rpm_g, s.turbo_max_boost) * rg;
+      f64 f_n = drive_torque_wot(s, rpm_n, s.turbo_max_boost) * rn;
+      if (f_n >= f_g) { v_best = v; break; }
+    }
+    out.up_speed[g] = v_best;
+  }
   return true;
 }
