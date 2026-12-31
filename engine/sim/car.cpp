@@ -350,7 +350,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   f64 rhs_st = I_st * c.steer_vel + h * (s.steer_k * (target_avg - c.steer_avg) + m_kp_tot);
   c.steer_vel = rhs_st / denom_st;
   c.steer_avg = clamp(c.steer_avg + c.steer_vel * h, -s.steer_max_wheel * 1.05, s.steer_max_wheel * 1.05);
-  c.steer_torque = -m_kp_tot / max(s.steer_ratio * 0.92, 1.0);
+  c.steer_torque = m_kp_tot / max(s.steer_ratio * 0.92, 1.0);
 
   // 6. Aerodynamics: 4x4 ride-height map + yaw/roll + wake
   f64 hf = clamp(s.axle[0].ride_height + 0.5 * (h_ground_rel[0] + h_ground_rel[1]), 0.0, 0.30);
