@@ -483,15 +483,21 @@ export class Bridge {
     let raw, effStarted;
     if (this.inReplay) {
       const idx = Math.min(this.replayTick++, this.log.length - 1);
-      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1 };
+      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, pitMask: 0, finMask: 0, holdMask: 0 };
       effStarted = !!raw.started;
       const pe = this.pitEvents.get(idx);
       if (pe) for (const s of pe) sim.service(s.slot, s.fuelKg, s.cmp);
     } else {
+      let pitMask = 0, finMask = 0;
+      for (const m of meta) {
+        if (e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0) pitMask |= 1 << m.slot;
+        if (e.r8(m.carPtr + 0x15c) !== 0) finMask |= 1 << m.slot;
+      }
       raw = {
         steer: rawInput?.steer ?? 0, throttle: rawInput?.throttle ?? 0, brake: rawInput?.brake ?? 0,
         handbrake: rawInput?.handbrake ?? 0, shiftUp: rawInput?.shiftUp ? 1 : 0, shiftDown: rawInput?.shiftDown ? 1 : 0,
         rescue: rawInput?.rescue ? 1 : 0, device: rawInput?.device ?? DEVICE.GAMEPAD, started: started ? 1 : 0,
+        pitMask, finMask, holdMask: 0,
       };
       this.log.push(raw);
       effStarted = started;
@@ -504,8 +510,8 @@ export class Bridge {
 
     for (const m of meta) {
       const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
-      const inPit = e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0;
-      const finished = e.r8(m.carPtr + 0x15c) !== 0;
+      const inPit = ((raw.pitMask >>> m.slot) & 1) !== 0;
+      const finished = ((raw.finMask >>> m.slot) & 1) !== 0;
 
       if (!effStarted) {
         inp.mode = 1; inp.throttle = m.isPlayer ? clamp(raw.throttle, 0, 1) : 0.2;
@@ -548,38 +554,39 @@ export class Bridge {
       }
 
       // Pit stop crew service (exact original fn_8c0444c8 crew times: 5 s tyres + 5 s downforce if changed + 5 s * fuel added)
-      let pitHold = false;
-      if (inPit) {
-        if (m.pitCrewTotal > 0 && !m.pitServiced) {
-          pitHold = true;
-          if (++m.pitCrewTicks >= m.pitCrewTotal) {
-            if (!this.inReplay) {
+      let pitHold = this.inReplay ? (((raw.holdMask >>> m.slot) & 1) !== 0) : false;
+      if (!this.inReplay) {
+        if (inPit) {
+          if (m.pitCrewTotal > 0 && !m.pitServiced) {
+            pitHold = true;
+            if (++m.pitCrewTicks >= m.pitCrewTotal) {
               sim.service(m.slot, m.pitWantFuel, m.pitWantCmp);
               let list = this.pitEvents.get(this.tick);
               if (!list) this.pitEvents.set(this.tick, list = []);
               list.push({ slot: m.slot, fuelKg: m.pitWantFuel, cmp: m.pitWantCmp });
               e.w32(m.carPtr + 0x1f4, 1); // repair bodywork damage in pit stop
+              m.pitServiced = true; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
             }
-            m.pitServiced = true; m.pitCrewTicks = 0; m.pitCrewTotal = 0; pitHold = false;
+          } else if (!m.pitServiced) {
+            if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
+            if (m.pitStopTicks === 30) {
+              const pitMgr = e.r32(m.carPtr + 0x74), pitSetup = ptr(pitMgr) ? e.r32(pitMgr + 0x3b8) : 0;
+              const fuelMax = car.fuel_max || 75, curFrac = clamp(car.fuel / fuelMax, 0, 1);
+              const wantFrac = ptr(pitSetup) ? clamp(e.rf(pitSetup), curFrac, 1) : 1.0;
+              const wantDf = ptr(pitSetup) ? (e.r32(pitSetup + 0x04) | 0) : (e.r32(m.cp + 0x488) | 0);
+              const dcTyre = ptr(pitSetup) ? (e.r32(pitSetup + 0x08) | 0) : (e.r32(m.cp + 0x48c) | 0);
+              const dfSec = wantDf !== (e.r32(m.cp + 0x488) | 0) ? 5.0 : 0.0;
+              const fuelSec = Math.max(0, wantFrac - curFrac) * 5.0;
+              m.pitWantFuel = wantFrac * fuelMax;
+              m.pitWantCmp = (dcTyre >= 0 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
+              m.pitCrewTotal = Math.round((5.0 + dfSec + fuelSec) * 120);
+              m.pitCrewTicks = 0; pitHold = true;
+            }
           }
-        } else if (!m.pitServiced) {
-          if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
-          if (m.pitStopTicks === 30) {
-            const pitMgr = e.r32(m.carPtr + 0x74), pitSetup = ptr(pitMgr) ? e.r32(pitMgr + 0x3b8) : 0;
-            const fuelMax = car.fuel_max || 75, curFrac = clamp(car.fuel / fuelMax, 0, 1);
-            const wantFrac = ptr(pitSetup) ? clamp(e.rf(pitSetup), curFrac, 1) : 1.0;
-            const wantDf = ptr(pitSetup) ? (e.r32(pitSetup + 0x04) | 0) : (e.r32(m.cp + 0x488) | 0);
-            const dcTyre = ptr(pitSetup) ? (e.r32(pitSetup + 0x08) | 0) : (e.r32(m.cp + 0x48c) | 0);
-            const dfSec = wantDf !== (e.r32(m.cp + 0x488) | 0) ? 5.0 : 0.0;
-            const fuelSec = Math.max(0, wantFrac - curFrac) * 5.0;
-            m.pitWantFuel = wantFrac * fuelMax;
-            m.pitWantCmp = (dcTyre >= 0 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
-            m.pitCrewTotal = Math.round((5.0 + dfSec + fuelSec) * 120);
-            m.pitCrewTicks = 0; pitHold = true;
-          }
+        } else {
+          m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false;
         }
-      } else {
-        m.pitStopTicks = 0; m.pitCrewTicks = 0; m.pitCrewTotal = 0; m.pitServiced = false;
+        if (pitHold) raw.holdMask |= 1 << m.slot;
       }
 
       if (pitHold) {
