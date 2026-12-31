@@ -1,7 +1,485 @@
-// Rigid-body contacts: walls, car-car OBBs and underbody skid points via Sequential Impulses + Split Impulse.
-// Initial compiling stub behind sim.h; full contact solver follows next.
-#include "sim.h"
+// Rigid-body contacts: track walls (Faces + Edges), car-car OBBs (SAT + clipped manifold),
+// and underbody skid points, solved with Erin Catto Sequential Impulses + Split Impulse.
+// Stateless per substep (100% snapshot-safe for sim_world save/restore) and energy non-creating.
+#include "tyre.h"
+
+namespace {
+
+static constexpr int MAX_CONTACTS = 256;
+static constexpr f64 V_REST_THRESH = 1.0; // m/s: below this, restitution = 0 (no resting bounce)
+static constexpr f64 PEN_SLOP = 0.004;    // 4 mm penetration slop for position solver
+static constexpr f64 CHAMFER_R = 0.08;    // 8 cm vertical corner chamfer on car OBBs
+
+struct Contact {
+  int a, b;                             // a: body index 0..n-1; b: body index >=0, -1 wall, -2 ground
+  V3 point, normal;                     // normal points from B to A (pushing A)
+  V3 t1, t2;                            // orthonormal tangent basis
+  V3 ra, rb;                            // lever arms from CoM of A and B
+  f64 pen, mu, rest;
+  f64 kn, kt1, kt2;                     // inverse effective masses
+  f64 vn0;                              // initial normal approach velocity
+  f64 jn, jt1, jt2;                     // accumulated velocity impulses
+  f64 jn_pos;                           // accumulated split-impulse position correction
+};
+
+struct BodyCache {
+  M3 m;
+  V3 center_w, half_ext;
+  f64 radius;
+  SimBody saved;                        // for restoring mode == 2 bodies after impulse calculation
+};
+
+static inline V3 inv_i_mul(const M3 &m, V3 inv_i, V3 v) {
+  return out(m, each(inv_i, in(m, v)));
+}
+
+static inline void make_basis(V3 n, V3 &t1, V3 &t2) {
+  V3 ref = abs(n.z) < 0.9 ? V3{0, 0, 1} : V3{1, 0, 0};
+  t1 = unit(cross(ref, n));
+  t2 = cross(n, t1);
+}
+
+static inline f64 eff_mass(const SimBody &a, const M3 &ma, V3 ra,
+                           const SimBody *b, const M3 *mb, V3 rb, V3 dir) {
+  f64 k = a.inv_mass;
+  const V3 rxa = cross(ra, dir);
+  k += dot(cross(inv_i_mul(ma, a.inv_inertia, rxa), ra), dir);
+  if (b) {
+    k += b->inv_mass;
+    const V3 rxb = cross(rb, dir);
+    k += dot(cross(inv_i_mul(*mb, b->inv_inertia, rxb), rb), dir);
+  }
+  return k > 1e-12 ? 1.0 / k : 0.0;
+}
+
+static void push_contact(Contact *cs, int &nc, int a, int b, V3 pt, V3 n, f64 pen, f64 mu, f64 rest) {
+  if (nc >= MAX_CONTACTS) return;
+  Contact &c = cs[nc++];
+  c = {};
+  c.a = a; c.b = b; c.point = pt; c.normal = n; c.pen = pen; c.mu = mu; c.rest = rest;
+  make_basis(n, c.t1, c.t2);
+}
+
+// Compute OBB world AABB
+static void obb_aabb(const BodyCache &bc, f64 pad, V3 &bmin, V3 &bmax) {
+  const V3 ex = {abs(bc.m.x.x) * bc.half_ext.x + abs(bc.m.y.x) * bc.half_ext.y + abs(bc.m.z.x) * bc.half_ext.z + pad,
+                 abs(bc.m.x.y) * bc.half_ext.x + abs(bc.m.y.y) * bc.half_ext.y + abs(bc.m.z.y) * bc.half_ext.z + pad,
+                 abs(bc.m.x.z) * bc.half_ext.x + abs(bc.m.y.z) * bc.half_ext.y + abs(bc.m.z.z) * bc.half_ext.z + pad};
+  bmin = bc.center_w - ex;
+  bmax = bc.center_w + ex;
+}
+
+// ---- 1. Underbody skid points against smoothed ground ----
+static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact *cs, int &nc) {
+  const int sk = min(6, max(0, b.skids));
+  int area = -1;
+  for (int i = 0; i < sk; i++) {
+    const V3 pw = b.pos + out(bc.m, b.skid[i]);
+    SimGround g;
+    if (!sim_ground(pw.x, pw.y, pw.z + 0.5, area, false, g)) continue;
+    const f64 pen = (g.z - pw.z) * max(0.3, g.normal.z);
+    if (pen > 0.0) {
+      push_contact(cs, nc, idx, -2, {pw.x, pw.y, g.z}, g.normal, pen, 0.35, 0.05);
+    }
+  }
+}
+
+// ---- 2. Chamfered OBB against track wall Faces and crease Edges ----
+static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact *cs, int &nc) {
+  V3 bmin, bmax;
+  obb_aabb(bc, 0.25, bmin, bmax);
+  const TrackFace *faces[64];
+  f64 thickness = 0.20;
+  const int nf = sim_query_faces(bmin, bmax, faces, 64, thickness);
+
+  const f64 r_ch = min(CHAMFER_R, 0.25 * min(bc.half_ext.x, bc.half_ext.y));
+  const V3 he_in = {max(0.05, bc.half_ext.x - r_ch), max(0.05, bc.half_ext.y - r_ch), bc.half_ext.z};
+  const V3 c_loc = (b.box_min + b.box_max) * 0.5;
+  V3 corners[8];
+  for (int k = 0; k < 8; k++) {
+    const V3 loc = {c_loc.x + ((k & 1) ? he_in.x : -he_in.x),
+                    c_loc.y + ((k & 2) ? he_in.y : -he_in.y),
+                    c_loc.z + ((k & 4) ? he_in.z : -he_in.z)};
+    corners[k] = b.pos + out(bc.m, loc);
+  }
+
+  for (int fi = 0; fi < nf; fi++) {
+    const TrackFace &f = *faces[fi];
+    const f64 plane_front = f.plane_d + thickness;
+    // Quick center-side check: skip walls whose back faces the car (car is behind the slab)
+    const f64 dc = dot(bc.center_w, f.n) - plane_front;
+    if (dc < -bc.radius - thickness - 0.5 || dc > bc.radius + r_ch) continue;
+    const f64 u_pad = (r_ch + 0.05) * length(f.u_axis);
+    const f64 v_pad = (r_ch + 0.05) * length(f.v_axis);
+    const bool quad = (f.flags & 0x08000000u) != 0;
+
+    for (int k = 0; k < 8; k++) {
+      const f64 d_plane = dot(corners[k], f.n) - plane_front;
+      const f64 d = d_plane - r_ch;
+      if (d >= 0.0 || d < -thickness - 0.75) continue;
+      const V3 proj = corners[k] - f.n * d_plane;
+      const f64 u = f.u_off - dot(proj, f.u_axis);
+      if (u < -u_pad || u > 1.0 + u_pad) continue;
+      const f64 v = f.v_off - dot(proj, f.v_axis);
+      if (v < -v_pad) continue;
+      if (quad) { if (v > 1.0 + v_pad) continue; }
+      else      { if (u + v > 1.0 + max(u_pad, v_pad)) continue; }
+      push_contact(cs, nc, idx, -1, proj, f.n, -d, 0.25, 0.12);
+    }
+  }
+
+  // Crease bevel Edges: smooths snagging at convex wall corners
+  const TrackEdge *edges[32];
+  const int ne = sim_query_edges(bmin, bmax, edges, 32);
+  for (int ei = 0; ei < ne; ei++) {
+    const TrackEdge &e = *edges[ei];
+    const V3 seg = e.p1 - e.p0;
+    const f64 sl2 = dot(seg, seg);
+    if (sl2 < 1e-8) continue;
+    // Closest point on edge to car centre
+    const f64 t = clamp(dot(bc.center_w - e.p0, seg) / sl2, 0.0, 1.0);
+    const V3 pe = e.p0 + seg * t;
+    // Transform edge point into car OBB local space
+    const V3 pl = in(bc.m, pe - bc.center_w);
+    const V3 clamped = {clamp(pl.x, -he_in.x, he_in.x), clamp(pl.y, -he_in.y, he_in.y), clamp(pl.z, -he_in.z, he_in.z)};
+    const V3 diff_l = pl - clamped;
+    const f64 dist = length(diff_l);
+    if (dist < r_ch) {
+      // Only activate if car centre is on the positive (track) side of the crease normal
+      if (dot(bc.center_w - pe, e.n) >= -0.25) {
+        push_contact(cs, nc, idx, -1, pe, e.n, r_ch - dist, 0.25, 0.12);
+      }
+    }
+  }
+}
+
+// ---- 3. Car-Car OBB vs OBB: 3D SAT + Sutherland-Hodgman clipped manifold ----
+static inline f64 obb_proj_radius(const M3 &m, V3 he, V3 axis) {
+  return abs(dot(m.x, axis)) * he.x + abs(dot(m.y, axis)) * he.y + abs(dot(m.z, axis)) * he.z;
+}
+
+static inline V3 obb_axis(const M3 &m, int i) { return i == 0 ? m.x : (i == 1 ? m.y : m.z); }
+static inline f64 vec_comp(V3 v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); }
+
+static int clip_poly_plane(const V3 *in_pts, int n_in, V3 *out_pts, V3 plane_n, f64 plane_d) {
+  if (n_in <= 0) return 0;
+  int n_out = 0;
+  V3 a = in_pts[n_in - 1];
+  f64 da = dot(a, plane_n) - plane_d;
+  for (int i = 0; i < n_in; i++) {
+    const V3 b = in_pts[i];
+    const f64 db = dot(b, plane_n) - plane_d;
+    if (da <= 0.0) {
+      if (n_out < 8) out_pts[n_out++] = a;
+      if (db > 0.0) {
+        const f64 t = da / (da - db);
+        if (n_out < 8) out_pts[n_out++] = a + (b - a) * t;
+      }
+    } else if (db <= 0.0) {
+      const f64 t = da / (da - db);
+      if (n_out < 8) out_pts[n_out++] = a + (b - a) * t;
+    }
+    a = b; da = db;
+  }
+  return n_out;
+}
+
+static void support_edge(const BodyCache &bc, V3 dir, V3 &e0, V3 &e1, int edge_axis) {
+  const V3 d_loc = in(bc.m, dir);
+  V3 p = {d_loc.x >= 0 ? bc.half_ext.x : -bc.half_ext.x,
+          d_loc.y >= 0 ? bc.half_ext.y : -bc.half_ext.y,
+          d_loc.z >= 0 ? bc.half_ext.z : -bc.half_ext.z};
+  V3 p0 = p, p1 = p;
+  if (edge_axis == 0) { p0.x = -bc.half_ext.x; p1.x = bc.half_ext.x; }
+  else if (edge_axis == 1) { p0.y = -bc.half_ext.y; p1.y = bc.half_ext.y; }
+  else { p0.z = -bc.half_ext.z; p1.z = bc.half_ext.z; }
+  e0 = bc.center_w + out(bc.m, p0);
+  e1 = bc.center_w + out(bc.m, p1);
+}
+
+static V3 closest_pt_edges(V3 p1, V3 q1, V3 p2, V3 q2) {
+  const V3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+  const f64 a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+  const f64 c = dot(d1, r), b = dot(d1, d2);
+  const f64 denom = a * e - b * b;
+  f64 s = denom > 1e-12 ? clamp((b * f - c * e) / denom, 0.0, 1.0) : 0.0;
+  f64 t = e > 1e-12 ? (b * s + f) / e : 0.0;
+  if (t < 0.0) { t = 0.0; s = a > 1e-12 ? clamp(-c / a, 0.0, 1.0) : 0.0; }
+  else if (t > 1.0) { t = 1.0; s = a > 1e-12 ? clamp((b - c) / a, 0.0, 1.0) : 0.0; }
+  return (p1 + d1 * s + p2 + d2 * t) * 0.5;
+}
+
+static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int ib, Contact *cs, int &nc) {
+  const V3 d = ca.center_w - cb.center_w;
+  if (dot(d, d) > sq(ca.radius + cb.radius + 0.05)) return;
+
+  f64 min_pen = 1e18;
+  V3 best_axis = {0, 0, 1};
+  int best_type = -1; // 0..2 face of A, 3..5 face of B, 6..14 edge-edge (i*3+j)
+
+  auto test_axis = [&](V3 ax, int type, f64 bias) -> bool {
+    const f64 l2 = dot(ax, ax);
+    if (l2 < 1e-10) return true;
+    ax = ax * (1.0 / sqrt(l2));
+    const f64 ra = obb_proj_radius(ca.m, ca.half_ext, ax);
+    const f64 rb = obb_proj_radius(cb.m, cb.half_ext, ax);
+    const f64 pen = ra + rb - abs(dot(d, ax));
+    if (pen <= 0.0) return false;
+    if (pen * bias < min_pen) {
+      min_pen = pen;
+      best_axis = dot(d, ax) >= 0.0 ? ax : -ax; // points from B to A
+      best_type = type;
+    }
+    return true;
+  };
+
+  for (int i = 0; i < 3; i++) if (!test_axis(obb_axis(ca.m, i), i, 1.0)) return;
+  for (int i = 0; i < 3; i++) if (!test_axis(obb_axis(cb.m, i), 3 + i, 1.0)) return;
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      if (!test_axis(cross(obb_axis(ca.m, i), obb_axis(cb.m, j)), 6 + i * 3 + j, 1.03)) return;
+    }
+  }
+  if (best_type < 0) return;
+
+  if (best_type >= 6) {
+    const int ea = (best_type - 6) / 3, eb = (best_type - 6) % 3;
+    V3 a0, a1, b0, b1;
+    support_edge(ca, -best_axis, a0, a1, ea);
+    support_edge(cb,  best_axis, b0, b1, eb);
+    const V3 pt = closest_pt_edges(a0, a1, b0, b1);
+    push_contact(cs, nc, ia, ib, pt, best_axis, min_pen, 0.22, 0.15);
+    return;
+  }
+
+  // Face-face manifold via Sutherland-Hodgman clipping
+  const bool ref_is_a = (best_type < 3);
+  const BodyCache &ref = ref_is_a ? ca : cb;
+  const BodyCache &inc = ref_is_a ? cb : ca;
+  const int ref_ax_i = ref_is_a ? best_type : (best_type - 3);
+  // Reference outward face normal points from ref toward inc
+  const V3 ref_n = ref_is_a ? -best_axis : best_axis;
+  const V3 ref_u = obb_axis(ref.m, (ref_ax_i + 1) % 3);
+  const V3 ref_v = obb_axis(ref.m, (ref_ax_i + 2) % 3);
+  const f64 ref_h = vec_comp(ref.half_ext, ref_ax_i);
+  const f64 ref_hu = vec_comp(ref.half_ext, (ref_ax_i + 1) % 3);
+  const f64 ref_hv = vec_comp(ref.half_ext, (ref_ax_i + 2) % 3);
+  const V3 ref_face_c = ref.center_w + ref_n * ref_h;
+
+  // Find most anti-parallel face on incident box
+  int inc_ax_i = 0; f64 min_dot = 1e18;
+  for (int i = 0; i < 3; i++) {
+    const V3 ax = obb_axis(inc.m, i);
+    const f64 dp = dot(ax, ref_n);
+    if (dp < min_dot) { min_dot = dp; inc_ax_i = i; }
+    if (-dp < min_dot) { min_dot = -dp; inc_ax_i = i + 3; }
+  }
+  const int iax = inc_ax_i % 3;
+  const f64 isign = inc_ax_i < 3 ? 1.0 : -1.0;
+  const V3 inc_n = obb_axis(inc.m, iax) * isign;
+  const V3 inc_u = obb_axis(inc.m, (iax + 1) % 3) * vec_comp(inc.half_ext, (iax + 1) % 3);
+  const V3 inc_v = obb_axis(inc.m, (iax + 2) % 3) * vec_comp(inc.half_ext, (iax + 2) % 3);
+  const V3 inc_c = inc.center_w + inc_n * vec_comp(inc.half_ext, iax);
+
+  V3 poly_a[8], poly_b[8];
+  poly_a[0] = inc_c - inc_u - inc_v;
+  poly_a[1] = inc_c + inc_u - inc_v;
+  poly_a[2] = inc_c + inc_u + inc_v;
+  poly_a[3] = inc_c - inc_u + inc_v;
+
+  int np = 4;
+  np = clip_poly_plane(poly_a, np, poly_b,  ref_u, dot(ref_face_c,  ref_u) + ref_hu);
+  np = clip_poly_plane(poly_b, np, poly_a, -ref_u, dot(ref_face_c, -ref_u) + ref_hu);
+  np = clip_poly_plane(poly_a, np, poly_b,  ref_v, dot(ref_face_c,  ref_v) + ref_hv);
+  np = clip_poly_plane(poly_b, np, poly_a, -ref_v, dot(ref_face_c, -ref_v) + ref_hv);
+
+  const f64 ref_d = dot(ref_face_c, ref_n);
+  int added = 0;
+  for (int i = 0; i < np && added < 4; i++) {
+    const f64 sep = dot(poly_a[i], ref_n) - ref_d;
+    if (sep <= 0.002) {
+      const f64 pen = max(0.0, -sep);
+      const V3 pt = poly_a[i] - ref_n * (0.5 * sep);
+      push_contact(cs, nc, ia, ib, pt, best_axis, pen, 0.22, 0.15);
+      added++;
+    }
+  }
+  if (added == 0) {
+    push_contact(cs, nc, ia, ib, (ca.center_w + cb.center_w) * 0.5, best_axis, min_pen, 0.22, 0.15);
+  }
+}
+
+} // namespace
 
 void sim_contacts(SimBody *bodies, int n, f64 h) {
-  (void)bodies; (void)n; (void)h;
+  (void)h;
+  if (!bodies || n <= 0) return;
+  if (n > CARS) n = CARS;
+
+  BodyCache bc[CARS];
+  for (int i = 0; i < n; i++) {
+    if (bodies[i].mode == 0) continue;
+    bc[i].saved = bodies[i];
+    bc[i].m = axes(bodies[i].q);
+    const V3 c_loc = (bodies[i].box_min + bodies[i].box_max) * 0.5;
+    bc[i].half_ext = (bodies[i].box_max - bodies[i].box_min) * 0.5;
+    bc[i].center_w = bodies[i].pos + out(bc[i].m, c_loc);
+    bc[i].radius = length(bc[i].half_ext);
+  }
+
+  Contact cs[MAX_CONTACTS];
+  int nc = 0;
+
+  // 1. Floor & wall contacts for simulated cars (mode 1 or 3)
+  for (int i = 0; i < n; i++) {
+    if (bodies[i].mode != 1 && bodies[i].mode != 3) continue;
+    detect_floor(bodies[i], bc[i], i, cs, nc);
+    detect_walls(bodies[i], bc[i], i, cs, nc);
+  }
+
+  // 2. Car-car contacts (all pairs where both exist and at least one is simulated)
+  for (int i = 0; i < n; i++) {
+    if (bodies[i].mode == 0) continue;
+    for (int j = i + 1; j < n; j++) {
+      if (bodies[j].mode == 0) continue;
+      if (bodies[i].mode == 2 && bodies[j].mode == 2) continue;
+      detect_obb_obb(bc[i], bc[j], i, j, cs, nc);
+    }
+  }
+  if (nc == 0) return;
+
+  // 3. Precompute effective masses & initial relative velocities
+  for (int k = 0; k < nc; k++) {
+    Contact &c = cs[k];
+    const SimBody &a = bodies[c.a];
+    const SimBody *b = c.b >= 0 ? &bodies[c.b] : nullptr;
+    const M3 *mb = c.b >= 0 ? &bc[c.b].m : nullptr;
+    c.ra = c.point - a.pos;
+    c.rb = b ? (c.point - b->pos) : V3{};
+    c.kn  = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.normal);
+    c.kt1 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t1);
+    c.kt2 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t2);
+    const V3 va = a.vel + cross(a.omega, c.ra);
+    const V3 vb = b ? (b->vel + cross(b->omega, c.rb)) : V3{};
+    c.vn0 = dot(va - vb, c.normal);
+  }
+
+  auto apply_vel_impulse = [&](const Contact &c, V3 imp) {
+    SimBody &a = bodies[c.a];
+    a.vel   += imp * a.inv_mass;
+    a.omega += inv_i_mul(bc[c.a].m, a.inv_inertia, cross(c.ra, imp));
+    if (c.b >= 0) {
+      SimBody &b = bodies[c.b];
+      b.vel   -= imp * b.inv_mass;
+      b.omega -= inv_i_mul(bc[c.b].m, b.inv_inertia, cross(c.rb, imp));
+    }
+  };
+
+  // 4. Velocity PGS (Sequential Impulses): 10 iterations, zero Baumgarte bias -> strictly energy non-creating
+  for (int iter = 0; iter < 10; iter++) {
+    for (int k = 0; k < nc; k++) {
+      Contact &c = cs[k];
+      const SimBody &a = bodies[c.a];
+      const SimBody *b = c.b >= 0 ? &bodies[c.b] : nullptr;
+      const V3 vrel = (a.vel + cross(a.omega, c.ra)) - (b ? (b->vel + cross(b->omega, c.rb)) : V3{});
+
+      // Normal impulse with restitution threshold
+      const f64 vn = dot(vrel, c.normal);
+      const f64 bias_e = c.vn0 < -V_REST_THRESH ? -c.rest * c.vn0 : 0.0;
+      const f64 djn = -(vn - bias_e) * c.kn;
+      const f64 jn_new = max(0.0, c.jn + djn);
+      const f64 inc_n = jn_new - c.jn;
+      c.jn = jn_new;
+      if (inc_n != 0.0) apply_vel_impulse(c, c.normal * inc_n);
+
+      // Isotropic 2D Coulomb friction cone
+      const V3 vrel2 = (a.vel + cross(a.omega, c.ra)) - (b ? (b->vel + cross(b->omega, c.rb)) : V3{});
+      const f64 djt1 = -dot(vrel2, c.t1) * c.kt1;
+      const f64 djt2 = -dot(vrel2, c.t2) * c.kt2;
+      f64 jt1_new = c.jt1 + djt1;
+      f64 jt2_new = c.jt2 + djt2;
+      const f64 max_f = c.mu * c.jn;
+      const f64 mag2 = jt1_new * jt1_new + jt2_new * jt2_new;
+      if (mag2 > max_f * max_f) {
+        const f64 sc = max_f / sqrt(mag2);
+        jt1_new *= sc;
+        jt2_new *= sc;
+      }
+      const f64 inc_t1 = jt1_new - c.jt1, inc_t2 = jt2_new - c.jt2;
+      c.jt1 = jt1_new; c.jt2 = jt2_new;
+      if (inc_t1 != 0.0 || inc_t2 != 0.0) {
+        apply_vel_impulse(c, c.t1 * inc_t1 + c.t2 * inc_t2);
+      }
+    }
+  }
+
+  // 5. Split-Impulse position correction: resolves penetration via pseudo-velocities (zero kinetic energy added)
+  V3 pv[CARS] = {}, pw[CARS] = {};
+  for (int iter = 0; iter < 4; iter++) {
+    for (int k = 0; k < nc; k++) {
+      Contact &c = cs[k];
+      const f64 target = max(0.0, c.pen - PEN_SLOP) * 0.35;
+      if (target <= 0.0) continue;
+      const V3 dpa = pv[c.a] + cross(pw[c.a], c.ra);
+      const V3 dpb = c.b >= 0 ? (pv[c.b] + cross(pw[c.b], c.rb)) : V3{};
+      const f64 sep = dot(dpa - dpb, c.normal);
+      const f64 dj = (target - sep) * c.kn;
+      const f64 j_new = max(0.0, c.jn_pos + dj);
+      const f64 inc = j_new - c.jn_pos;
+      c.jn_pos = j_new;
+      if (inc == 0.0) continue;
+      const V3 imp = c.normal * inc;
+      pv[c.a] += imp * bodies[c.a].inv_mass;
+      pw[c.a] += inv_i_mul(bc[c.a].m, bodies[c.a].inv_inertia, cross(c.ra, imp));
+      if (c.b >= 0) {
+        pv[c.b] -= imp * bodies[c.b].inv_mass;
+        pw[c.b] -= inv_i_mul(bc[c.b].m, bodies[c.b].inv_inertia, cross(c.rb, imp));
+      }
+    }
+  }
+  for (int i = 0; i < n; i++) {
+    if (bodies[i].mode != 1 && bodies[i].mode != 3) continue;
+    const f64 pl = length(pv[i]);
+    if (pl > 0.15) pv[i] = pv[i] * (0.15 / pl);
+    bodies[i].pos += pv[i];
+    if (length(pw[i]) > 1e-12) bodies[i].q = unit(turn(pw[i]) * bodies[i].q);
+  }
+
+  // 6. Restore mode-2 ("led from outside") bodies so their kinematics remain untouched
+  for (int i = 0; i < n; i++) {
+    if (bodies[i].mode == 2) {
+      bodies[i].pos   = bc[i].saved.pos;
+      bodies[i].q     = bc[i].saved.q;
+      bodies[i].vel   = bc[i].saved.vel;
+      bodies[i].omega = bc[i].saved.omega;
+    }
+  }
+
+  // 7. Record strongest contact event per colliding pair and update hit / scrape diagnostics
+  for (int k = 0; k < nc; k++) {
+    const Contact &c = cs[k];
+    if (c.jn <= 1e-6) continue;
+    const SimBody &a = bodies[c.a];
+    const SimBody *b = c.b >= 0 ? &bodies[c.b] : nullptr;
+    const V3 vrel = (a.vel + cross(a.omega, c.ra)) - (b ? (b->vel + cross(b->omega, c.rb)) : V3{});
+    const f64 vt = sqrt(sq(dot(vrel, c.t1)) + sq(dot(vrel, c.t2)));
+    const f64 impact = max(0.0, -c.vn0);
+    bodies[c.a].hit    = max(bodies[c.a].hit, impact);
+    bodies[c.a].scrape = max(bodies[c.a].scrape, vt);
+    if (c.b >= 0) {
+      bodies[c.b].hit    = max(bodies[c.b].hit, impact);
+      bodies[c.b].scrape = max(bodies[c.b].scrape, vt);
+    }
+    // Emit one event per (a, b) pair for the strongest contact in the manifold
+    bool best_for_pair = true;
+    for (int m = 0; m < nc; m++) {
+      if (m == k) continue;
+      if (cs[m].a == c.a && cs[m].b == c.b && (cs[m].jn > c.jn || (cs[m].jn == c.jn && m < k))) {
+        best_for_pair = false; break;
+      }
+    }
+    if (best_for_pair && (impact > 0.25 || c.jn > 50.0)) {
+      sim_event(c.a, c.b, impact, c.jn, c.point, c.normal);
+    }
+  }
 }
