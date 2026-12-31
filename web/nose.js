@@ -5,8 +5,13 @@ export function lenses(parts) {
     if (t!==2 || tcw===undefined || n<12) continue;
     for(const side of [-1,1]){
       const points=[];
-      for(let i=0;i<v.length;i+=11)if(v[i+2]*side>0)points.push(i);
-      if(!points.length || points.some(i=>v[i]<1.43 || v[i+1]>0.71 || Math.abs(v[i+2])<0.28))continue;
+      // Clear strips across the bumper and fog lights can share this draw.
+      let mixed=false;
+      for(let i=0;i<v.length;i+=11)if(Math.abs(v[i+2])<0.28)mixed=true;
+      for(let i=0;i<v.length;i+=33){
+        if([i,i+11,i+22].every(j=>v[j+2]*side>0.28 && (!mixed || v[j+1]>0.34)))points.push(i,i+11,i+22);
+      }
+      if(!points.length || points.some(i=>v[i]<1.43 || v[i+1]>0.71))continue;
       const range=f=>{const a=points.map(f),lo=Math.min(...a),hi=Math.max(...a);return [(lo+hi)/2,hi-lo];};
       const z=i=>side*v[i+2], y=i=>0.82*v[i+1]-0.38*v[i];
       const [middle,w]=range(z),[centre,h]=range(y);
