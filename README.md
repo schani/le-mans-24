@@ -6,7 +6,7 @@
 
 The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
 
-The game itself, its state and its sound are the original's, bit for bit. The picture comes in three kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Poster" as a vintage race poster in a few flat inks, with other colours for every circuit, "Original" as the console did, down to its 640 × 480 points and 30 pictures per second. The motors, too, can be had in two ways: as recorded on the disc, or simulated live, cylinder by cylinder.
+The game itself, its state and its sound are the original's, bit for bit. The picture comes in three kinds, chosen in the menu: "New" draws the same race with today's means (light, shadows, clouds, reflections, sharper textures, the whole width of the window), "Poster" as a vintage race poster in a few flat inks, with other colours for every circuit, "Original" as the console did, down to its 640 × 480 points and 30 pictures per second. The motors, too, can be had in two ways: as recorded on the disc, or simulated live, cylinder by cylinder. And there is a second way to drive: "Simulation: New (120 Hz)" replaces the original's handling by a newly written, much more detailed one, for all cars.
 
 ## Play
 
@@ -38,6 +38,7 @@ Circuit, car and race are chosen on three racing posters, drawn live from the mo
 | Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
 | D-pad, A | I K, Z | pad, A | choose and confirm in it |
 | View | Esc | | pause, restart, quit |
+| Left stick pressed | R | | new simulation only: put the car back on the road |
 | | M | | motor sound: original or simulated |
 | | F2 | | speed display |
 
@@ -57,6 +58,7 @@ Practice, race and time trial run on all ten tracks with all 46 cars. Championsh
 | `engine/platform.cpp`, `runtime.cpp` | Replacement for the console's system: disc, timers, tasks, controller, graphics library |
 | `engine/sound.cpp` | The AICA sound chip: 64 voices, ADPCM, filters, envelopes, effects processor |
 | `engine/motor/`, `web/motors.js`, `web/motor.js` | The simulated motors (see below) |
+| `engine/sim/`, `web/sim.js`, `simdata.js`, `bridge.js` | The new simulation of the cars (see below) |
 | `engine/ta.cpp`, `web/ta.js`, `web/render.js` | Reads the lists of polygons the game writes for the graphics chip, hands them over in shared memory, and draws them with WebGL 2 |
 | `web/between.js` | The pictures between two steps, for screens faster than 30 pictures per second (see below) |
 | `web/scene.js`, `shaders.js`, `glsl.js` and others | The new graphics (see below) |
@@ -121,6 +123,28 @@ The game's own table gives five cars another number than they wear; the posters 
 
 The program on the disc can do them, but starts races from its settings file (`LEMANS.INI`), which is how this page starts them, always with automatic gears. The original's menu changes one word in the set-up of the player's car; the engine does the same before the race is loaded if the settings contain the line `# gears manual`, a comment for the game (`gears()` in `web/engine.js`). The comparison below sets the same word in the emulator, so races with manual gears are compared like the others, gear changes, finish and replay included (`verify/ini/gears*.ini`).
 
+### The new simulation
+
+"Simulation: New (120 Hz)" in the settings of the race swaps how the cars drive. The original stays what is chosen at first, and while it is, no line of the new one is loaded: the comparison below holds for it bit for bit.
+
+The new one (`engine/sim/`, C++, 235 KB of WebAssembly) was written from scratch. It takes 120 steps per second, each made of eight finer ones, so 960 in a second for body and wheels; at 120 pictures per second every picture shows a step of its own and nothing in between has to be made up. It reads what the disc knows about each car (masses, gears, springs, wings, tyre sizes), its collision mesh with the kerbs, and its racing line, and adds:
+
+| | |
+|---|---|
+| Body and suspension | Six directions for the body, travel and rotation of each wheel; springs, dampers, anti-roll bars, bump stops, camber and toe that change with the travel |
+| Tyres (`tyre.cpp`) | Pacejka's formulas with the time that a tyre needs to build up its force; surface, core and air with temperatures of their own; pressure, wear, flat spots, dirt; four compounds; water |
+| From the engine to the road (`drive.cpp`) | Torque curve, turbo, clutch, gearbox, locking differentials, all solved together, so that nothing springs apart even in first gear; steel and carbon brakes with their heat |
+| Air | Downforce and drag that depend on the height of the floor; the wake of the cars ahead: less drag on the straight, less downforce in the corner |
+| Ground (`ground.cpp`) | The triangles of the disc's mesh made smooth, kerbs, fine bumps, grass, gravel, painted lines, rubber on the racing line |
+| Contacts (`contact.cpp`) | Cars against cars, walls and cones |
+| The other drivers (`driver.cpp`) | A line and a speed for every car from the track's own shape; they steer, brake and shift the same cars by the same rules as you, without any helps |
+
+`web/bridge.js` connects it with the original, which goes on running the race: lights, laps, positions, cameras, pits, replay and sounds. 30 times a second it writes the places and speeds of the cars into the original's memory, where the old handling is switched off.
+
+"Driving aids: Auto" suits keyboard and controller: steering that gets calmer with speed, some help with counter-steering, anti-lock brakes and traction control. A steering wheel always acts directly. "Off" is as in 1998: nothing. R (or a press on the left stick) puts a car back on the road that lies on its roof or is stuck; after a few seconds that happens by itself.
+
+A lap of Suzuka in the Porsche 911 GT2 with number 64 takes 1:52.6 with the original's handling and 2:08.9 with the new one: the original's tyres hold far more than real ones.
+
 ### The simulated motors
 
 "Motor sound" in the menu and in the pause dialog, or the M key during the race, switches between the original's motors, which are recordings that are played faster and slower, and [firing-order](https://github.com/Meenic/firing-order) by Meenic (MIT license): a simulation of the whole engine with the pressure in every cylinder, valves, and waves in the exhaust pipes. `engine/motor/firing-order.cpp` is its unchanged source; `cars.h` adds 19 engines for the 46 cars, among them the flat-six of the 911 GT2, the uneven V10 of the Viper, the V12s of Jaguar, BMW and Ferrari and the V10 of the Peugeot 905. Number of cylinders, displacement, bank angle and crankshaft follow the real engines as far as I know them (the crankshafts of the Toyota, the Audi and the Nissan R391 are guesses); pipes, valve timing and loudness are chosen, not measured.
@@ -131,7 +155,7 @@ The memory layout is the console's: a 16 MB block with the original addresses. T
 
 ### Building
 
-The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`. `engine/motor/build.sh` builds the simulated motors and needs Node as well, to measure how loud each engine is.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
+The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`. `engine/motor/build.sh` builds the simulated motors and needs Node as well, to measure how loud each engine is. `OUT=web/data/sim.wasm engine/sim/build.sh` builds the new simulation; clang, `rust-lld` and Node are enough for it.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
 
 The website: `site/` holds the small project for [Fling](https://www.npmjs.com/package/flingit). In that folder, `npm install`, then `npx flingit push` copies `web/` and puts it online, with the headers.
 
@@ -159,6 +183,8 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/gears.mjs` | Manual gears in the page: chosen in the menu, shifted with very short presses of keys and controller buttons |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
 | `node verify/rows.mjs` | The rows of circuits and cars and the list of settings on the posters: they move along when another one is chosen, up and down, every small car is in colour and in one piece, and the large ones never drive through each other, however quickly one is chosen after the other |
+| `node verify/simcar.mjs`, `simtyre.mjs`, `simdriver.mjs` | The new simulation: car, tyres and drivers against known figures (braking distances, balance, slides, speeds in corners, laps on all ten tracks, a race of 24) |
+| `node verify/simdata.mjs`, `simbridge.mjs` | The new simulation in the game: data of all cars and tracks, start, steps in between, cones, pit stop, rescue, and a replay that must agree bit for bit |
 | `node verify/posters.mjs` | The posters in the page: all three with keys, mouse and a (simulated) controller, a race that must have the chosen circuit, car and settings, and back |
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
 | `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |
