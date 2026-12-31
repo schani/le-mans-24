@@ -5,7 +5,7 @@ export const EXACT = [0.0012, 0.0035, 0.012], WORDS = 7; const CELLS = 16, MOST 
 const dot3 = (a, i, b, j) => a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
 export function rounded(parts) {
-  const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), X = new Float64Array(all * 3), Nn = new Float64Array(all * 3); let c = 0;
+  const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), Nn = new Float64Array(all * 3); let c = 0;
   parts.forEach((p, k) => { p.k = k; }); for (const p of parts) { p.from = c; for (let i = 0; i < p.n; i++, c++) { const o = i * 11, key = Math.round(p.v[o] * 1024) + 4096 + (Math.round(p.v[o + 1] * 1024) + 4096) * 16384 + (Math.round(p.v[o + 2] * 1024) + 4096) * 268435456; let k = place.get(key); if (k === undefined) { place.set(key, k = P.length / 3); P.push(p.v[o], p.v[o + 1], p.v[o + 2]); } at[c] = k; for (let j = 0; j < 3; j++) Nn[c * 3 + j] = p.v[o + 3 + j]; } }
   // edges: which triangles touch them, and whether their normals agree at both ends
   const count = P.length / 3, edges = new Map(), E = []; const edge = (a, b) => edges.get(a < b ? a * count + b : b * count + a);

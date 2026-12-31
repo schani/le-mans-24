@@ -28,5 +28,5 @@ export class Selection {
   async leave() { if (!this.open) return; this.leaving = true; const m = await Promise.race([new Promise(r => { this.kept = r; this.send({ cmd: 'still' }); }), new Promise(r => setTimeout(r, 1500))]); if (m) { const { still } = this; still.width = m.bitmap.width; still.height = m.bitmap.height; const g = still.getContext('2d'); g.drawImage(m.bitmap, 0, 0); m.bitmap.close(); this.inks = m.inks; still.hidden = false; this.loading('Loading the circuit'); } this.close(); }
   // words on the bar at the bottom of the last poster
   loading(text) { const { still } = this; if (still.hidden || !this.inks) return; const g = still.getContext('2d'), [paper, ink] = this.inks, k = Math.min(still.height / 1080, still.width / 1300), h = 76 * k, y = still.height - h, t = clean(text), size = 27 * k; g.fillStyle = css(ink); g.fillRect(0, y, still.width, h); g.fillStyle = css(paper); g.save(); g.transform(1, 0, -0.21, 1, 0.21 * (y + h / 2), 0); words(g, t, (still.width - long(t, size, 4)) / 2, y + (h - size) / 2, size, { apart: 4 }); g.restore(); }
-  gone() { this.still.hidden = true; }
+  gone() { this.still.hidden = true; this.still.width = this.still.height = 0; }
 }
