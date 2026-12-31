@@ -884,6 +884,81 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
   return true;
 }
 
+// Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams.
+int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]) {
+  init_iso_waves();
+  const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
+  const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+
+  f64 iso_z = 0, iso_gx = 0, iso_gy = 0;
+  if (fine) eval_iso(hub.x, hub.y, 1.0, iso_z, iso_gx, iso_gy);
+
+  if (!g_track.loaded) {
+    if (hub.z < -2.0) { for (int i = 0; i < 4; i++) out[i] = {}; return 0; }
+    const f64 grip = SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet);
+    const V3 n = fine ? unit(V3{-iso_gx, -iso_gy, 1.0}) : V3{0, 0, 1};
+    for (int i = 0; i < 4; i++) {
+      area[i] = 0;
+      const f64 dx = xw.x * ox[i] + yw.x * oy[i], dy = xw.y * ox[i] + yw.y * oy[i];
+      out[i] = {1.0, fine ? (iso_z + iso_gx * dx + iso_gy * dy) : 0.0, n, grip, 0.0, (f64)ROAD};
+    }
+    return 4;
+  }
+
+  // Query 4 cams against heightmap without ISO (kerb ribs evaluated per-cam if surface == KERB)
+  int n_hit = 0;
+  bool has_road = false;
+  f64 z_ref = hub.z;
+  for (int i = 0; i < 4; i++) {
+    const f64 dx = xw.x * ox[i] + yw.x * oy[i], dy = xw.y * ox[i] + yw.y * oy[i];
+    const f64 px = hub.x + dx, py = hub.y + dy;
+    f64 uh, vh;
+    if (!query_hm_raw(g_track, px, py, hub.z, area[i], false, out[i], uh, vh)) continue;
+    n_hit++;
+    z_ref = out[i].z;
+    const int surf = (int)out[i].surface;
+    if (surf == ROAD) has_road = true;
+    if (fine) {
+      f64 gx = -out[i].normal.x / max(0.2, out[i].normal.z);
+      f64 gy = -out[i].normal.y / max(0.2, out[i].normal.z);
+      const f64 rm = SURF[surf].rough_mult;
+      out[i].z += (iso_z + iso_gx * dx + iso_gy * dy) * rm;
+      gx += iso_gx * rm; gy += iso_gy * rm;
+      if (surf == KERB && area[i] >= 0 && area[i] < g_track.n_areas) {
+        const Area &a = g_track.areas[area[i]];
+        const f64 sk = px * a.kerb_tx + py * a.kerb_ty;
+        const f64 k1 = 2.0 * PI / 0.42;
+        const SinCos sc1 = sincos(k1 * sk), sc2 = sincos(2.0 * k1 * sk);
+        const f64 amp = 0.006;
+        out[i].z += amp * (1.0 + sc1.s + 0.28 * sc2.s);
+        const f64 ddz = amp * k1 * (sc1.c + 0.56 * sc2.c) * 0.45;
+        gx += ddz * a.kerb_tx; gy += ddz * a.kerb_ty;
+      }
+      out[i].normal = unit(V3{-gx, -gy, 1.0});
+    }
+  }
+
+  // Apply racing-line groove / marbles once per wheel using remembered line_seg
+  if (has_road && g_track.n_line > 0) {
+    SimLine sl;
+    if (sim_line(hub.x, hub.y, z_ref, line_seg, sl)) {
+      const f64 d = abs(sl.side);
+      const f64 groove = (0.035 - 0.075 * wet) * exp(-sq(d / 1.6));
+      f64 dust = 0;
+      if (d > 3.2) {
+        const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
+        dust = -min(0.09, 0.015 * (d - 3.2) * outside);
+      }
+      const f64 mult = 1.0 + groove + dust;
+      for (int i = 0; i < 4; i++) {
+        if (out[i].found > 0.5 && (int)out[i].surface == ROAD) out[i].grip *= mult;
+      }
+    }
+  }
+  return n_hit;
+}
+
 // 2D DDA raycast against wall Faces (extruded by face_thickness) through face_grid
 f64 sim_wall(V3 from, f64 dx, f64 dy, f64 far, V3 *normal) {
   if (!g_track.loaded || g_track.n_faces <= 0 || far <= 0) return far;

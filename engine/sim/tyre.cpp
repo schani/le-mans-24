@@ -122,7 +122,7 @@ void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
   t.mu_floor = 0.72;
   t.k_wear     = 3.5e-9 * mix(1.35, 0.70, hard);
   t.k_overheat = 0.004;
-  t.k_flat     = 1.2e-10 * mix(1.30, 0.70, hard);
+  t.k_flat     = 1.0e-8 * mix(1.30, 0.70, hard);
   t.m_corner   = max(50.0, t.fz0 / GRAVITY);
 }
 
@@ -138,36 +138,26 @@ void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
 void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, SimWheelOut &out) {
   out = {};
 
-  // 1. 4-point (2x2) tandem-elliptical-cam enveloping footprint (Schmeitz 2004 simplified)
+  // 1. 4-point (2x2) contact-patch enveloping footprint (zero bias on flat/sloped road; envelopes kerbs & cleats)
   const V3 up0 = {0, 0, 1};
   const V3 xw = unit(cross(in.axis, up0));
   const V3 yw = unit(cross(up0, xw));
   const f64 a_s = 0.65 * t.a_ref;
   const f64 b_s = 0.35 * t.width;
-  const f64 dz_cam = t.r0 - sqrt(max(0.0, t.r0 * t.r0 - a_s * a_s));
-  const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
-  const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
 
   SimGround g[4];
-  bool hit[4] = {false, false, false, false};
-  f64 h_cam[4] = {0, 0, 0, 0};
-  int n_hit = 0;
+  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g);
   f64 w_sum = 0, z_sum = 0, grip_sum = 0, drag_sum = 0;
   V3 n_avg = {0, 0, 0};
   int dom_surf = AIR;
   f64 dom_w = -1.0;
 
   for (int i = 0; i < 4; i++) {
-    const f64 px = in.hub.x + xw.x * ox[i] + yw.x * oy[i];
-    const f64 py = in.hub.y + xw.y * ox[i] + yw.y * oy[i];
-    hit[i] = sim_ground(px, py, in.hub.z, st.area[i], true, g[i]);
-    if (!hit[i]) continue;
-    n_hit++;
-    h_cam[i] = g[i].z - dz_cam;
-    const f64 pen = max(0.0, t.r0 - (in.hub.z - h_cam[i]));
+    if (g[i].found < 0.5) continue;
+    const f64 pen = max(0.0, t.r0 - (in.hub.z - g[i].z));
     const f64 wi = 0.05 + pen;
     w_sum += wi;
-    z_sum += h_cam[i] * wi;
+    z_sum += g[i].z * wi;
     grip_sum += g[i].grip * wi;
     drag_sum += g[i].drag * wi;
     n_avg += g[i].normal * wi;
@@ -234,8 +224,9 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const V3 yc = cross(zc, xc);
   const V3 at = in.hub - zc * r_l;
 
-  // Camber inclination angle: sin(gamma) = axis . zc (positive when top leans right -> pushes left +Fy)
-  const f64 gamma = asin(clamp(dot(in.axis, zc), -0.7, 0.7));
+  // Camber inclination angle: axis points LEFT; when top leans LEFT (+Y), axis tilts DOWN (-Z),
+  // so gamma = -asin(axis . zc) > 0 produces camber thrust in +Y (the direction the top leans).
+  const f64 gamma = -asin(clamp(dot(in.axis, zc), -0.7, 0.7));
   const f64 vx = dot(in.vel, xc);
   const f64 vy = dot(in.vel, yc);
 
@@ -280,11 +271,20 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 lam_y = v_roll / sig_y, zy = lam_y * h, ey = exp(-zy);
   const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
 
-  st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
-  st.v = clamp(st.v * ey - vy   * gy, -3.0 * sig_y, 3.0 * sig_y);
-
   // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
   const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
+
+  st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
+  st.v = clamp(st.v * ey - vy   * gy, -3.0 * sig_y, 3.0 * sig_y);
+  // Excess sliding deflection beyond elastic yield relaxes as v_roll -> 0 so locked wheels never spring back at stop,
+  // while static deflection inside the elastic yield cone has zero decay and holds a car on steep slopes without creep.
+  if (w_low > 0.0) {
+    const f64 u_yield = 0.12 * sig_x, v_yield = 0.16 * sig_y;
+    const f64 decay = exp(-20.0 * w_low * h);
+    if (abs(st.u) > u_yield) st.u = sign(st.u) * (u_yield + (abs(st.u) - u_yield) * decay);
+    if (abs(st.v) > v_yield) st.v = sign(st.v) * (v_yield + (abs(st.v) - v_yield) * decay);
+  }
+
   const f64 cdx = 2.0 * 0.9 * sqrt(t.m_corner * ccx);
   const f64 cdy = 2.0 * 0.9 * sqrt(t.m_corner * ccy);
   const f64 kvx = w_low * cdx / (Kxk + 1.0);
@@ -412,7 +412,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // 3-node implicit Backward Euler thermal step (surface T_s, bulk T_b, inner gas T_g)
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
   const f64 T_air = sim_weather.air, T_road = sim_weather.road;
-  const f64 h_air = 8.0 + 1.40 * pow(max(0.0, v_avg), 0.8) + 25.0 * wet;
+  const f64 h_air = 6.5 + 1.15 * pow(max(0.0, v_avg), 0.8) + 25.0 * wet;
   const f64 G_sa = h_air * t.A_tread;
   const f64 G_ba = 0.45 * h_air * t.A_side;
   const f64 a_cp = fz_avg > 1.0 ? (2.0 * t.a_ref * sqrt(clamp(fz_avg / t.fz0, 0.05, 3.0)) * t.width * 0.72) : 0.0;
