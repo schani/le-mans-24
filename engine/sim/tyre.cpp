@@ -5,6 +5,24 @@ namespace {
 
 static constexpr f64 P_ATM = 1.01325, T_KELVIN = 273.15, T_COLD_REF = 25.0;
 
+// Compound properties for WORKSHOP.TXT tyre kinds: 1 soft slick, 2 hard slick, 3 intermediate, 4 wet.
+// Sources: WORKSHOP.TXT dry/wear ratios, Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), NASA Horne hydroplaning.
+struct CompoundProps {
+  f64 dry_mu, dry_k, wear_mult, t_opt, w_cold, w_hot, t_overheat, visc_k, drain;
+};
+static CompoundProps compound_props(const SimTyre &t, int compound) {
+  switch (compound) {
+    case 2: // Hard slick (WORKSHOP: 0.95 dry grip, 0.75 wear rate, slightly warmer window)
+      return {0.95, 1.02, 0.75, t.T_opt + 6.0, t.w_cold + 4.0, t.w_hot + 4.0, 115.0, 1.85, 0.00};
+    case 3: // Intermediate (~12-15% voids, ~30 L/s drainage, softer low-Tg compound, T_opt ~65 C)
+      return {0.89, 0.90, 1.25, 65.0, 42.0, 30.0, 88.0, 0.45, 0.55};
+    case 4: // Full wet (~30% deep grooves & sipes, ~80 L/s drainage, T_opt ~50 C, shreds on dry)
+      return {0.80, 0.82, 1.60, 50.0, 38.0, 26.0, 75.0, 0.14, 1.00};
+    default: // 1: Soft slick (reference 1998 GT2 endurance slick, 0% voids)
+      return {1.00, 1.00, 1.00, t.T_opt, t.w_cold, t.w_hot, 110.0, 1.85, 0.00};
+  }
+}
+
 // Soft-ground quadratic plowing drag coefficient (N s^2 / m^2 per kN vertical load)
 static f64 plow_coef(int surf) {
   switch (surf) {
@@ -131,13 +149,22 @@ void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
   t.m_corner   = max(50.0, t.fz0 / GRAVITY);
 }
 
-void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
+void sim_tyre_fit(const SimTyre &t, SimTyreState &st, f64 temperature, int compound) {
   st = {};
-  st.T_s = st.T_b = st.T_g = temperature;
-  for (int z = 0; z < 3; z++) { st.T_zone[z] = temperature; st.T_b_zone[z] = temperature; }
-  st.pressure = (t.p_cold + P_ATM) * (temperature + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
+  const int cmp = (compound >= 1 && compound <= 4) ? compound : 1;
+  st.compound = cmp;
+  const CompoundProps cp = compound_props(t, cmp);
+  // Rain tyres (Inter/Wet) are not heated in 80 C slick blankets; cap start temp near their operating window
+  const f64 t0 = cmp >= 3 ? min(temperature, cp.t_opt + 5.0) : temperature;
+  st.T_s = st.T_b = st.T_g = t0;
+  for (int z = 0; z < 3; z++) { st.T_zone[z] = t0; st.T_b_zone[z] = t0; }
+  st.pressure = (t.p_cold + P_ATM) * (t0 + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
   for (int i = 0; i < 4; i++) st.area[i] = -1;
   st.line_seg = -1;
+}
+
+void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
+  sim_tyre_fit(t, st, temperature, 1);
 }
 
 void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, SimWheelOut &out) {
@@ -261,13 +288,16 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 w_inv = 1.0 / (wz[0] + wz[1] + wz[2]);
   wz[0] *= w_inv; wz[1] *= w_inv; wz[2] *= w_inv;
 
-  // Refresh slow-state transcendental cache only when T or P changes (once per 1/120 s step instead of 8x)
+  const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
+  const CompoundProps cp = compound_props(t, cmp);
+
+  // Refresh slow-state transcendental cache only when T, P, or compound changes (once per 1/120 s step instead of 8x)
   if (!st.cache_valid || st.cache_tz[0] != st.T_zone[0] || st.cache_tz[1] != st.T_zone[1] ||
       st.cache_tz[2] != st.T_zone[2] || st.cache_tb != st.T_b || st.cache_p != st.pressure) {
     for (int z = 0; z < 3; z++) {
       const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
-      const f64 wT = Tz < t.T_opt ? t.w_cold : t.w_hot;
-      st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - t.T_opt) / wT));
+      const f64 wT = Tz < cp.t_opt ? cp.w_cold : cp.w_hot;
+      st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - cp.t_opt) / wT));
       st.cache_tz[z] = st.T_zone[z];
     }
     st.cache_lam_k = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
@@ -280,19 +310,19 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 lam_temp = wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2];
   const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
   const f64 lam_dirt = 1.0 - 0.22 * clamp(st.dirt, 0.0, 1.0);
-  // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning for racing slicks (0% tread voids).
-  // Sources: Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), Horne NASA V_p = 6.36*sqrt(p_kPa) (~25 m/s @ 2 bar).
+  // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning by compound tread drainage.
+  // Sources: Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), Horne NASA V_p = 6.36*sqrt(p_kPa) (~25 m/s @ 2 bar slick).
   f64 lam_wet = 1.0;
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
   if (wet > 1e-6 && dom_surf <= PAINT) {
-    const f64 f_visc = 1.0 / (1.0 + 1.85 * pow(wet, 1.3));
-    const f64 v_aqua = 25.0 * sqrt(max(0.5, st.pressure) / t.p0) / max(0.25, pow(wet, 0.6));
+    const f64 f_visc = 1.0 / (1.0 + cp.visc_k * pow(wet, 1.3));
+    const f64 v_aqua = (25.0 + 55.0 * cp.drain) * sqrt(max(0.5, st.pressure) / t.p0) / max(0.25, pow(wet, 0.6));
     const f64 v_over = max(0.0, abs(vx) - 0.4 * v_aqua) / v_aqua;
     const f64 f_aqua = max(0.22, 1.0 / (1.0 + 0.65 * wet * v_over * v_over));
     lam_wet = f_visc * f_aqua;
   }
-  const f64 lam_mu = grip_g * lam_temp * lam_wear * lam_dirt * lam_wet;
-  const f64 lam_K = st.cache_lam_k * (0.45 + 0.55 * lam_wet);
+  const f64 lam_mu = grip_g * cp.dry_mu * lam_temp * lam_wear * lam_dirt * lam_wet;
+  const f64 lam_K = st.cache_lam_k * cp.dry_k * (0.45 + 0.55 * lam_wet);
 
   // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
   const f64 g2 = gamma * gamma;
@@ -553,11 +583,13 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // Ideal-gas pressure from gas temperature
   st.pressure = (t.p_cold + P_ATM) * (st.T_g + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
 
-  // Archard + overheat wear (driven by hottest zone & average surface)
+  // Archard + overheat wear (driven by compound wear rate, hottest zone & average surface)
   if (sim_weather.tyre_wear > 0.0) {
+    const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
+    const CompoundProps cp = compound_props(t, cmp);
     const f64 T_hot = max(st.T_s, max(T0, max(T1, T2)));
-    const f64 over = max(0.0, 0.5 * (st.T_s + T_hot) - 110.0);
-    const f64 dw = t.k_wear * sim_weather.tyre_wear * wear_m * p_fric * (1.0 + t.k_overheat * over * over) * dt;
+    const f64 over = max(0.0, 0.5 * (st.T_s + T_hot) - cp.t_overheat);
+    const f64 dw = t.k_wear * cp.wear_mult * sim_weather.tyre_wear * wear_m * p_fric * (1.0 + t.k_overheat * over * over) * dt;
     st.wear = min(1.0, st.wear + dw);
     // Slow flat-spot rounding as tread wears
     if (dw > 0.0) {
