@@ -1,4 +1,5 @@
 import { BOWL, CLEAR } from './nose.js';
+import { FENCE, WALLS } from './trackside.js';
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
 import { PANELS, PANEL_PAINT, LENS, LENS_PAINT, WEATHER } from './bodywork.js';
 import { HEAD, FRAME, COMMON, PLACE, AIR, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, SIDE } from './glsl.js'; import { VOLUME } from './surround.js'; import { DOME } from './clouds.js'; import { COAT } from './paint.js'; import { ROOMS } from './rooms.js'; import { WEAR } from './wear.js';
@@ -36,7 +37,7 @@ vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c =
 vec2 level(float id, vec2 dx, vec2 dy) { float S = float(256 << min(int(id) >> 9, 2)); dx *= S; dy *= S; float a = dot(dx, dx), b = dot(dy, dy); vec2 far = abs(a > b ? dx : dy); a = sqrt(max(max(a, b), 1e-9)); return S / (exp2(ceil(max(0.0, log2(max(a / 16.0, abs(dx.x * dy.y - dx.y * dy.x) / a)) + 0.2))) + far); }
 vec2 wrap(vec2 uv, int f, vec2 size) { vec2 h = min(0.5 / size, 0.5); if ((f & 10) != 0) uv.x = clamp((f & 2) != 0 ? uv.x : 1.0 - abs(1.0 - mod(uv.x, 2.0)), h.x, 1.0 - h.x); if ((f & 20) != 0) uv.y = clamp((f & 4) != 0 ? uv.y : 1.0 - abs(1.0 - mod(uv.y, 2.0)), h.y, 1.0 - h.y); return uv; }
 `;
-export const TRACK_FS = F + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
+export const TRACK_FS = F + FENCE + WALLS + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine, vBank; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
@@ -73,6 +74,13 @@ void main() {
   } else if (A.z >= 0.0 && d < 90.0) { vec3 w = vP + mod(uEye.xyz, 320.0); vec3 ag = abs(g); vec2 q = ag.y > 0.6 ? w.xz : ag.x > ag.z ? w.zy : w.xy; float fade = 1.0 - smoothstep(30.0, 90.0, d); vec2 mv = ag.y > 0.6 ? uLamps.yw : ag.x > ag.z ? uLamps.wz : uLamps.yz, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.125, A.z), qx.yx * A.w * 0.125, qy.yx * A.w * 0.125); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; vec3 tx = ag.y > 0.6 ? vec3(1, 0, 0) : ag.x > ag.z ? vec3(0, 0, 1) : vec3(1, 0, 0), ty = ag.y > 0.6 ? vec3(0, 0, 1) : vec3(0, 1, 0); n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7);
     if (cl == 2 && vLine.y > 0.0) { float edge = vLine.x + 0.21 * (e.z - 0.5) + 0.6 * (e2.z - 0.5), soil = 1.0 - smoothstep(vLine.y * 0.48, vLine.y + 0.12, edge);
       alb = mix(alb, vec3(0.19, 0.115, 0.058) * tone * (0.24 + e.z + 0.58 * e2.z), soil * fade); ao *= 1.0 - 0.48 * fade * (1.0 - smoothstep(0.0, 0.085, vLine.x)); } }
+  if (cl == 5 && vR.x < 0.0 && abs(g.y) < 0.45) {
+    vec3 mould = formwork(vUv, false); float face = 1.0 - smoothstep(42.0, 125.0, d);
+    vec2 p = vec2(vUv.x * 2.0, vUv.y); float run = texture(uDetail, vec3(p * vec2(1.3, 0.12), 4)).b;
+    float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
+    alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
+    ao *= 1.0 - face * 0.58 * mould.x; }
+  if (PASS == 2 && cl == 8 && vR.x < 0.0) { vec2 wire = fence(vUv, -vR.x, false); a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
   if (cl == 4 && vWorn.w > 0.5) { // kerbs: ribs across, rubber of the tyres, paint that has come off
     vec3 w = vP + mod(uEye.xyz, 320.0), ex = dFdx(vP), ey = dFdy(vP), r1 = cross(ey, g), r2 = cross(g, ex); float turn = vLine.y * 23.27, px = fwidth(turn), rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec3 way = normalize((r1 * dFdx(vLine.y) + r2 * dFdy(vLine.y)) * sign(dot(ex, r1)) + 1e-6);
     float run = textureLod(uDetail, vec3(vLine * vec2(1.4, 14.0 / 270.0), 4), max(lod, 0.0)).b, rub = smoothstep(0.30, 0.72, run + 0.22 * k - 0.05 * max(abs(vLine.x) - 4.0, 0.0)), chip = smoothstep(0.60, 0.72, textureLod(uDetail, vec3(w.xz * 0.9, 4), lod + 1.0).b * 0.6 + textureLod(uDetail, vec3(w.zx * 3.1, 3), lod + 3.0).z * 0.45);

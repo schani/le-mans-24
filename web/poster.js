@@ -1,4 +1,5 @@
 import { BOWL, PRINT } from './nose.js';
+import { FENCE, WALLS } from './trackside.js';
 // The race as a printed poster: a few flat inks with hard edges, laid over each other, photographed on film (grain.js). It stands on the new graphics (scene.js) and takes from there the track, the cameras, the sun and its shadows;
 // but no surface is lit as in reality. Each one has two or three inks, and light, shade and its texture only decide which of them is printed. Nothing is reflected, and the sky is a picture of its own.
 import { PANELS, PANEL_INK, LENS } from './bodywork.js';
@@ -21,7 +22,7 @@ vec3 dark(vec3 c, float b) { return dark(c, b, 0.0); }
 
 float lamps(vec3 p, vec3 n) { if (uHaze.w <= 0.0) return 0.0; float b = lum(textureLod(uLampMap, cell(p), 0.0).rgb) * 2.0; int k = int(uLamps.x); for (int i = 0; i < k; i++) { vec4 at = uLamp[i * 3], to = uLamp[i * 3 + 1]; vec3 d = p - at.xyz; if (to.w > 1.5) continue; float z = dot(d, to.xyz); if (z < 0.3 || z > at.w) continue; vec3 side = normalize(vec3(to.z, 0.0, -to.x)); float x = abs(dot(d, side)) / (z + 3.0), y = (d.y - to.y * z) / (z + 3.0); float face = smoothstep(-0.25, 0.1, dot(n, -normalize(d)) + 0.12); b = max(b, uLamp[i * 3 + 2].x * face * (1.0 - smoothstep(0.1, 0.62, x)) * (1.0 - smoothstep(0.02, 0.2, y)) * (1.0 - sq(z / at.w))); } return b; }
 `;
-const TRACK_FS = F + COAT + INK + SHADOW + VOLUME + LAMPS + TEXTURES + WEAR + ROOMS + `
+const TRACK_FS = F + FENCE + WALLS + COAT + INK + SHADOW + VOLUME + LAMPS + TEXTURES + WEAR + ROOMS + `
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine, vBank; flat in vec4 vE, vS, vR; flat in vec3 vTint; layout(location = 0) out vec4 o; uniform int uShow;
 void main() {
   int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float mip = max(0.0, 0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9))); vec2 uv = wrap(vUv, flags, level(vE.x, dx * 1.4, dy * 1.4));
@@ -60,6 +61,8 @@ void main() {
   bool ground = cl > 0 && cl < 4 || cl == 14; vec3 lit = dark(mix(c, distant(c, d, far.g), ground ? 0.45 : 1.0), lamp, cl == 1 ? -0.5 : cl == 14 ? 0.05 : ground ? 0.3 : 0.0); if (cl == 9 && uHaze.w > 0.0) lit = mix(lit, mix(distant(A, d, far.g) * NIGHT5 * 0.82 + NIGHT3 * 0.3, lit, max(0.3, cut(lamp - 0.16))), uHaze.w); /* (at night too they can be read, and keep some of their colours) */
   if (vE.y != vE.x && uHaze.w > 0.0 && !room) { float z = lum(toSrgb(layer(vE.y, uv, dx, dy).rgb)); lit = mix(lit, mix(MUSTARD, CREAM, cut(z - 0.84)), uHaze.w * cut(min(z - 0.55, z - y - 0.1))); } // windows with light behind them: what is brighter in the texture for the night
   if (room) lit = mix(lit, glow, glows);
+  if (cl == 5 && vR.x < 0.0 && abs(g.y) < 0.45) { vec3 mould = formwork(vUv, true); lit = mix(lit, DARK, max(mould.x, mould.z) * (1.0 - smoothstep(24.0, 85.0, d))); }
+  if (PASS == 2 && cl == 8 && vR.x < 0.0) { vec2 wire = fence(vUv, -vR.x, true); a = wire.x; lit = distant(mix(WALLC, WALL2, cut(wire.y - 0.5)), d, far.g); }
   o = vec4(lit, PASS == 2 ? a * 0.6 : a); }`; // (the ground keeps more of its ink in the distance, for the road to stay in sight)
 const CAR_FS = F + INK + SHADOW + VOLUME + LAMPS + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex, uNear; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase, uCar[3], uShape[2]; uniform bool uFlat, uBody; layout(location = 0) out vec4 o; // uBody: solid things; cars are marked by alpha 0 then: the strokes of speed.js stay behind them. Kinds: see CAR_FS in shaders.js
