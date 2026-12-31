@@ -69,3 +69,4 @@ int sim_query_faces(V3 bmin, V3 bmax, const TrackFace **out, int max_out, f64 &t
 int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
 f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]);
+void sim_cones_reset();                 // clears placed trackside cones (called by sim_track)

@@ -85,18 +85,20 @@ static SimGround g_ask_ground;
 static SimLine g_ask_line;
 
 // Surface physics properties (indexed by SimSurface enum)
+// wet_drop is the macro-texture wet-asphalt baseline drop (for well-drained rubber);
+// slick viscous-film loss and speed-dependent hydroplaning are applied per-tyre in tyre.cpp.
 struct SurfProps { f64 grip, drag, rough_mult, wet_drop; };
 static constexpr SurfProps SURF[SURFACES] = {
   /* AIR         */ {0.00, 0.000, 0.0, 0.00},
-  /* ROAD        */ {1.00, 0.000, 1.0, 0.38},
-  /* KERB        */ {0.90, 0.004, 1.0, 0.48},
-  /* PIT         */ {0.96, 0.000, 1.0, 0.38},
-  /* PAINT       */ {0.88, 0.000, 0.8, 0.50},
-  /* GRASS       */ {0.45, 0.055, 3.5, 0.30},
-  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.30},
-  /* GRAVEL      */ {0.42, 0.160, 4.5, 0.15},
-  /* DEEP_GRAVEL */ {0.35, 0.240, 5.0, 0.15},
-  /* DIRT        */ {0.48, 0.070, 3.5, 0.30},
+  /* ROAD        */ {1.00, 0.000, 1.0, 0.22},
+  /* KERB        */ {0.90, 0.004, 1.0, 0.44},
+  /* PIT         */ {0.96, 0.000, 1.0, 0.22},
+  /* PAINT       */ {0.88, 0.000, 0.8, 0.48},
+  /* GRASS       */ {0.45, 0.055, 3.5, 0.25},
+  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.25},
+  /* GRAVEL      */ {0.42, 0.160, 4.5, 0.12},
+  /* DEEP_GRAVEL */ {0.35, 0.240, 5.0, 0.12},
+  /* DIRT        */ {0.48, 0.070, 3.5, 0.25},
 };
 
 // 12-wave deterministic ISO 8608 Class A spectrum: n in [0.05, 4.0] cycles/m, Gd(0.1) = 2.5e-6 m^3/cycle, w = 2.0
@@ -707,6 +709,7 @@ extern void sim_driver_track() __attribute__((weak));
 OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int line_length) {
   init_iso_waves();
   g_track = {};
+  sim_cones_reset();
   if (!collision || length <= 0) { if (sim_driver_track) sim_driver_track(); return 1; } // clean flat-ground mode
 
   Reader r{(const uint8_t *)collision, length, 0};
@@ -914,8 +917,8 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
     if (sim_line(x, y, out.z, seg, sl)) {
       const f64 d = abs(sl.side);
       const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-      // In wet conditions the rubbered groove loses its advantage and becomes slightly slicker than off-line
-      const f64 groove = (0.035 - 0.075 * wet) * exp(-sq(d / 1.6));
+      // In wet conditions the rubbered groove loses its advantage and becomes slicker than off-line
+      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {
         const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
@@ -987,7 +990,7 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
     SimLine sl;
     if (sim_line(hub.x, hub.y, z_ref, line_seg, sl)) {
       const f64 d = abs(sl.side);
-      const f64 groove = (0.035 - 0.075 * wet) * exp(-sq(d / 1.6));
+      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {
         const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;

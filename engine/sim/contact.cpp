@@ -362,10 +362,165 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
 static BodyCache g_bc[CARS];
 static Contact g_cs[MAX_CONTACTS];
 
+// Lightweight dynamic trackside cones (mass ~2.0 kg, base radius 0.19 m, height 0.66 m matching web/props.js)
+static constexpr f64 CONE_MASS = 2.0, CONE_RADIUS = 0.20, CONE_HALF_H = 0.30, CONE_INERTIA = 0.08;
+static SimCone g_cones[CONES];
+static int g_n_cones = 0;
+
+static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
+  if (g_n_cones <= 0) return;
+  for (int ci = 0; ci < g_n_cones; ci++) {
+    SimCone &cone = g_cones[ci];
+    if (cone.active < 0.5) continue;
+
+    // 1. Check collision against all active car OBBs
+    const V3 pc = {cone.pos.x, cone.pos.y, cone.pos.z + CONE_HALF_H};
+    for (int i = 0; i < n; i++) {
+      if (bodies[i].mode == 0) continue;
+      const V3 dc = pc - bc[i].center_w;
+      const f64 r_sum = bc[i].radius + CONE_RADIUS;
+      if (dot(dc, dc) > r_sum * r_sum) continue;
+      const V3 pl = in(bc[i].m, dc);
+      const V3 he = bc[i].half_ext;
+      const V3 cl = {clamp(pl.x, -he.x, he.x), clamp(pl.y, -he.y, he.y), clamp(pl.z, -he.z, he.z)};
+      const V3 diff_l = pl - cl;
+      const f64 d2 = dot(diff_l, diff_l);
+      if (d2 >= CONE_RADIUS * CONE_RADIUS) continue;
+
+      const f64 dist = sqrt(d2);
+      V3 n_w;
+      f64 pen;
+      if (dist > 1e-6) {
+        n_w = out(bc[i].m, diff_l * (1.0 / dist));
+        pen = CONE_RADIUS - dist;
+      } else {
+        // Cone center inside car box: push outward horizontally along shortest local exit
+        const f64 dx = he.x - abs(pl.x), dy = he.y - abs(pl.y);
+        V3 nl = dx < dy ? V3{pl.x >= 0 ? 1.0 : -1.0, 0, 0} : V3{0, pl.y >= 0 ? 1.0 : -1.0, 0};
+        n_w = out(bc[i].m, nl);
+        pen = CONE_RADIUS + min(dx, dy);
+      }
+
+      const V3 ra = pc - bodies[i].pos;
+      const V3 v_car = bodies[i].vel + cross(bodies[i].omega, ra);
+      const f64 vn = dot(cone.vel - v_car, n_w);
+      const f64 impact = max(0.0, -vn);
+      const f64 inv_m_car = (bodies[i].mode == 1 || bodies[i].mode == 3) ? bodies[i].inv_mass : 0.0;
+      const f64 jn = vn < 0.0 ? -(1.0 + 0.35) * vn / (1.0 / CONE_MASS + inv_m_car) : 0.0;
+
+      if (jn > 0.0) {
+        // Cone bounces off bumper with realistic upward kick & tumble
+        cone.vel += n_w * (jn / CONE_MASS);
+        cone.vel.z += min(5.0, 0.28 * impact);
+        const V3 spin_add = cross(V3{0, 0, -0.18}, n_w * (jn / CONE_INERTIA));
+        cone.omega += spin_add;
+        const f64 om_len = length(cone.omega);
+        if (om_len > 35.0) cone.omega = cone.omega * (35.0 / om_len);
+        // Physical reaction impulse on car (tiny ~0.16% of car mass)
+        if (inv_m_car > 0.0) {
+          bodies[i].vel   -= n_w * (jn * inv_m_car);
+          bodies[i].omega -= inv_i_mul(bc[i].m, bodies[i].inv_inertia, cross(ra, n_w * jn));
+        }
+        if (cone.hit < 0.5 || impact > 1.5) {
+          sim_event(i, -3, impact, jn, pc, n_w);
+        }
+        cone.hit = 1.0;
+      }
+      // Push cone clear of car bumper
+      cone.pos += n_w * (pen + 0.01);
+    }
+
+    // 2. Integrate struck/moving cones under gravity, ground bounce/friction, and wall bounce
+    if (cone.hit < 0.5) continue;
+    const f64 v2 = dot(cone.vel, cone.vel), w2 = dot(cone.omega, cone.omega);
+    if (v2 < 1e-4 && w2 < 1e-3) {
+      int ah = -1; SimGround g;
+      if (sim_ground(cone.pos.x, cone.pos.y, cone.pos.z + 0.5, ah, false, g) && cone.pos.z <= g.z + 0.02) {
+        cone.vel = {}; cone.omega = {};
+        continue;
+      }
+    }
+    cone.vel.z -= GRAVITY * h;
+    // Aerodynamic drag on flying hollow cone (Cd*A ~ 0.14 m^2, rho = 1.2)
+    const f64 v_spd = sqrt(v2);
+    if (v_spd > 0.5) {
+      const f64 drag_f = min(0.5, (0.5 * 1.2 * 0.14 / CONE_MASS) * v_spd * h);
+      cone.vel = cone.vel * (1.0 - drag_f);
+    }
+    cone.pos += cone.vel * h;
+    if (w2 > 1e-12) cone.q = unit(turn(cone.omega * h) * cone.q);
+
+    // Ground contact (cone base or side resting radius ~0.16 m when tumbled)
+    int ah = -1; SimGround g;
+    if (sim_ground(cone.pos.x, cone.pos.y, cone.pos.z + 1.0, ah, false, g)) {
+      const f64 up_z = abs(1.0 - 2.0 * (cone.q.x * cone.q.x + cone.q.y * cone.q.y));
+      const f64 rest_h = mix(0.14, 0.0, up_z);
+      if (cone.pos.z < g.z + rest_h) {
+        cone.pos.z = g.z + rest_h;
+        const f64 vn = dot(cone.vel, g.normal);
+        if (vn < 0.0) {
+          const f64 rest = vn < -1.0 ? 0.28 : 0.0;
+          cone.vel -= g.normal * ((1.0 + rest) * vn);
+        }
+        // Sliding friction & spin damping on ground
+        const V3 vt = cone.vel - g.normal * dot(cone.vel, g.normal);
+        const f64 vt_l = length(vt);
+        if (vt_l > 1e-6) {
+          const f64 drop = min(vt_l, 0.65 * GRAVITY * h);
+          cone.vel -= vt * (drop / vt_l);
+        }
+        cone.omega = cone.omega * exp(-6.0 * h);
+      }
+    }
+
+    // Track wall bounce for flying cones
+    const TrackFace *faces[16]; f64 thk = 0.20;
+    const V3 cbmin = cone.pos - V3{0.4, 0.4, 0.4}, cbmax = cone.pos + V3{0.4, 0.4, 0.8};
+    const int nf = sim_query_faces(cbmin, cbmax, faces, 16, thk);
+    for (int fi = 0; fi < nf; fi++) {
+      const TrackFace &f = *faces[fi];
+      const f64 d = dot(cone.pos, f.n) - (f.plane_d + thk);
+      if (d < CONE_RADIUS && d > -thk - 0.5) {
+        const V3 proj = cone.pos - f.n * d;
+        const f64 u = f.u_off - dot(proj, f.u_axis);
+        const f64 v = f.v_off - dot(proj, f.v_axis);
+        const bool quad = (f.flags & 0x08000000u) != 0;
+        if (u >= -0.05 && u <= 1.05 && v >= -0.05 && (quad ? v <= 1.05 : u + v <= 1.05)) {
+          cone.pos += f.n * (CONE_RADIUS - d);
+          const f64 vn = dot(cone.vel, f.n);
+          if (vn < 0.0) cone.vel -= f.n * (1.35 * vn);
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
+void sim_cones_reset() {
+  __builtin_memset(g_cones, 0, sizeof(g_cones));
+  g_n_cones = 0;
+}
+
+OUTSIDE(int, sim_cones)(const f64 *xyz, int count) {
+  sim_cones_reset();
+  if (!xyz || count <= 0) return 0;
+  const int n = min(count, CONES);
+  int ah = -1;
+  for (int i = 0; i < n; i++) {
+    f64 x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+    SimGround g;
+    if (sim_ground(x, y, z + 1.0, ah, false, g)) z = g.z;
+    g_cones[i] = {{x, y, z}, {1, 0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 1.0, 0.0};
+  }
+  g_n_cones = n;
+  return n;
+}
+
+OUTSIDE(SimCone *, sim_cone_states)() { return g_cones; }
+OUTSIDE(int, sim_cone_count)() { return g_n_cones; }
+
 void sim_contacts(SimBody *bodies, int n, f64 h) {
-  (void)h;
   if (!bodies || n <= 0) return;
   if (n > CARS) n = CARS;
 
@@ -379,6 +534,9 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     bc[i].center_w = bodies[i].pos + out(bc[i].m, c_loc);
     bc[i].radius = length(bc[i].half_ext);
   }
+
+  // Trackside cones (other = -3); zero cost when no cones placed
+  if (g_n_cones > 0) step_cones(bodies, bc, n, h);
 
   Contact *cs = g_cs;
   int nc = 0;
