@@ -16,7 +16,7 @@
 //     sim_tyre_slow(): heat, pressure, wear; brakes' heat; the state for the outside                once
 #include "math.h"
 #define OUTSIDE(type, name) extern "C" __attribute__((export_name(#name))) type name
-static constexpr int CARS = 24, WHEELS = 4, INNER = 8; static constexpr f64 STEP = 1.0 / 120;
+static constexpr int CARS = 24, WHEELS = 4, INNER = 8, CONES = 128; static constexpr f64 STEP = 1.0 / 120;
 
 // ---- FOR THE OUTSIDE. Structures between these two lines consist of f64 only (also flags and counters): engine/sim/fields.mjs makes the table of their fields for JavaScript. ----
 struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80; }; // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets)
@@ -54,6 +54,7 @@ struct SimCarState {
 struct SimEvent { f64 car, other, speed, push; V3 at, normal; }; // other: a car, -1 wall, -2 ground, -3 cone; push: N s
 struct SimGround { f64 found, z; V3 normal; f64 grip, drag, surface; };    // grip: surface, rubbered line, dust and paint together
 struct SimLine { f64 found, s, side, left, right, heading, curve, slope, bank, speed, x, y, z; };    // the nearest point of the disc's racing line: metres along it, how far beside it, width of the road to each side of the line, its direction, 1/m (+ to the left), rise per metre along and across, the disc's speed there, the point
+struct SimCone { V3 pos; Q q; V3 vel, omega; f64 active, hit; };       // a trackside cone: world pose & velocity; active: 1 placed; hit: 1 once struck
 // ---- END OF THE OUTSIDE ----
 
 enum { AIR, ROAD, KERB, PIT, PAINT, GRASS, DEEP_GRASS, GRAVEL, DEEP_GRAVEL, DIRT, SURFACES }; // SimWheelState.surface
@@ -114,3 +115,4 @@ OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSID
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
 OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z); OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z); OUTSIDE(f64, sim_ask_wall)(f64 x, f64 y, f64 z, f64 dx, f64 dy, f64 far);
+OUTSIDE(int, sim_cones)(const f64 *xyz, int count); OUTSIDE(SimCone *, sim_cone_states)(); OUTSIDE(int, sim_cone_count)(); // trackside cones: place up to CONES world (x, y, z) triples, read live poses
