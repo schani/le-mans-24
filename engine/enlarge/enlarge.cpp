@@ -29,26 +29,98 @@ static float half(u16 h) { int e = h >> 10 & 31, m = h & 1023; float v = e ? (1 
 EXPORT("init") int init(const u16 *f, u32 n) {
   static const float G[6][3] = {{0.25f, 0, 0}, {-1 / 6.f, -1 / 6.f, -1 / 6.f}, {-1 / 6.f, 1 / 6.f, -1 / 6.f}, {1 / 24.f, 1 / 12.f, 1 / 6.f}, {1 / 24.f, -1 / 12.f, 1 / 6.f}, {0, 0, 1}};
   u32 at = 0; int ins = 3; for (convs = 0;; convs++) { bool last = n - at == 48 * C * 9 + 48; int outs = last ? 48 : C; Conv &c = conv[convs]; c.ins = ins == 3 ? 4 : ins; c.outs = outs; c.w = (float *)alloc(36 * c.ins * outs * 4); c.bias = (float *)alloc(outs * 4); c.slope = (float *)alloc(outs * 4); __builtin_memset(c.w, 0, 36 * c.ins * outs * 4);
-    for (int o = 0; o < outs; o++) for (int i = 0; i < ins; i++) { float g[3][3], t[6][3]; for (int k = 0; k < 9; k++) g[k / 3][k % 3] = half(f[at + (o * ins + i) * 9 + k]); for (int a = 0; a < 6; a++) for (int b = 0; b < 3; b++) t[a][b] = G[a][0] * g[0][b] + G[a][1] * g[1][b] + G[a][2] * g[2][b]; for (int a = 0; a < 6; a++) for (int b = 0; b < 6; b++) c.w[(a * 6 + b) * c.ins * outs + (o >> 3) * c.ins * 8 + i * 8 + (o & 7)] = t[a][0] * G[b][0] + t[a][1] * G[b][1] + t[a][2] * G[b][2]; }
+    for (int o = 0; o < outs; o++) for (int i = 0; i < ins; i++) { float g[3][3], t[6][3]; for (int k = 0; k < 9; k++) g[k / 3][k % 3] = half(f[at + (o * ins + i) * 9 + k]); for (int a = 0; a < 6; a++) for (int b = 0; b < 3; b++) t[a][b] = G[a][0] * g[0][b] + G[a][1] * g[1][b] + G[a][2] * g[2][b]; for (int a = 0; a < 6; a++) for (int b = 0; b < 6; b++) c.w[(a * 6 + b) * c.ins * outs + (o >> 4) * c.ins * 16 + i * 16 + (o & 15)] = t[a][0] * G[b][0] + t[a][1] * G[b][1] + t[a][2] * G[b][2]; }
     at += outs * ins * 9; for (int o = 0; o < outs; o++) c.bias[o] = half(f[at + o]); at += outs; if (last) { for (int o = 0; o < outs; o++) c.slope[o] = 1; convs++; return at == n ? convs : -1; } for (int o = 0; o < outs; o++) c.slope[o] = half(f[at + o]); at += outs; ins = outs; if (convs > 38) return -2; } }
 // rows of six values, as linear combinations: B for what goes in, A for what comes out
 static inline void in6(V *d, int s) { V a = d[0], b = d[s], c = d[2 * s], e = d[3 * s], f = d[4 * s], g = d[5 * s]; V p = mad(c, K1(-4), f), q = mad(b, K1(-4), e), r = SUB(f, c), t = MUL(SUB(e, b), K1(2)); d[0] = mad(c, K1(-5), mad(a, K1(4), f)); d[s] = ADD(p, q); d[2 * s] = SUB(p, q); d[3 * s] = ADD(r, t); d[4 * s] = SUB(r, t); d[5 * s] = mad(e, K1(-5), mad(b, K1(4), g)); }
 static inline void out4(const V *d, int s, V *o, int z) { V a = ADD(d[s], d[2 * s]), b = SUB(d[s], d[2 * s]), c = ADD(d[3 * s], d[4 * s]), e = SUB(d[3 * s], d[4 * s]); o[0] = ADD(d[0], ADD(a, c)); o[z] = mad(e, K1(2), b); o[2 * z] = mad(c, K1(4), a); o[3 * z] = ADD(d[5 * s], mad(e, K1(8), b)); }
-// n tiles x ins numbers times a matrix
-static void multiply(const float *t, float *o, const float *w, int n, int ins, int outs) { for (int p = 0; p < outs; p += 8, w += ins * 8) { int i = 0; for (; i + 4 <= n; i += 4) { const float *a = t + i * ins, *b = a + ins, *c = b + ins, *d = c + ins, *k = w; V r0 = K1(0), r1 = r0, r2 = r0, r3 = r0, r4 = r0, r5 = r0, r6 = r0, r7 = r0; for (int j = 0; j < ins; j++, k += 8) { V x = LD(k), y = LD(k + 4), s = wasm_v128_load32_splat(a + j); r0 = mad(x, s, r0); r1 = mad(y, s, r1); s = wasm_v128_load32_splat(b + j); r2 = mad(x, s, r2); r3 = mad(y, s, r3); s = wasm_v128_load32_splat(c + j); r4 = mad(x, s, r4); r5 = mad(y, s, r5); s = wasm_v128_load32_splat(d + j); r6 = mad(x, s, r6); r7 = mad(y, s, r7); }
-      float *q = o + i * outs + p; ST(q, r0); ST(q + 4, r1); q += outs; ST(q, r2); ST(q + 4, r3); q += outs; ST(q, r4); ST(q + 4, r5); q += outs; ST(q, r6); ST(q + 4, r7); }
-    for (; i < n; i++) { const float *a = t + i * ins, *k = w; V r0 = K1(0), r1 = r0; for (int j = 0; j < ins; j++, k += 8) { V s = wasm_v128_load32_splat(a + j); r0 = mad(LD(k), s, r0); r1 = mad(LD(k + 4), s, r1); } float *q = o + i * outs + p; ST(q, r0); ST(q + 4, r1); } } }
-// one convolution over the whole field, in place. x: [h][w][64]; w and h: multiples of four
+// n tiles x ins numbers times a matrix; 4x16 microkernel with contiguous 16-output weight cache lines
+static void multiply(const float *t, float *o, const float *w, int n, int ins, int outs) {
+  for (int p = 0; p < outs; p += 16, w += ins * 16) {
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      const float *a = t + i * ins, *b = a + ins, *c = b + ins, *d = c + ins, *k = w;
+      V r0 = K1(0), r1 = r0, r2 = r0, r3 = r0, r4 = r0, r5 = r0, r6 = r0, r7 = r0;
+      V r8 = r0, r9 = r0, r10 = r0, r11 = r0, r12 = r0, r13 = r0, r14 = r0, r15 = r0;
+      for (int j = 0; j < ins; j += 4, k += 64) {
+        V va = LD(a + j), vb = LD(b + j), vc = LD(c + j), vd = LD(d + j);
+        #define STEP16(L) { \
+          V x0 = LD(k + (L) * 16), y0 = LD(k + (L) * 16 + 4), x1 = LD(k + (L) * 16 + 8), y1 = LD(k + (L) * 16 + 12), s; \
+          s = wasm_i32x4_shuffle(va, va, L, L, L, L); r0 = mad(x0, s, r0); r1 = mad(y0, s, r1); r2 = mad(x1, s, r2); r3 = mad(y1, s, r3); \
+          s = wasm_i32x4_shuffle(vb, vb, L, L, L, L); r4 = mad(x0, s, r4); r5 = mad(y0, s, r5); r6 = mad(x1, s, r6); r7 = mad(y1, s, r7); \
+          s = wasm_i32x4_shuffle(vc, vc, L, L, L, L); r8 = mad(x0, s, r8); r9 = mad(y0, s, r9); r10 = mad(x1, s, r10); r11 = mad(y1, s, r11); \
+          s = wasm_i32x4_shuffle(vd, vd, L, L, L, L); r12 = mad(x0, s, r12); r13 = mad(y0, s, r13); r14 = mad(x1, s, r14); r15 = mad(y1, s, r15); \
+        }
+        STEP16(0); STEP16(1); STEP16(2); STEP16(3);
+        #undef STEP16
+      }
+      float *q = o + i * outs + p;
+      ST(q, r0); ST(q + 4, r1); ST(q + 8, r2); ST(q + 12, r3); q += outs;
+      ST(q, r4); ST(q + 4, r5); ST(q + 8, r6); ST(q + 12, r7); q += outs;
+      ST(q, r8); ST(q + 4, r9); ST(q + 8, r10); ST(q + 12, r11); q += outs;
+      ST(q, r12); ST(q + 4, r13); ST(q + 8, r14); ST(q + 12, r15);
+    }
+    for (; i < n; i++) {
+      const float *a = t + i * ins, *k = w;
+      V r0 = K1(0), r1 = r0, r2 = r0, r3 = r0;
+      for (int j = 0; j < ins; j++, k += 16) {
+        V s = wasm_v128_load32_splat(a + j);
+        r0 = mad(LD(k), s, r0); r1 = mad(LD(k + 4), s, r1); r2 = mad(LD(k + 8), s, r2); r3 = mad(LD(k + 12), s, r3);
+      }
+      float *q = o + i * outs + p; ST(q, r0); ST(q + 4, r1); ST(q + 8, r2); ST(q + 12, r3);
+    }
+  }
+}
+// one convolution over the whole field, in place. x: [h][w][64]; w and h: multiples of four. Batch up to STRIPS row-strips per weight pass to keep c.w in L2
+static const int STRIPS = 2;
 static float *above, *T, *O;
-static void convolve(const Conv &c, float *x, int w, int h) { int n = w / 4, I = c.ins, U = c.outs, row = w * C; __builtin_memset(above, 0, row * 4);
-  for (int y = 0; y < h; y += 4) { const float *rows[6]; for (int r = 0; r < 6; r++) { int q = y + r - 1; rows[r] = r == 0 ? above : q < h ? x + q * row : 0; }
-    for (int t = 0; t < n; t++) for (int k = 0; k < I; k += 4) { V d[36]; for (int r = 0; r < 6; r++) for (int s = 0; s < 6; s++) { int q = t * 4 + s - 1; d[r * 6 + s] = rows[r] && q >= 0 && q < w ? LD(rows[r] + q * C + k) : K1(0); } for (int r = 0; r < 6; r++) in6(d + r * 6, 1); for (int s = 0; s < 6; s++) in6(d + s, 6); for (int p = 0; p < 36; p++) ST(T + (p * n + t) * I + k, d[p]); }
-    __builtin_memcpy(above, x + (y + 3) * row, row * 4); for (int p = 0; p < 36; p++) multiply(T + p * n * I, O + p * n * U, c.w + p * I * U, n, I, U);
-    for (int t = 0; t < n; t++) for (int k = 0; k < U; k += 4) { V d[36], e[24], o[4], b = LD(c.bias + k), sl = LD(c.slope + k); for (int p = 0; p < 36; p++) d[p] = LD(O + (p * n + t) * U + k); for (int s = 0; s < 6; s++) out4(d + s, 6, e + s, 6); for (int r = 0; r < 4; r++) { out4(e + r * 6, 1, o, 1); for (int s = 0; s < 4; s++) { V v = ADD(o[s], b); ST(x + (y + r) * row + (t * 4 + s) * C + k, mad(wasm_f32x4_pmin(K1(0), v), sl, wasm_f32x4_pmax(K1(0), v))); } } } } }
+static void convolve(const Conv &c, float *x, int w, int h) {
+  int n = w / 4, I = c.ins, U = c.outs, row = w * C; __builtin_memset(above, 0, row * 4);
+  for (int y0 = 0; y0 < h; y0 += STRIPS * 4) {
+    int strips = (h - y0) / 4; if (strips > STRIPS) strips = STRIPS;
+    int N = strips * n;
+    for (int st = 0; st < strips; st++) {
+      int y = y0 + st * 4; const float *rows[6];
+      for (int r = 0; r < 6; r++) { int q = y + r - 1; rows[r] = (st == 0 && r == 0) ? above : (q >= 0 && q < h ? x + q * row : 0); }
+      bool fullY = rows[0] && rows[5];
+      for (int t = 0; t < n; t++) {
+        bool inner = fullY && t > 0 && t < n - 1;
+        for (int k = 0; k < I; k += 4) {
+          V d[36];
+          if (inner) {
+            int xOff = (t * 4 - 1) * C + k;
+            for (int r = 0; r < 6; r++) { const float *rp = rows[r] + xOff; for (int s = 0; s < 6; s++) d[r * 6 + s] = LD(rp + s * C); }
+          } else {
+            for (int r = 0; r < 6; r++) for (int s = 0; s < 6; s++) { int q = t * 4 + s - 1; d[r * 6 + s] = rows[r] && q >= 0 && q < w ? LD(rows[r] + q * C + k) : K1(0); }
+          }
+          for (int r = 0; r < 6; r++) in6(d + r * 6, 1);
+          for (int s = 0; s < 6; s++) in6(d + s, 6);
+          float *tp = T + (st * n + t) * I + k; int step = N * I;
+          for (int p = 0; p < 36; p++, tp += step) ST(tp, d[p]);
+        }
+      }
+    }
+    __builtin_memcpy(above, x + (y0 + strips * 4 - 1) * row, row * 4);
+    for (int p = 0; p < 36; p++) multiply(T + p * N * I, O + p * N * U, c.w + p * I * U, N, I, U);
+    for (int st = 0; st < strips; st++) {
+      int y = y0 + st * 4;
+      for (int t = 0; t < n; t++) for (int k = 0; k < U; k += 4) {
+        V d[36], e[24], o[4], b = LD(c.bias + k), sl = LD(c.slope + k);
+        const float *op = O + (st * n + t) * U + k; int step = N * U;
+        for (int p = 0; p < 36; p++, op += step) d[p] = LD(op);
+        for (int s = 0; s < 6; s++) out4(d + s, 6, e + s, 6);
+        for (int r = 0; r < 4; r++) {
+          out4(e + r * 6, 1, o, 1);
+          for (int s = 0; s < 4; s++) { V v = ADD(o[s], b); ST(x + (y + r) * row + (t * 4 + s) * C + k, mad(wasm_f32x4_pmin(K1(0), v), sl, wasm_f32x4_pmax(K1(0), v))); }
+        }
+      }
+    }
+  }
+}
 static inline int at(int i, int n, int mode) { if (mode == 1) return i < 0 ? 0 : i >= n ? n - 1 : i; if (mode == 2) { int m = i & (2 * n - 1); return m < n ? m : 2 * n - 1 - m; } return i & (n - 1); }
 static const int PAD = 12, BLOCK = 256;
 // a piece of a picture. from: w x h, 4 bytes each; to: four times as large; what goes on beyond the edges: 0 repeats, 1 stays, 2 turns round. alpha: use the fourth byte instead of the colour, as grey
-static void piece(const u8 *from, u8 *to, int w, int h, int mu, int mv, int x0, int y0, int bw, int bh, bool alpha) { int W = (bw + 2 * PAD + 3) & ~3, H = (bh + 2 * PAD + 3) & ~3; u32 m = mark(); float *x = (float *)alloc(W * H * C * 4), *base = (float *)alloc(W * H * 16); above = (float *)alloc(W * C * 4); T = (float *)alloc(36 * (W / 4) * C * 4); O = (float *)alloc(36 * (W / 4) * C * 4);
+static void piece(const u8 *from, u8 *to, int w, int h, int mu, int mv, int x0, int y0, int bw, int bh, bool alpha) { int W = (bw + 2 * PAD + 3) & ~3, H = (bh + 2 * PAD + 3) & ~3; u32 m = mark(); float *x = (float *)alloc(W * H * C * 4), *base = (float *)alloc(W * H * 16); above = (float *)alloc(W * C * 4); T = (float *)alloc(36 * STRIPS * (W / 4) * C * 4); O = (float *)alloc(36 * STRIPS * (W / 4) * C * 4);
   for (int y = 0; y < H; y++) for (int i = 0; i < W; i++) { const u8 *p = from + (at(y0 + y - PAD, h, mv) * w + at(x0 + i - PAD, w, mu)) * 4; float *q = x + (y * W + i) * C, *b = base + (y * W + i) * 4; for (int k = 0; k < 3; k++) q[k] = b[k] = p[alpha ? 3 : k] / 255.0f; q[3] = 0; }
   for (int k = 0; k < convs; k++) convolve(conv[k], x, W, H);
   for (int y = 0; y < bh * 4; y++) for (int i = 0; i < bw * 4; i++) { int q = ((y >> 2) + PAD) * W + (i >> 2) + PAD, k = (y & 3) * 4 + (i & 3); u8 *o = to + (((y0 * 4 + y) * w * 4) + x0 * 4 + i) * 4; float v[3]; for (int j = 0; j < 3; j++) { float a = (base[q * 4 + j] + x[q * C + j * 16 + k]) * 255 + 0.5f; v[j] = a < 0 ? 0 : a > 255 ? 255 : a; } if (alpha) o[3] = (u8)((v[0] + v[1] + v[2]) / 3); else for (int j = 0; j < 3; j++) o[j] = (u8)v[j]; }
