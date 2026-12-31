@@ -110,7 +110,7 @@ OUTSIDE(void, sim_new)(int inner);                                     // emptie
 OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int line_length);   // *.COLLISIONSCENE and G?PTRACK.PT2 as they are on the disc; 1 if understood
 OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *name, int name_length, f64 trim, f64 fuel); // physics: CARS/VEHICLEPHYSICS/*.TXT; name: the CarModel ("porsche64"), finds the real car's figures; trim 0 little air resistance (Le Mans) to 1 most downforce; fuel kg, below 0: full
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed); // on its wheels, at rest in itself, rolling at this speed in the fitting gear
-OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the pits: this much fuel in the tank (kg, below 0: as it is), 1: new tyres
+OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the pits: this much fuel in the tank (kg, below 0: as it is); tyres: 0 keep, 1 soft slick, 2 hard slick, 3 intermediate, 4 wet
 OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSIDE(SimPose *, sim_poses)(); OUTSIDE(SimCarState *, sim_cars)(); OUTSIDE(SimEvent *, sim_events)(); OUTSIDE(int, sim_event_count)(); // since the last step
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
