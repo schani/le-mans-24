@@ -6,7 +6,7 @@
 
 namespace {
 
-static constexpr int MAX_K = 1024;
+static constexpr int MAX_K = 2048;
 static constexpr f64 G_ACC = 9.80665;
 
 struct TrackNode {
@@ -128,29 +128,29 @@ static void build_car_ggv(int slot) {
 
   // Effective steady-state grip factors accounting for lateral load transfer, load sensitivity & non-ABS braking
   f64 mu0 = clamp(f.grip, 0.5, 2.6);
-  cp.mu_lat = 0.88 * mu0;
-  cp.mu_brk = 0.80 * mu0;
-  cp.mu_acc = 0.78 * mu0;
+  // Heavy high-CG vehicles (e.g. 5.2 t racing truck) have much higher roll/pitch weight transfer and 0.54 m tyres
+  f64 cg_fac = (f.mass > 2500.0) ? 0.56 : 1.0;
+  cp.mu_lat = 0.905 * mu0 * cg_fac;
+  cp.mu_brk = 0.78 * mu0 * cg_fac;
+  cp.mu_acc = 0.85 * mu0 * cg_fac;
 
-  // Estimate aero+drivetrain top speed on flat straight
-  f64 p_wheel = max(5000.0, f.power * 0.89);
-  f64 v_top = 40.0;
-  for (int it = 0; it < 20; it++) {
-    f64 az = G_ACC + cp.k_df * v_top * v_top;
-    f64 f_res = m * (cp.k_d * v_top * v_top + 0.017 * az);
-    f64 f_drv = p_wheel / max(v_top, 5.0);
-    f64 dfdv = -p_wheel / max(v_top * v_top, 25.0) - m * (2.0 * cp.k_d + 0.034 * cp.k_df) * v_top;
-    f64 dv = clamp((f_res - f_drv) / min(-1.0, dfdv), -25.0, 25.0);
-    v_top = clamp(v_top + dv, 15.0, 125.0);
-  }
-  if (f.gears >= 2 && f.gears <= 7 && f.up_speed[f.gears - 1] > 10.0) {
-    v_top = min(v_top, f.up_speed[f.gears - 1] * 1.32);
-  }
+  // No artificial top-speed ceiling in GGV: engine power and aero drag naturally limit straight-line speed
+  f64 p_wheel = max(5000.0, f.power * 0.92);
+  f64 v_top = 135.0;
   cp.v_max = v_top;
 
-  const f64 a_brk_hw = (f.brake / 0.335) / m;
+  const f64 r_wheel_est = (f.mass > 2500.0) ? 0.54 : 0.335;
+  const f64 a_brk_hw = (f.brake / r_wheel_est) / m;
 
-  // 1. Steady-state lateral speed limit at each node (using unsmoothed peak curvature + exact 3D slope & banking!)
+  // Helper: Pacejka outer-tyre load sensitivity (pDy2 ~ -0.16 under lateral load transfer) reduces effective mu
+  // as aero downforce multiplies vertical load on high-DF LMP / Group C prototypes!
+  auto load_sens = [](f64 az_over_g) {
+    return clamp(1.0 - 0.195 * max(0.0, az_over_g - 1.05), 0.62, 1.0);
+  };
+  // Longer-wheelbase cars (LMP/Group C, wb 2.7-2.9 m) have higher yaw inertia in rapid chicane reversals than short-wb GT2 (2.27 m)
+  const f64 dk_gain = 26.0 + 38.0 * clamp((f.wheelbase - 2.35) / 0.40, 0.0, 1.0);
+
+  // 1. Steady-state lateral speed limit at each node (peak curvature + 3D slope, banking, crest unloading & load sensitivity!)
   for (int j = 0; j < n; j++) {
     const TrackNode &p = g_trk.p[j];
     f64 kp = p.kappa_peak;
@@ -159,22 +159,29 @@ static void build_car_ggv(int slot) {
       cp.v[j] = v_top;
       continue;
     }
-    f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
-    // Chicane roll/yaw reversal transition penalty: rapid sign-change in kappa reduces transient peak grip
     int jm = (j + n - 1) % n, jp = (j + 1) % n;
-    f64 dk = abs(g_trk.p[jp].kappa_peak - g_trk.p[jm].kappa_peak) / max(1.0, p.rds + g_trk.p[jm].rds);
-    f64 mu_eff = cp.mu_lat / (1.0 + 45.0 * dk);
-    // ground.cpp sign: +bank = left edge higher -> gravity pulls right (-y) -> helps right turn (kappa < 0)
+    f64 ds2 = max(1.0, p.rds + g_trk.p[jm].rds);
+    f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
+    // Vertical crest unloading: k_z = d(slope)/ds < 0 over a hill crest reduces normal force by k_z * v^2
+    f64 k_z = clamp((g_trk.p[jp].slope - g_trk.p[jm].slope) / ds2, -0.006, 0.001);
+    f64 k_df_eff = cp.k_df + min(0.0, k_z);
+    // Chicane roll/yaw reversal transition penalty: rapid sign-change in kappa reduces transient peak grip
+    f64 dk = abs(g_trk.p[jp].kappa_peak - g_trk.p[jm].kappa_peak) / ds2;
+    f64 mu_base = cp.mu_lat / (1.0 + dk_gain * dk);
     f64 s_k = (kp >= 0.0) ? 1.0 : -1.0;
-    f64 denom = ak - mu_eff * cp.k_df;
-    f64 num = mu_eff * G_ACC * cos_eff - s_k * G_ACC * p.bank;
-    if (denom <= 1e-5) {
-      cp.v[j] = v_top;
-    } else if (num <= 1.0) {
-      cp.v[j] = 5.0;
-    } else {
-      cp.v[j] = clamp(sqrt(num / denom), 5.0, v_top);
+
+    // 3 fixed-point iterations so mu(az) matches the exact aero load at cornering speed v
+    f64 v_cur = 30.0;
+    for (int it = 0; it < 3; it++) {
+      f64 az_g = cos_eff + max(0.0, k_df_eff) * v_cur * v_cur / G_ACC;
+      f64 mu_eff = mu_base * load_sens(az_g);
+      f64 denom = ak - mu_eff * k_df_eff;
+      f64 num = mu_eff * G_ACC * cos_eff - s_k * G_ACC * p.bank;
+      if (denom <= 1e-5) { v_cur = v_top; break; }
+      if (num <= 1.0) { v_cur = 5.0; break; }
+      v_cur = clamp(sqrt(num / denom), 5.0, v_top);
     }
+    cp.v[j] = v_cur;
   }
 
   // 2. Forward acceleration pass (2 periodic sweeps around loop)
@@ -185,11 +192,12 @@ static void build_car_ggv(int slot) {
       f64 v = cp.v[j];
       f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
       f64 az = G_ACC * cos_eff + cp.k_df * v * v;
+      f64 ls = load_sens(az / G_ACC);
       f64 ay_tyre = p.kappa_peak * v * v + G_ACC * p.bank;
-      f64 lat_frac = abs(ay_tyre) / max(1.0, cp.mu_lat * az);
+      f64 lat_frac = abs(ay_tyre) / max(1.0, cp.mu_lat * ls * az);
       f64 gamma = sqrt(max(0.0, 1.0 - min(0.99, lat_frac * lat_frac)));
       f64 a_eng = p_wheel / (m * max(v, 8.0));
-      f64 a_tr = 0.62 * cp.mu_acc * az * gamma; // driven axle traction share
+      f64 a_tr = 0.62 * cp.mu_acc * ls * az * gamma; // driven axle traction share
       f64 a_drag = cp.k_d * v * v + 0.017 * az;
       f64 ax = min(a_eng, a_tr) - a_drag - G_ACC * p.slope;
       f64 v2 = v * v + 2.0 * ax * p.rds;
@@ -208,11 +216,12 @@ static void build_car_ggv(int slot) {
       f64 v = cp.v[j];
       f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
       f64 az = G_ACC * cos_eff + cp.k_df * v * v;
+      f64 ls = load_sens(az / G_ACC);
       f64 ay_tyre = p.kappa_peak * v * v + G_ACC * p.bank;
-      f64 lat_frac = abs(ay_tyre) / max(1.0, cp.mu_lat * az);
+      f64 lat_frac = abs(ay_tyre) / max(1.0, cp.mu_lat * ls * az);
       // Taper braking cleanly as lateral load builds so heavy braking finishes before turn-in
       f64 gamma = sqrt(max(0.0, 1.0 - min(0.99, 1.25 * lat_frac * lat_frac)));
-      f64 a_brk = min(a_brk_hw, cp.mu_brk * az * gamma);
+      f64 a_brk = min(a_brk_hw, cp.mu_brk * ls * az * gamma);
       f64 a_drag = cp.k_d * v * v + 0.017 * az;
       // Uphill (+slope) helps braking, downhill (-slope) hurts braking
       f64 ax_dec = max(1.5, a_brk + a_drag + G_ACC * p.slope);
@@ -334,13 +343,14 @@ void sim_driver_track() {
     return;
   }
 
-  int K = (int)clamp(floor(L / 7.5 + 0.5), 384.0, (f64)MAX_K);
+  int K = (int)clamp(floor(L / 6.8 + 0.5), 384.0, (f64)MAX_K);
   g_trk.n = K;
   g_trk.length_corridor = L;
 
   f64 d[MAX_K], d_min[MAX_K], d_max[MAX_K];
   int area_hint = -1;
 
+  f64 last_wL = 5.5, last_wR = 5.5;
   for (int j = 0; j < K; j++) {
     SimLine ln;
     f64 s = (L * j) / K;
@@ -352,32 +362,53 @@ void sim_driver_track() {
     p.nx = -ty; p.ny = tx;
     p.slope = ln.slope;
     p.bank  = ln.bank;
-    p.wL = max(1.5, ln.left);
-    p.wR = max(1.5, ln.right);
+    // Guard against bridge/overpass query glitches (where left or right drops to 0.0), while keeping true tight edges (e.g. Donington L=0.6)
+    if (ln.left >= 0.25 && ln.right >= 0.25) {
+      p.wL = ln.left;
+      p.wR = ln.right;
+      last_wL = p.wL; last_wR = p.wR;
+    } else {
+      p.wL = (ln.left >= 0.25) ? ln.left : last_wL;
+      p.wR = (ln.right >= 0.25) ? ln.right : last_wR;
+    }
 
-    // Probe surface just outside asphalt edge and distance to wall
+    // Probe distance to wall at node and +/-2.5 m along tangent so wall end-posts (e.g. Mulsanne corner) are never skipped
     f64 wl_wall = sim_wall({p.cx, p.cy, p.cz + 0.5},  p.nx,  p.ny, 25.0, nullptr);
     f64 wr_wall = sim_wall({p.cx, p.cy, p.cz + 0.5}, -p.nx, -p.ny, 25.0, nullptr);
+    for (int off_s = -1; off_s <= 1; off_s += 2) {
+      f64 qx = p.cx + off_s * 2.5 * tx, qy = p.cy + off_s * 2.5 * ty;
+      wl_wall = min(wl_wall, sim_wall({qx, qy, p.cz + 0.5},  p.nx,  p.ny, 25.0, nullptr));
+      wr_wall = min(wr_wall, sim_wall({qx, qy, p.cz + 0.5}, -p.nx, -p.ny, 25.0, nullptr));
+    }
 
-    auto probe_kerb = [&](f64 dir, f64 w_asph, f64 w_wall) {
+    auto probe_kerb = [&](f64 dir, f64 w_asph, f64 w_wall, bool &tall_kerb) {
+      tall_kerb = false;
       if (w_wall < w_asph + 1.8) return 0.0;
-      SimGround g;
+      SimGround g_out, g_in;
       int ah = area_hint;
-      if (sim_ground(p.cx + dir * p.nx * (w_asph + 0.45), p.cy + dir * p.ny * (w_asph + 0.45), p.cz + 0.8, ah, false, g) && g.found) {
+      if (sim_ground(p.cx + dir * p.nx * (w_asph + 0.45), p.cy + dir * p.ny * (w_asph + 0.45), p.cz + 0.8, ah, false, g_out) && g_out.found) {
         area_hint = ah;
-        if ((int)g.surface == KERB) return min(0.55, max(0.0, w_wall - w_asph - 1.3));
+        if ((int)g_out.surface == KERB) {
+          // Compare kerb height against inner asphalt edge (minus road banking slope!) to detect tall sausage kerbs (>45 mm)
+          if (sim_ground(p.cx + dir * p.nx * max(0.0, w_asph - 0.35), p.cy + dir * p.ny * max(0.0, w_asph - 0.35), p.cz + 0.8, ah, false, g_in) && g_in.found) {
+            f64 bank_dz = dir * p.bank * 0.80;
+            if ((g_out.z - g_in.z) - bank_dz > 0.045) tall_kerb = true;
+          }
+          return min(0.55, max(0.0, w_wall - w_asph - 1.3));
+        }
       }
       return 0.0;
     };
-    p.kerbL = probe_kerb(+1.0, p.wL, wl_wall);
-    p.kerbR = probe_kerb(-1.0, p.wR, wr_wall);
+    bool tallL = false, tallR = false;
+    p.kerbL = probe_kerb(+1.0, p.wL, wl_wall, tallL);
+    p.kerbR = probe_kerb(-1.0, p.wR, wr_wall, tallR);
 
-    // Safe bounds for min-curvature optimisation: keep all wheels strictly on asphalt/inner kerb with tracking margin.
-    // On kerb edges keep 1.25 m margin from asphalt edge; on grass/gravel edges keep 1.45 m margin.
-    f64 mL = (p.kerbL > 0.1) ? 1.25 : 1.45;
-    f64 mR = (p.kerbR > 0.1) ? 1.25 : 1.45;
-    f64 maxL = min(min(p.wL - mL, wl_wall - 1.65), 8.5);
-    f64 maxR = min(min(p.wR - mR, wr_wall - 1.65), 8.5);
+    // Safe bounds for min-curvature optimisation: use flat painted kerbs cleanly, stay well clear of tall sausage kerbs & walls
+    f64 capW = (p.wL + p.wR > 16.0) ? 5.8 : 8.5;
+    f64 mL = (p.kerbL > 0.1) ? (tallL ? 1.68 : 1.32) : 1.62;
+    f64 mR = (p.kerbR > 0.1) ? (tallR ? 1.68 : 1.32) : 1.62;
+    f64 maxL = min(min(p.wL - mL, wl_wall - 2.15), capW);
+    f64 maxR = min(min(p.wR - mR, wr_wall - 2.15), capW);
     d_max[j] = maxL;
     d_min[j] = -maxR;
     if (d_min[j] > d_max[j]) {
@@ -389,12 +420,28 @@ void sim_driver_track() {
     p.wallR = wr_wall;
   }
 
-  // Smooth d_min/d_max slightly so sudden apron openings don't create kinks
-  for (int pass = 0; pass < 2; pass++) {
+  // Bidirectional lateral-slope clamping on d_min/d_max: prevents diving into dead-end escape roads (Arnage, Mulsanne)
+  // or abrupt wall/kerb pinch-ins while never widening past the true road/wall edge!
+  const f64 ds_nom = L / K;
+  const f64 max_step_d = 0.085 * ds_nom;
+  for (int sweep = 0; sweep < 2; sweep++) {
+    for (int j = 0; j < K; j++) {
+      int jm = (j + K - 1) % K;
+      d_max[j] = min(d_max[j], d_max[jm] + max_step_d);
+      d_min[j] = max(d_min[j], d_min[jm] - max_step_d);
+      if (d_min[j] > d_max[j]) d_min[j] = d_max[j] = 0.5 * (d_min[j] + d_max[j]);
+    }
+    for (int j = K - 1; j >= 0; j--) {
+      int jp = (j + 1) % K;
+      d_max[j] = min(d_max[j], d_max[jp] + max_step_d);
+      d_min[j] = max(d_min[j], d_min[jp] - max_step_d);
+      if (d_min[j] > d_max[j]) d_min[j] = d_max[j] = 0.5 * (d_min[j] + d_max[j]);
+    }
+  }
+  for (int pass = 0; pass < 3; pass++) {
     f64 nmin[MAX_K], nmax[MAX_K];
     for (int j = 0; j < K; j++) {
       int jm = (j + K - 1) % K, jp = (j + 1) % K;
-      // Only tighten outward jumps (never widen past true road/wall edge!)
       nmax[j] = min(d_max[j], 0.25 * d_max[jm] + 0.50 * d_max[j] + 0.25 * d_max[jp]);
       nmin[j] = max(d_min[j], 0.25 * d_min[jm] + 0.50 * d_min[j] + 0.25 * d_min[jp]);
       if (nmin[j] > nmax[j]) nmin[j] = nmax[j] = 0.5 * (nmin[j] + nmax[j]);
@@ -478,9 +525,10 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.seg = -1;
   st.gear_cmd = 1;
   st.grip_est = 1.0;
-  st.kus_est = 0.0018;
+  st.brk_eff_est = 1.0;
+  st.kus_est = 0.0025;
   st.wander_phase = 3.14159 * slot_hash(slot, 1);
-  st.style_side = 0.30 * slot_hash(slot, 2);
+  st.style_side = 0.65 * slot_hash(slot, 2);
   st.style_pace = 0.012 * slot_hash(slot, 3);
   st.init = 1;
 }
@@ -528,7 +576,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   const f64 psi_p_now = atan2(ty_now, tx_now);
   const f64 head_diff = wrap_pi(psi_p_now - car_heading);
 
-  // 2. Live grip estimate (tyre temperature, wear, wetness, off-road dirt)
+  // 2. Live grip estimate (tyre temperature, wear, wetness, hydroplaning, off-road dirt)
   f64 g_sum = 0.0, w_sum = 0.0;
   for (int w = 0; w < WHEELS; w++) {
     if (c.wheel[w].touching > 0.5 && c.wheel[w].load > 50.0) {
@@ -537,64 +585,93 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       w_sum += lw;
     }
   }
-  f64 grip_inst = (w_sum > 100.0) ? (g_sum / w_sum) / max(0.3, f.grip) : (1.0 - 0.35 * clamp(sim_weather.wet, 0.0, 1.0));
-  // If wet track, ensure grip_inst respects wet drop immediately on lap 1
-  grip_inst = min(grip_inst, 1.05 - 0.30 * clamp(sim_weather.wet, 0.0, 1.0));
-  grip_inst = clamp(grip_inst, 0.32, 1.08);
-  st.grip_est = mix(st.grip_est, grip_inst, 0.04);
+  f64 wet_now = clamp(sim_weather.wet, 0.0, 1.0);
+  f64 grip_inst = (w_sum > 100.0) ? (g_sum / w_sum) / max(0.3, f.grip) : (1.0 - 0.40 * wet_now);
+  grip_inst = clamp(grip_inst, 0.14, 1.08);
+  if (st.tick <= 2) {
+    st.grip_est = grip_inst;
+  } else {
+    // Drop quickly when grip falls (wet hydroplaning, cold tyres, wear), recover gradually
+    f64 alpha_g = (grip_inst < st.grip_est) ? 0.12 : 0.025;
+    st.grip_est = mix(st.grip_est, grip_inst, alpha_g);
+  }
 
   // 3. Stuck / spun detection & self-recovery (reverse gear + look before rejoining)
   bool pit_stop_hold = (inputs[slot].speed_limit > 0.0 && inputs[slot].speed_limit < 0.5);
   if (st.recovery_phase == 0) {
-    bool facing_wrong = (cos(head_diff) < -0.35 && v < 6.0 && st.launch_timer > 3.0);
-    if (!pit_stop_hold && st.launch_timer > 3.0 && v < 1.3) st.stuck_timer += dt;
+    bool facing_wrong = (cos(head_diff) < -0.35 && v < 8.0 && st.launch_timer > 0.6);
+    if (!pit_stop_hold && st.launch_timer > 2.5 && v < 1.3) st.stuck_timer += dt;
     else st.stuck_timer = max(0.0, st.stuck_timer - 2.0 * dt);
 
-    if (st.stuck_timer > 1.8 || facing_wrong) {
+    if (st.stuck_timer > 1.5 || facing_wrong) {
       st.recovery_phase = 1;
-      st.recovery_timer = 1.4;
+      st.recovery_timer = 1.7;
       st.stuck_timer = 0.0;
     }
   }
 
   if (st.recovery_phase > 0) {
-    // Check if an oncoming car is close behind before reversing/crossing track
+    // Look before driving on / crossing track: check oncoming cars behind within 70 m
     bool traffic_close = false;
     for (int j = 0; j < CARS; j++) {
       if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
+      if (abs(cars[j].pos.z - c.pos.z) > 4.5) continue;
       f64 ds = wrap_s(cars[j].line_s - c.line_s, g_trk.length_corridor);
-      if (ds < 0.0 && ds > -35.0 && cars[j].speed > 12.0) {
-        f64 dist2 = sq(cars[j].pos.x - c.pos.x) + sq(cars[j].pos.y - c.pos.y);
-        if (dist2 < 900.0) { traffic_close = true; break; }
+      if (ds < -1.5 && ds > -70.0 && cars[j].speed > 10.0) {
+        f64 tta = (-ds) / max(1.0, cars[j].speed);
+        f64 lat_gap = abs(cars[j].line_side - c.line_side);
+        if (tta < 2.6 && (lat_gap < 6.0 || abs(ey) > 3.0)) {
+          traffic_close = true;
+          break;
+        }
       }
     }
-    st.recovery_timer -= dt;
+    // Pause manoeuvre timer while politely holding for oncoming traffic to pass
+    if (!traffic_close) st.recovery_timer -= dt;
+    f64 rpm_n = c.rpm / max(1000.0, c.rpm_max);
+    // Smooth bite-point clutch so engine never stalls during 3-point recovery!
+    auto rec_clutch = [&](f64 thr_cmd) {
+      if (traffic_close) return 1.0;
+      if (c.shifting < -0.5 || c.shifting > 0.5) return 1.0;
+      f64 bite = smooth(0.32, 0.52, rpm_n) * smooth(0.05, 0.25, thr_cmd);
+      f64 catchup = smooth(3.0, 8.0, v);
+      return 1.0 - max(bite, catchup);
+    };
     if (st.recovery_phase == 1) {
-      // Reverse away from wall / turn nose toward track heading
-      f64 steer_rev = (ey > 0.0) ? +0.85 : -0.85; // reversing with +steer swings nose right (toward center if ey > 0)
-      if (cos(head_diff) < 0.0) steer_rev = (head_diff > 0.0) ? -0.9 : +0.9;
+      // Reverse away from wall / swing nose toward forward track direction
+      f64 steer_rev = (ey > 0.0) ? +0.90 : -0.90;
+      if (cos(head_diff) < 0.0) steer_rev = (head_diff > 0.0) ? -0.95 : +0.95;
+      f64 thr_rec = (c.off_road >= 2.5) ? 0.72 : 0.60;
+      f64 max_s = 0.0;
+      for (int w = 0; w < WHEELS; w++) max_s = max(max_s, abs(c.wheel[w].slip_ratio));
+      if (max_s > 0.22) thr_rec *= max(0.35, 1.0 - (max_s - 0.22) * 1.4);
+      if (v > 6.5) thr_rec = 0.0;
       out.gear = -1.0;
       out.steer = clamp(steer_rev, -1.0, 1.0);
-      out.brake = traffic_close ? 0.8 : 0.0;
-      out.throttle = traffic_close ? 0.0 : (c.off_road >= 2.5 ? 0.85 : 0.45);
-      out.clutch = (v < 4.0 && c.rpm < 0.35 * c.rpm_max) ? 0.45 : 0.0;
-      if (c.shifting < -0.5 || c.shifting > 0.5) out.clutch = 1.0;
-      if (st.recovery_timer <= 0.0 || (cos(head_diff) > 0.5 && abs(ey) < 4.0)) {
+      out.brake = traffic_close ? 0.85 : 0.0;
+      out.throttle = traffic_close ? 0.0 : thr_rec;
+      out.clutch = rec_clutch(out.throttle);
+      if (!traffic_close && (st.recovery_timer <= 0.0 || (cos(head_diff) > 0.35 && abs(ey) < 5.5))) {
         st.recovery_phase = 2;
-        st.recovery_timer = 1.6;
+        st.recovery_timer = 2.6;
       }
       st.steer_prev = out.steer;
       st.clutch_prev = out.clutch;
       return;
     } else {
-      // Forward straighten onto track
+      // Forward straighten back toward track centerline
+      f64 aim_ang = clamp(-ey * 0.10, -0.75, 0.75);
+      f64 err_ang = wrap_pi(psi_p_now + aim_ang - car_heading);
+      f64 thr_rec = (c.off_road >= 2.5) ? 0.75 : 0.65;
+      f64 max_s = 0.0;
+      for (int w = 0; w < WHEELS; w++) max_s = max(max_s, abs(c.wheel[w].slip_ratio));
+      if (max_s > 0.22) thr_rec *= max(0.35, 1.0 - (max_s - 0.22) * 1.4);
       out.gear = 1.0;
-      out.steer = clamp(head_diff * 1.4, -1.0, 1.0);
-      out.brake = traffic_close ? 0.7 : 0.0;
-      out.throttle = traffic_close ? 0.0 : (c.off_road >= 2.5 ? 0.90 : 0.55);
-      out.clutch = (c.rpm < 0.38 * c.rpm_max && v < 6.0) ? 0.45 : 0.0;
-      if (c.shifting < -0.5 || c.shifting > 0.5) out.clutch = 1.0;
-      if (st.recovery_timer <= 0.0 || (cos(head_diff) > 0.82 && v > 8.0)) {
+      out.steer = clamp(err_ang * 1.6, -1.0, 1.0);
+      out.brake = traffic_close ? 0.80 : 0.0;
+      out.throttle = traffic_close ? 0.0 : thr_rec;
+      out.clutch = rec_clutch(out.throttle);
+      if (!traffic_close && (st.recovery_timer <= 0.0 || (cos(head_diff) > 0.82 && abs(ey) < 5.5 && v > 5.5))) {
         st.recovery_phase = 0;
         st.gear_cmd = 1;
       }
@@ -604,122 +681,179 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
   }
 
-  // 4. Multi-car traffic, slipstream, overtaking & side-by-side etiquette
+  // 4. Multi-car traffic, slipstream, overtaking, side-by-side etiquette & obstacle avoidance
   const f64 half_w = 0.5 * max(1.4, f.width);
-  const f64 limL = max(0.0, clrL + kerbL - half_w - 0.15);
-  const f64 limR = max(0.0, clrR + kerbR - half_w - 0.15);
+  const f64 limL = max(0.0, clrL - half_w - 0.45);
+  const f64 limR = max(0.0, clrR - half_w - 0.45);
   // Strict bounds that never cross into grass/gravel or walls even when overtaking
-  const f64 passLimL = min(limL, max(0.0, g_trk.p[st.seg].wallL - half_w - 0.55));
-  const f64 passLimR = min(limR, max(0.0, g_trk.p[st.seg].wallR - half_w - 0.55));
+  const f64 passLimL = min(limL, max(0.0, g_trk.p[st.seg].wallL - half_w - 0.65));
+  const f64 passLimR = min(limR, max(0.0, g_trk.p[st.seg].wallR - half_w - 0.65));
 
   f64 v_traffic = 1e9;
   f64 desired_side = 0.0;
+  bool emergency_evade = false;
 
   if (abs(inputs[slot].side) > 1e-4) {
     // External commanded lateral offset overrides tactical offset (relative to disc line -> convert to racing line)
     desired_side = clamp(inputs[slot].side - d_opt, -passLimR, passLimL);
   } else {
-    // Natural low-frequency wander for lower skill + slight deterministic straight bias to break trains
+    // Count active rivals to enable natural straight-line lateral spread (breaks single-file trains in races)
+    int n_rivals = 0;
+    for (int j = 0; j < CARS; j++) {
+      if (j != slot && inputs[j].mode != 0 && cars[j].mass >= 10.0) n_rivals++;
+    }
     st.wander_phase += dt * (0.55 + 0.25 * (1.0 - skill));
     f64 wander = (1.0 - skill) * 0.38 * sin(st.wander_phase);
-    f64 corner_w = clamp(1.0 - abs(kappa_now) * 80.0, 0.0, 1.0); // fade style offset out in tight corners
-    desired_side = clamp(wander + st.style_side * corner_w, -passLimR, passLimL);
+    f64 tx_sp, ty_sp, k_sp, vp_sp;
+    sample_race_line(rs + clamp(v * 2.0, 50.0, 120.0), st.seg, tx_sp, ty_sp, k_sp, vp_sp, cp);
+    f64 straight_w = clamp(1.0 - max(abs(kappa_now), abs(k_sp)) * 200.0, 0.0, 1.0);
+    f64 race_spread = (n_rivals > 0) ? (st.style_side * 1.9 * straight_w) : (0.0);
+    desired_side = clamp(wander + race_spread, -passLimR, passLimL);
 
-    // Keep grid lane smoothly during first 1.5 s of standing start to prevent launch swerves
-    if (st.launch_timer < 1.8) {
-      f64 hold_w = 1.0 - smooth(0.4, 1.8, st.launch_timer);
+    // Hold grid lane smoothly during launch so 2x12 standing starts don't cross into neighbors
+    if (st.launch_timer < 2.2) {
+      f64 hold_w = 1.0 - smooth(0.6, 2.2, st.launch_timer);
       desired_side = mix(desired_side, clamp(ey, -passLimR, passLimL), hold_w);
     }
 
-    // Scan active neighbors
-    f64 closest_ahead_ds = 1e9;
-    int closest_ahead = -1;
-    f64 ahead_dn = 0.0, ahead_v = 0.0, ahead_n = 0.0;
-    bool overlap_L = false, overlap_R = false;
-    f64 clampL = passLimL, clampR = -passLimR;
-
     const f64 L_trk = g_trk.length_corridor;
     const f64 my_n = ey; // offset from racing line (+ left)
+    const f64 my_len = max(4.3, f.length);
+    const f64 my_wid = max(1.85, f.width);
+
+    // Precompute relative curvilinear/local coordinates for active cars within [-20, +165] m
+    struct NearCar {
+      int idx;
+      f64 s_loc;
+      f64 n_rel;
+      f64 oc_n;
+      f64 speed;
+      f64 ax;
+      f64 eff_w; // combined lateral clearance half-sum (accounts for sideways/spun cars!)
+      f64 o_len;
+    };
+    NearCar near[CARS];
+    int n_near = 0;
+
+    f64 closest_block_ds = 1e9;
+    int blocker_k = -1;
+    bool overlap_L = false, overlap_R = false;
+    f64 clampL = passLimL, clampR = -passLimR;
 
     for (int j = 0; j < CARS; j++) {
       if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
       const SimCarState &oc = cars[j];
-      if (abs(oc.pos.z - c.pos.z) > 4.5) continue;
+      if (abs(oc.pos.z - c.pos.z) > 4.8) continue;
 
       f64 ds = wrap_s(oc.line_s - c.line_s, L_trk);
-      if (ds < -18.0 || ds > 90.0) continue;
+      if (ds < -20.0 || ds > 165.0) continue;
 
-      // Approximate other car's offset relative to our racing line
-      // At close range, use exact 2D projection onto our local tangent/normal!
-      f64 dx = oc.pos.x - c.pos.x, dy = oc.pos.y - c.pos.y;
-      f64 s_loc = dx * tx_now + dy * ty_now;
-      f64 n_rel = dx * (-ty_now) + dy * tx_now; // + means other car is to OUR left
-      f64 oc_n = my_n + n_rel;
-      f64 o_len = max(4.3, f.length);
-      f64 o_wid = max(1.9, f.width);
+      f64 s_loc, n_rel, oc_n;
+      if (abs(ds) <= 20.0) {
+        // Close range: exact 2D local projection handles side-by-side & sideways cars accurately
+        f64 dx = oc.pos.x - c.pos.x, dy = oc.pos.y - c.pos.y;
+        s_loc = dx * tx_now + dy * ty_now;
+        n_rel = dx * (-ty_now) + dy * tx_now;
+        oc_n = my_n + n_rel;
+      } else {
+        // Medium/long range: curvilinear coordinates follow corners cleanly around the track
+        s_loc = ds;
+        int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+        if (j_seg < 0) j_seg = 0;
+        if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
+        oc_n = oc.line_side - g_trk.p[j_seg].d_opt;
+        n_rel = oc_n - my_n;
+      }
 
-      // Side-by-side overlap etiquette: leave a full car's width!
-      if (abs(s_loc) < o_len + 1.8) {
-        if (n_rel > 0.0 && n_rel < o_wid + 3.0) {
+      // Compute effective lateral footprint of the other car (expands if spun sideways across the road!)
+      f64 o_wid = g_car[j].valid ? max(1.8, g_car[j].f.width) : 2.0;
+      f64 o_len = g_car[j].valid ? max(4.3, g_car[j].f.length) : 4.6;
+      M3 om = axes(oc.q);
+      int o_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+      if (o_seg < 0 || o_seg >= g_trk.n) o_seg = st.seg;
+      f64 cos_o = abs(om.x.x * g_trk.p[o_seg].tx + om.x.y * g_trk.p[o_seg].ty);
+      f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
+      f64 o_proj_w = o_wid * cos_o + o_len * sin_o;
+      f64 eff_w = 0.5 * (my_wid + o_proj_w);
+
+      near[n_near] = { j, s_loc, n_rel, oc_n, oc.speed, oc.accel.x, eff_w, o_len };
+
+      // Side-by-side overlap etiquette: always leave a full car's width plus safety margin
+      if (abs(s_loc) < 0.5 * (my_len + o_len) + 2.0) {
+        if (n_rel > 0.0 && n_rel < eff_w + 3.2) {
           overlap_L = true;
-          clampL = min(clampL, oc_n - (o_wid + 0.65));
-        } else if (n_rel <= 0.0 && n_rel > -(o_wid + 3.0)) {
+          clampL = min(clampL, oc_n - (eff_w + 0.72));
+        } else if (n_rel <= 0.0 && n_rel > -(eff_w + 3.2)) {
           overlap_R = true;
-          clampR = max(clampR, oc_n + (o_wid + 0.65));
+          clampR = max(clampR, oc_n + (eff_w + 0.72));
         }
       }
 
-      // Car ahead in longitudinal corridor
-      if (s_loc > 1.5 && s_loc < 85.0) {
-        if (s_loc < closest_ahead_ds && abs(n_rel) < o_wid + 2.8) {
-          closest_ahead_ds = s_loc;
-          closest_ahead = j;
-          ahead_dn = n_rel;
-          ahead_v = oc.speed;
-          ahead_n = oc_n;
+      // Closest car actually blocking our lane ahead (never masked by a car safely alongside!)
+      if (s_loc > 0.5 * my_len && s_loc < 155.0) {
+        bool slow_obs = (oc.speed < max(8.0, 0.55 * v));
+        f64 lane_tol = slow_obs ? (eff_w + 1.05) : (eff_w + 0.65);
+        if (abs(n_rel) < lane_tol && s_loc < closest_block_ds) {
+          closest_block_ds = s_loc;
+          blocker_k = n_near;
         }
       }
+      n_near++;
     }
 
-    if (closest_ahead >= 0) {
-      f64 o_wid = max(1.9, f.width);
-      f64 o_len = max(4.3, f.length);
-      f64 closing = v - ahead_v;
-      bool slow_obstacle = (ahead_v < max(6.0, 0.55 * v)) || (closing > 8.0);
-      bool want_pass = slow_obstacle || (closing > 1.0 && closest_ahead_ds < 32.0) || (closest_ahead_ds < 16.0);
+    // Slight corner-speed prudence when running genuinely side-by-side into a high-g bend
+    f64 ay_now_est = abs(kappa_now) * v * v;
+    f64 ay_avail_est = cp.mu_lat * st.grip_est * (G_ACC + cp.k_df * v * v);
+    if ((overlap_L || overlap_R) && (ay_now_est > 0.45 * ay_avail_est || abs(kappa_now) > 0.010) && v > 20.0) {
+      f64 tx_c, ty_c, k_c_tmp, vp_c;
+      sample_race_line(rs + 10.0, st.seg, tx_c, ty_c, k_c_tmp, vp_c, cp);
+      v_traffic = min(v_traffic, vp_c * 0.94);
+    }
 
-      // Slipstream approach on straight if 16..42 m behind a normal racing car
-      if (!slow_obstacle && closest_ahead_ds > 15.0 && closest_ahead_ds < 42.0 && abs(kappa_now) < 0.005) {
-        desired_side = clamp(ahead_n, -passLimR, passLimL);
-      } else if (want_pass) {
-        f64 candL = ahead_n + (o_wid + 1.05);
-        f64 candR = ahead_n - (o_wid + 1.05);
-        bool okL = !overlap_L && (candL <= passLimL);
-        bool okR = !overlap_R && (candR >= -passLimR);
+    if (blocker_k >= 0) {
+      const NearCar &bl = near[blocker_k];
+      f64 closing = v - bl.speed;
+      bool slow_obstacle = (bl.speed < max(8.0, 0.55 * v)) || (closing > 7.5);
+      bool want_pass = slow_obstacle || (closing > 0.6 && bl.s_loc < 38.0) || (bl.s_loc < 20.0);
 
-        // Check if any third car blocks candL or candR
-        for (int k = 0; k < CARS; k++) {
-          if (k == slot || k == closest_ahead || inputs[k].mode == 0 || cars[k].mass < 10.0) continue;
-          f64 dx = cars[k].pos.x - c.pos.x, dy = cars[k].pos.y - c.pos.y;
-          f64 sl = dx * tx_now + dy * ty_now;
-          if (sl > -8.0 && sl < closest_ahead_ds + 18.0) {
-            f64 kn = my_n + dx * (-ty_now) + dy * tx_now;
-            if (abs(kn - candL) < o_wid + 0.55) okL = false;
-            if (abs(kn - candR) < o_wid + 0.55) okR = false;
+      // Slipstream behind a normal-speed racing car at 18..48 m on a straight
+      f64 tx_up, ty_up, k_up, vp_up;
+      sample_race_line(rs + clamp(v * 1.6, 25.0, 110.0), st.seg, tx_up, ty_up, k_up, vp_up, cp);
+      // Do not initiate a new pass in a high-g corner (lateral demand > 48% of grip at current speed)
+      f64 ay_demand = max(abs(kappa_now), abs(k_up)) * v * v;
+      f64 ay_avail = cp.mu_lat * st.grip_est * (G_ACC + cp.k_df * v * v);
+      bool high_g_corner = (!slow_obstacle && (ay_demand > 0.48 * ay_avail || abs(kappa_now) > 0.012 || abs(k_up) > 0.016) && bl.s_loc > 6.0);
+      if (!slow_obstacle && bl.s_loc > 18.0 && bl.s_loc < 48.0 && closing < 3.5 && ay_demand < 0.30 * ay_avail) {
+        desired_side = clamp(bl.oc_n, -passLimR, passLimL);
+      } else if (want_pass && !high_g_corner) {
+        if (slow_obstacle && bl.s_loc < 145.0) emergency_evade = true;
+        f64 pass_gap = bl.eff_w + (slow_obstacle ? 1.55 : 1.05);
+        f64 candL = bl.oc_n + pass_gap;
+        f64 candR = bl.oc_n - pass_gap;
+        f64 limL_use = slow_obstacle ? (passLimL + kerbL + 0.70) : passLimL;
+        f64 limR_use = slow_obstacle ? (passLimR + kerbR + 0.70) : passLimR;
+        bool okL = !overlap_L && (candL <= limL_use);
+        bool okR = !overlap_R && (candR >= -limR_use);
+
+        // Verify no third car blocks candL or candR
+        for (int k = 0; k < n_near; k++) {
+          if (k == blocker_k) continue;
+          const NearCar &nk = near[k];
+          if (nk.s_loc > -8.0 && nk.s_loc < bl.s_loc + 20.0) {
+            if (abs(nk.oc_n - candL) < nk.eff_w + 0.55) okL = false;
+            if (abs(nk.oc_n - candR) < nk.eff_w + 0.55) okR = false;
           }
         }
 
-        // Choose side with hysteresis (prefer inside of upcoming turn, or wider gap for obstacle)
+        // Choose passing side with hysteresis
         if (st.overtake_timer <= 0.0 || (st.overtake_side > 0 && !okL) || (st.overtake_side < 0 && !okR)) {
-          f64 tx_up, ty_up, k_up, vp_up;
-          sample_race_line(rs + clamp(v * 2.2, 40.0, 140.0), st.seg, tx_up, ty_up, k_up, vp_up, cp);
           if (okL && okR) {
             if (slow_obstacle) {
-              st.overtake_side = (passLimL - candL > candR + passLimR) ? +1 : -1;
+              st.overtake_side = (limL_use - candL > candR + limR_use) ? +1 : -1;
+            } else if (abs(k_up) > 0.004) {
+              st.overtake_side = (k_up > 0.0) ? +1 : -1; // prefer inside of upcoming corner
             } else {
-              // Prefer inside of next corner if appreciable curvature, else side we are already nearer
-              if (abs(k_up) > 0.004) st.overtake_side = (k_up > 0.0) ? +1 : -1;
-              else st.overtake_side = (ahead_dn <= 0.0) ? +1 : -1;
+              st.overtake_side = (bl.n_rel <= 0.0) ? +1 : -1;
             }
           } else if (okL) {
             st.overtake_side = +1;
@@ -728,21 +862,11 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
           } else {
             st.overtake_side = 0;
           }
-          if (st.overtake_side != 0) st.overtake_timer = 1.4;
+          if (st.overtake_side != 0) st.overtake_timer = 1.6;
         }
 
-        if (st.overtake_side > 0 && okL) desired_side = clamp(candL, -passLimR, passLimL);
-        else if (st.overtake_side < 0 && okR) desired_side = clamp(candR, -passLimR, passLimL);
-      }
-
-      // Collision-avoidance braking ceiling if obstacle still overlaps our current or target corridor
-      bool in_path = (abs(ahead_dn) < o_wid + 0.45) && (abs(ahead_n - desired_side) < o_wid + 0.35 || closest_ahead_ds < o_len + 5.0);
-      if (in_path) {
-        f64 d_buf = 2.0 + 0.18 * v;
-        f64 gap = max(0.0, closest_ahead_ds - o_len - d_buf);
-        f64 a_safe = max(4.0, 0.78 * cp.mu_brk * st.grip_est * G_ACC);
-        v_traffic = min(v_traffic, sqrt(max(0.0, ahead_v * ahead_v + 2.0 * a_safe * gap)));
-        if (closest_ahead_ds < o_len + 2.0 && abs(ahead_dn) < o_wid + 0.25) v_traffic = min(v_traffic, max(0.0, ahead_v - 3.0));
+        if (st.overtake_side > 0 && okL) desired_side = clamp(candL, -limR_use, limL_use);
+        else if (st.overtake_side < 0 && okR) desired_side = clamp(candR, -limR_use, limL_use);
       }
     } else {
       if (st.overtake_timer <= 0.0) st.overtake_side = 0;
@@ -751,10 +875,55 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     // Apply side-by-side safety clamps
     if (clampR <= clampL) desired_side = clamp(desired_side, clampR, clampL);
     else desired_side = clamp(0.5 * (clampL + clampR), -passLimR, passLimL);
+
+    // Safe rejoin after off-road excursion or spin: stay near the road edge until fast oncoming traffic passes!
+    if ((c.off_road >= 1.0 || (v < 15.0 && st.launch_timer > 6.0 && abs(ey) > 1.8)) && n_rivals > 0) {
+      bool fast_behind = false;
+      for (int j = 0; j < CARS; j++) {
+        if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
+        f64 ds = wrap_s(cars[j].line_s - c.line_s, L_trk);
+        if (ds < -1.0 && ds > -65.0 && cars[j].speed > v + 9.0) { fast_behind = true; break; }
+      }
+      if (fast_behind) {
+        if (ey > 0.0) desired_side = max(desired_side, passLimL);
+        else desired_side = min(desired_side, -passLimR);
+      }
+    }
+
+    // Universal collision-avoidance braking check across ALL cars ahead (never blindsided by a 2nd car!)
+    f64 a_safe_base = max(4.0, 0.72 * cp.mu_brk * st.grip_est * st.brk_eff_est * G_ACC);
+    f64 t1_extra = (st.launch_timer < 16.0) ? 3.2 : 0.0; // extra T1 opening-lap accordion cushion
+    for (int k = 0; k < n_near; k++) {
+      const NearCar &nk = near[k];
+      if (nk.s_loc <= 0.5 * my_len || nk.s_loc > 155.0) continue;
+      bool in_cur_lane = (abs(nk.n_rel) < nk.eff_w + 0.50);
+      bool in_tgt_lane = (abs(nk.oc_n - desired_side) < nk.eff_w + 0.45);
+      // React to brake lights of the car ahead (decelerating car will be slower 0.4 s from now)
+      f64 v_ahead_eff = max(0.0, nk.speed + min(0.0, nk.ax) * 0.40);
+      f64 dv_close = max(0.0, v - v_ahead_eff);
+      f64 clear_dist = 0.5 * (my_len + nk.o_len) + 3.5 + 0.20 * dv_close;
+      // Check if we can actually clear laterally before reaching a much slower/stopped car
+      bool cant_clear_lat = false;
+      if (in_cur_lane && dv_close > 5.0) {
+        f64 t_reach = max(0.05, (nk.s_loc - 0.5 * (my_len + nk.o_len)) / dv_close);
+        f64 lat_need = max(0.0, (nk.eff_w + 0.70) - abs(nk.n_rel));
+        if (lat_need / 3.0 > t_reach * 0.85) cant_clear_lat = true;
+      }
+      bool in_path = in_tgt_lane || (in_cur_lane && (nk.s_loc < clear_dist || cant_clear_lat));
+      if (in_path) {
+        f64 d_buf = 2.4 + 0.20 * v + t1_extra;
+        f64 gap = max(0.0, nk.s_loc - 0.5 * (my_len + nk.o_len) - d_buf);
+        f64 v_allow = sqrt(max(0.0, v_ahead_eff * v_ahead_eff + 2.0 * a_safe_base * gap));
+        if (nk.s_loc < 0.5 * (my_len + nk.o_len) + 2.5 && in_cur_lane) {
+          v_allow = min(v_allow, max(0.0, v_ahead_eff - 3.0));
+        }
+        v_traffic = min(v_traffic, v_allow);
+      }
+    }
   }
 
-  // Smooth lateral target so lane changes never jerk steering
-  f64 max_lat_v = (v > 15.0) ? 3.2 : 2.0;
+  // Smooth lateral target so lane changes never jerk steering (faster when evading a sudden obstacle)
+  f64 max_lat_v = emergency_evade ? 6.5 : ((v > 15.0) ? 3.4 : 2.0);
   f64 ds_side = clamp(desired_side - st.side_target, -max_lat_v * dt, max_lat_v * dt);
   st.side_target += ds_side;
 
@@ -786,12 +955,22 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   // Feedforward (road wheel angle -> normalized steering wheel)
   f64 delta_ff = (1.0 - 0.85 * slide_fade) * (f.wheelbase * kappa_prev + st.kus_est * kappa_prev * v * v) / lock_rad;
 
+  // Gently adapt understeer gradient online during clean steady cornering (works for all 46 cars!)
+  if (v > 14.0 && abs(c.accel.y) > 4.0 && beta_abs < 0.07 && c.off_road < 0.5 && abs(kappa_now) > 0.003) {
+    f64 road_st = 0.5 * (c.wheel[0].steer + c.wheel[1].steer);
+    f64 cur_k = c.omega_own.z / max(5.0, vx);
+    f64 kus_obs = (road_st - f.wheelbase * cur_k) / (c.accel.y + (c.accel.y >= 0.0 ? 0.5 : -0.5));
+    if (kus_obs > -0.002 && kus_obs < 0.012) {
+      st.kus_est = mix(st.kus_est, clamp(kus_obs, 0.0, 0.008), 0.004);
+    }
+  }
+
   // Feedback (Stanley cross-track + heading + analytical lateral-velocity damping)
-  f64 k_psi = 1.25 * track_w;
-  f64 k_c   = 0.95 * track_w;
-  f64 k_e   = 2.2;
-  f64 k_d   = 0.036;
-  f64 delta_fb = k_psi * e_psi - k_c * atan2(k_e * e_y, v + 6.5) - k_d * edot_y;
+  f64 k_psi = 1.40 * track_w;
+  f64 k_c   = 1.30 * track_w;
+  f64 k_e   = 4.8;
+  f64 k_d   = 0.046;
+  f64 delta_fb = k_psi * e_psi - k_c * atan2(k_e * e_y, v + 5.5) - k_d * edot_y;
 
   // Goh-Gerdes road-wheel countersteer:
   // Front slip alpha_f = delta_wheel - beta - a*r/vx. To neutralize & catch oversteer, road wheel must turn
@@ -807,9 +986,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
   f64 steer_raw = clamp(delta_ff + delta_fb + delta_catch, -1.0, 1.0);
   // Exact geometric front-slip cap: alpha_f = delta_wheel - beta - a*r/vx -> keep |alpha_f| <= 0.24 rad (~13.8 deg)
-  if (!catching && vx > 10.0) {
+  if (!catching && vx > 5.0) {
     f64 base_w = beta + (0.5 * f.wheelbase) * c.omega_own.z / vx;
-    f64 max_a = 0.24;
+    f64 max_a = (c.off_road >= 2.5) ? 0.28 : 0.24;
     f64 lo = (base_w - max_a) / lock_rad;
     f64 hi = (base_w + max_a) / lock_rad;
     steer_raw = clamp(steer_raw, max(-1.0, lo), min(1.0, hi));
@@ -821,76 +1000,117 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
   // 6. Longitudinal target speed, GGV feedforward braking & pedal modulation (zero ABS / TC flags)
   f64 pace_skill = (0.82 + 0.18 * skill) * (1.0 + st.style_pace * (1.0 - 0.5 * skill));
-  f64 grip_speed_fac = sqrt(clamp(st.grip_est, 0.32, 1.06));
-  f64 v_scale = grip_speed_fac * pace_skill;
+  f64 grip_speed_fac = sqrt(clamp(st.grip_est, 0.14, 1.06));
+  // Extra hydroplaning caution in standing water (especially on slicks / low grip)
+  if (wet_now > 0.25) {
+    grip_speed_fac *= (1.0 - 0.055 * wet_now);
+    if (st.grip_est < 0.55) grip_speed_fac *= clamp(0.84 + 0.28 * st.grip_est, 0.85, 1.0);
+  }
+  // Account for extra race fuel mass, dirty-air downforce loss (draught), and tighter off-line corner radius
+  f64 mass_fac = sqrt(clamp(cp.mass_ref / max(100.0, c.mass), 0.92, 1.01));
+  f64 offline_m = max(abs(ey), abs(st.side_target));
+  f64 corner_urg = smooth(0.003, 0.015, abs(kappa_now) + abs(kappa_prev));
+  f64 offline_fac = 1.0 - clamp((offline_m - 0.9) * 0.036, 0.0, 0.15) * corner_urg;
+  f64 draught_fac = 1.0 - 0.055 * clamp(c.draught, 0.0, 1.0) * smooth(25.0, 65.0, v) * corner_urg;
+  f64 v_scale = grip_speed_fac * pace_skill * mass_fac * offline_fac * draught_fac;
 
   f64 tx_t, ty_t, k_t, vp_now, vp_nxt;
   sample_race_line(rs, st.seg, tx_t, ty_t, k_t, vp_now, cp);
-  f64 d_ff = clamp(v * 0.28, 6.0, 22.0);
+  f64 d_ff = clamp(v * 0.22, 5.0, 18.0);
   sample_race_line(rs + d_ff, st.seg, tx_t, ty_t, k_t, vp_nxt, cp);
   f64 v_now_tgt = vp_now * v_scale;
   f64 v_nxt_tgt = vp_nxt * v_scale;
   // Direct feedforward longitudinal acceleration of the precomputed GGV profile
   f64 a_ff_ggv = (v_nxt_tgt * v_nxt_tgt - v_now_tgt * v_now_tgt) / (2.0 * d_ff);
 
-  // Additional dense lookahead braking check (for lower-skill earlier braking, wet/cold tyres, or overspeed)
+  // Additional dense lookahead braking check (for lower-skill earlier braking, wet/cold tyres, brake bias/fade, or overspeed)
   f64 brk_skill = 0.72 + 0.28 * skill;
-  f64 a_brk_eff = max(3.5, cp.mu_brk * st.grip_est * brk_skill * (G_ACC + cp.k_df * v * v));
-  f64 a_drag = cp.k_d * v * v + 0.017 * (G_ACC + cp.k_df * v * v) + G_ACC * g_trk.p[st.seg].slope;
-  f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.12);
+  f64 k_df_live = cp.k_df * (1.0 - 0.28 * clamp(c.draught, 0.0, 1.0));
+  f64 az_now = G_ACC + k_df_live * v * v;
+  f64 ls_now = clamp(1.0 - 0.195 * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
+  f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
+  f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
+  f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);
   f64 a_dec_look = 0.0;
 
-  static const f64 LOOK_D[12] = {10.0, 20.0, 34.0, 50.0, 70.0, 95.0, 125.0, 160.0, 200.0, 245.0, 295.0, 350.0};
-  for (int m = 0; m < 12; m++) {
+  static const f64 LOOK_D[14] = {10.0, 20.0, 32.0, 48.0, 68.0, 92.0, 120.0, 155.0, 195.0, 240.0, 290.0, 345.0, 410.0, 480.0};
+  for (int m = 0; m < 14; m++) {
     f64 d_ahead = LOOK_D[m];
-    if (d_ahead > max(40.0, v * v / max(6.0, 1.4 * a_brk_eff) + 30.0)) break;
+    if (d_ahead > max(45.0, v * v / max(2.5, 1.3 * a_brk_eff) + 35.0)) break;
     f64 vp_m;
     sample_race_line(rs + d_ahead, st.seg, tx_t, ty_t, k_t, vp_m, cp);
     f64 v_tgt = vp_m * v_scale;
     if (v_tgt < v) {
       f64 dec_req = (v * v - v_tgt * v_tgt) / (2.0 * d_ahead);
       if (dec_req > a_dec_look) a_dec_look = dec_req;
-      f64 v_allow = sqrt(v_tgt * v_tgt + 2.0 * max(2.5, a_brk_eff + a_drag) * d_ahead);
+      f64 v_allow = sqrt(v_tgt * v_tgt + 2.0 * max(1.5, a_brk_eff + a_drag) * d_ahead);
       if (v_allow < v_ref) v_ref = v_allow;
     }
   }
 
-  // Slow down smoothly if car has wandered off-road
-  if (c.off_road >= 2.5) v_ref = min(v_ref, max(12.0, 0.55 * v_ref));
+  // Slow down smoothly if car has wandered off-road (already lift at 2 wheels off so we never blast into gravel walls!)
+  if (c.off_road >= 3.5) v_ref = min(v_ref, 9.5);
+  else if (c.off_road >= 2.5) v_ref = min(v_ref, max(11.0, 0.48 * v_ref));
+  else if (c.off_road >= 1.5) v_ref = min(v_ref, max(15.0, 0.72 * v_ref));
   if (inputs[slot].speed_limit > 0.1) v_ref = min(v_ref, max(0.0, inputs[slot].speed_limit - 0.35));
   v_ref = min(v_ref, v_traffic);
 
   // Combine GGV feedforward deceleration with crisp velocity feedback
   f64 dv = v_ref - v;
-  f64 a_cmd = dv * 3.0;
-  if (a_ff_ggv < -0.8 && dv < 1.5) a_cmd = min(a_cmd, a_ff_ggv + dv * 2.2);
-  if (a_dec_look > a_brk_eff + a_drag - 0.5) a_cmd = min(a_cmd, -a_dec_look * 1.05);
+  f64 a_cmd = dv * 3.2;
+  if (a_ff_ggv < -0.7 && dv < 1.8) a_cmd = min(a_cmd, a_ff_ggv + dv * 2.4);
+  if (a_dec_look > a_brk_eff + a_drag - 0.8) a_cmd = min(a_cmd, -a_dec_look * 1.08);
 
   f64 u_thr = 0.0, u_brk = 0.0;
-  f64 a_brk_hw = max(10.0, (f.brake / 0.335) / max(100.0, c.mass));
+  f64 r_w_est = (f.mass > 2500.0) ? 0.54 : 0.335;
+  f64 a_brk_hw = max(8.0, (f.brake / r_w_est) / max(100.0, c.mass));
   f64 a_lat_est = abs(kappa_now) * v * v;
-  if (a_cmd >= -a_drag - 0.30) {
+  if (a_cmd >= -a_drag - 0.25) {
     if (dv >= -0.35) {
-      u_thr = clamp(0.18 + dv * 0.65, 0.0, 1.0);
+      f64 thr_ff = 0.26 + max(0.0, a_ff_ggv) * 0.14;
+      u_thr = clamp(thr_ff + dv * 1.25, 0.0, 1.0);
       if (inputs[slot].speed_limit > 0.1 && dv < 0.2) u_thr = clamp(0.08 + dv * 0.35, 0.0, 0.45);
     } else if (a_lat_est > 5.0 && a_dec_look < 4.5) {
       // Gentle maintenance throttle in fast corners prevents 911 lift-off snap oversteer
       u_thr = 0.12;
     }
   } else {
+    // Feedforward brake pedal + closed-loop deceleration boost (compensates cold carbon discs, brake fade, or large truck tyres!)
     f64 a_brk_ped = max(0.0, (-a_cmd) - a_drag);
-    u_brk = clamp(a_brk_ped / a_brk_hw, 0.0, 1.0);
+    f64 u_ff = a_brk_ped / (0.76 * a_brk_hw) + max(0.0, -dv) * 0.10;
+    f64 dec_short = max(0.0, (-a_cmd) - (-c.accel.x) - 0.6);
+    u_brk = clamp(u_ff + dec_short * 0.075, 0.0, 1.0);
   }
 
-  // Driver threshold braking modulation (NO ABS flag: ease pedal as tyre approaches lockup)
+  // Driver threshold braking modulation (NO ABS flag): ignore lightly-loaded inside wheels (<14% of total load)
+  // so an unloaded inside tyre over a kerb never cuts braking, while protecting BOTH front and rear axles from lockup!
   if (u_brk > 0.03 && v > 3.0) {
+    f64 fz_tot = c.wheel[0].load + c.wheel[1].load + c.wheel[2].load + c.wheel[3].load;
+    f64 fz_min = 0.14 * fz_tot;
     f64 min_slip = 0.0;
     for (int w = 0; w < WHEELS; w++) {
-      if (c.wheel[w].touching > 0.5) min_slip = min(min_slip, c.wheel[w].slip_ratio);
+      if (c.wheel[w].touching > 0.5 && c.wheel[w].load >= fz_min) {
+        min_slip = min(min_slip, c.wheel[w].slip_ratio);
+      }
     }
-    if (min_slip < -0.10) {
-      f64 ease = clamp((-0.10 - min_slip) * 5.0, 0.0, 0.85);
+    if (min_slip < -0.11) {
+      f64 ease = clamp((-0.11 - min_slip) * 4.5, 0.0, 0.80);
       u_brk *= (1.0 - ease);
+      // Online braking-efficiency learning: if straight-line threshold braking locks early (e.g. rear-biased front-engine
+      // car like Viper, or fading/cold brakes), adapt st.brk_eff_est down so subsequent braking zones brake earlier!
+      if (v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
+        f64 actual_a_brk = max(2.0, (-c.accel.x) - a_drag);
+        f64 expected_a_brk = max(4.0, cp.mu_brk * ls_now * st.grip_est * az_now);
+        f64 ratio = clamp(actual_a_brk / expected_a_brk, 0.55, 1.02);
+        if (ratio < st.brk_eff_est) st.brk_eff_est = mix(st.brk_eff_est, ratio, 0.08);
+      }
+    } else if (u_brk > 0.55 && v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
+      // Only relax brk_eff_est upward if hard threshold braking actually achieves higher decel without locking
+      f64 actual_a_brk = max(0.0, (-c.accel.x) - a_drag);
+      f64 expected_a_brk = max(4.0, cp.mu_brk * ls_now * st.grip_est * az_now);
+      if (actual_a_brk > expected_a_brk * st.brk_eff_est * 0.96) {
+        st.brk_eff_est = mix(st.brk_eff_est, 1.0, 0.004);
+      }
     }
     // Bleed brake quickly if tail steps out so rear tyres immediately recover lateral grip
     if (beta_abs > 0.055) {
@@ -903,22 +1123,37 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     // Respect friction ellipse when near peak lateral load (prevents apex/exit understeer & snap oversteer)
     f64 ay_cap = max(5.0, cp.mu_lat * st.grip_est * (G_ACC + cp.k_df * v * v));
     f64 lat_use = abs(c.accel.y) / ay_cap;
-    if (lat_use > 0.80 && abs(steer_cmd) > 0.10) {
-      f64 cap_thr = mix(1.0, 0.32, clamp((lat_use - 0.80) / 0.25, 0.0, 1.0));
+    if (lat_use > 0.87 && abs(steer_cmd) > 0.10) {
+      f64 cap_thr = mix(1.0, 0.38, clamp((lat_use - 0.87) / 0.18, 0.0, 1.0));
       u_thr = min(u_thr, cap_thr);
     }
     f64 max_slip = 0.0;
     for (int w = 0; w < WHEELS; w++) {
       if (c.wheel[w].touching > 0.5) max_slip = max(max_slip, c.wheel[w].slip_ratio);
     }
-    if (max_slip > 0.09) {
-      f64 ease = clamp((max_slip - 0.09) * 5.0, 0.0, 0.80);
+    if (max_slip > 0.095) {
+      f64 ease = clamp((max_slip - 0.095) * 5.5, 0.0, 0.94);
       u_thr *= (1.0 - ease);
     }
     if (beta_abs > 0.075) {
       f64 trim = clamp((beta_abs - 0.075) * 5.0, 0.0, 0.80);
       u_thr = max(min(u_thr, 0.14), u_thr * (1.0 - trim));
     }
+  }
+
+  // Time-to-edge outside safeguard: only active when moving TOWARD the road edge (never brakes on straights!)
+  f64 edgeL = clrL + kerbL - ey - half_w;
+  f64 edgeR = clrR + kerbR + ey - half_w;
+  f64 t_edgeL = (edot_y > 0.20) ? (edgeL / edot_y) : 99.0;
+  f64 t_edgeR = (edot_y < -0.20) ? (edgeR / (-edot_y)) : 99.0;
+  bool driftL = (t_edgeL < 0.52 || (edgeL < 0.50 && edot_y > 0.12));
+  bool driftR = (t_edgeR < 0.52 || (edgeR < 0.50 && edot_y < -0.12));
+  if ((driftL || driftR) && v > 12.0 && c.off_road < 1.5) {
+    f64 em = driftL ? edgeL : edgeR;
+    f64 te = driftL ? t_edgeL : t_edgeR;
+    f64 urg = max(clamp((0.55 - em) / 0.55, 0.0, 1.0), clamp((0.52 - te) / 0.42, 0.0, 1.0));
+    u_thr *= (1.0 - 0.90 * urg);
+    if (em < 0.22 || te < 0.22) u_brk = max(u_brk, 0.26 * urg);
   }
 
   // Lower skill rolls onto throttle/brake slightly softer
@@ -931,13 +1166,15 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   // 7. Manual gear selection & smooth manual clutch (launch + shift lift / heel-and-toe blip)
   int cur_g = (int)(c.gear >= 0 ? floor(c.gear + 0.5) : ceil(c.gear - 0.5));
   int max_g = max(1, min(7, f.gears));
+  if (st.tick == 1 && cur_g >= 1) st.gear_cmd = cur_g;
   int want_g = cur_g;
 
   if (cur_g <= 0) {
     want_g = 1;
   } else if (st.shift_cd <= 0.0 && abs(c.shifting) < 0.1) {
     f64 v_up = (cur_g < max_g && f.up_speed[cur_g] > 2.0) ? f.up_speed[cur_g] : 1e9;
-    if (cur_g < max_g && u_thr > 0.25 && (v >= v_up * 0.995 || c.rpm >= 0.955 * c.rpm_max)) {
+    // Require actual road speed (never upshift on pure wheelspin in gravel/launch!)
+    if (cur_g < max_g && u_thr > 0.25 && v >= v_up * 0.80 && (v >= v_up * 0.992 || c.rpm >= 0.96 * c.rpm_max)) {
       want_g = cur_g + 1;
     } else if (cur_g > 1) {
       f64 v_dn_ref = (f.up_speed[cur_g - 1] > 2.0) ? f.up_speed[cur_g - 1] : 1e9;
@@ -954,7 +1191,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   if (want_g != cur_g && st.shift_cd <= 0.0) {
     st.gear_cmd = want_g;
     st.shift_cd = 0.24;
-  } else if (st.gear_cmd < 1) {
+  } else if (st.shift_cd <= 0.0 && abs(c.shifting) < 0.1) {
     st.gear_cmd = max(1, cur_g);
   }
   out.gear = (f64)st.gear_cmd;

@@ -21,6 +21,7 @@ struct SimDriverState {
   f64 stuck_timer;       // time spent near standstill after race start [s]
   f64 recovery_timer;    // countdown for active recovery manoeuvre [s]
   f64 grip_est;          // smoothed live tyre/surface grip scale (1 = nominal dry warm)
+  f64 brk_eff_est;       // adapted braking-efficiency scale (learns rear-bias limit / cold discs / fade)
   f64 kus_est;           // gently adapted understeer gradient [rad/(m/s^2)]
   f64 wander_phase;      // deterministic low-frequency apex imprecision phase (lower skill)
   f64 style_side;        // deterministic per-slot straight/entry lane bias [m]
