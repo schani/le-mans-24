@@ -40,6 +40,9 @@ struct SimTyreState {
   f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_camber, acc_dt, acc_dirt, acc_wear_mult;
   f64 acc_slip_speed, acc_touch_dt;     // step-averaged slip_speed & touching time for spike-free 120 Hz output
   V3  acc_normal, acc_contact;          // step-averaged road normal & contact point (world)
+  f64 show_slip_speed;                  // latched by sim_tyre_slow() for spike-free sim_tyre_show()
+  V3  show_normal, show_contact;
+  int show_valid;
   int area[4];                          // remembered ground area per enveloping cam (-1 none)
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho;                         // previous radial compression for vertical damping (m)

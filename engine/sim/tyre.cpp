@@ -1,65 +1,500 @@
-// Tyre force, transient deflection, enveloping, thermal, pressure, wear and flat-spots.
-// Initial compiling stub behind sim.h; full MF 6.1/6.2 + thermal implementation follows next.
+// Hybrid MF 6.1/6.2 + Bernard-Clover deflection ODE + 4-cam enveloping + 3-node thermal + wear/flat-spots.
 #include "tyre.h"
+
+namespace {
+
+static constexpr f64 P_ATM = 1.01325, T_KELVIN = 273.15, T_COLD_REF = 25.0;
+
+// Soft-ground quadratic plowing drag coefficient (N s^2 / m^2 per kN vertical load)
+static f64 plow_coef(int surf) {
+  switch (surf) {
+    case GRASS:       return 0.35;
+    case DEEP_GRASS:  return 0.80;
+    case GRAVEL:      return 2.20;
+    case DEEP_GRAVEL: return 3.80;
+    case DIRT:        return 0.60;
+    default:          return 0.0;
+  }
+}
+
+static f64 surface_wear_mult(int surf) {
+  switch (surf) {
+    case KERB:        return 1.1;
+    case GRASS:       return 1.1;
+    case DEEP_GRASS:  return 1.2;
+    case GRAVEL:      return 1.6;
+    case DEEP_GRAVEL: return 1.8;
+    case DIRT:        return 1.4;
+    default:          return 1.0;
+  }
+}
+
+static f64 sample_flatspot(const f64 flat[FLAT_BINS], f64 turned) {
+  const f64 x = turned * (FLAT_BINS / (2.0 * PI));
+  const f64 fl = floor(x);
+  const f64 f = x - fl;
+  int i0 = (int)((int64_t)fl & (FLAT_BINS - 1));
+  if (i0 < 0) i0 += FLAT_BINS;
+  const int i1 = (i0 + 1) & (FLAT_BINS - 1);
+  return mix(flat[i0], flat[i1], f);
+}
+
+static void add_flatspot(f64 flat[FLAT_BINS], f64 turned, f64 depth_add) {
+  const f64 x = turned * (FLAT_BINS / (2.0 * PI));
+  const f64 fl = floor(x);
+  const f64 f = x - fl;
+  int i0 = (int)((int64_t)fl & (FLAT_BINS - 1));
+  if (i0 < 0) i0 += FLAT_BINS;
+  const int i1 = (i0 + 1) & (FLAT_BINS - 1);
+  flat[i0] = min(0.0035, flat[i0] + depth_add * (1.0 - f));
+  flat[i1] = min(0.0035, flat[i1] + depth_add * f);
+}
+
+} // namespace
 
 void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
   t = {};
-  t.r0 = s.radius > 0 ? s.radius : 0.33;
-  t.r_rim = s.rim > 0 ? s.rim : 0.2286;
-  t.width = s.width > 0 ? s.width : 0.30;
-  t.fz0 = s.load > 0 ? s.load : 3500;
-  t.p0 = 2.0; t.p_cold = 1.5;
-  t.kz0 = 230000 * (s.stiffness > 0 ? s.stiffness : 1.0);
-  t.cz = 400;
-  t.pDx1 = 1.6 * (s.grip > 0 ? s.grip : 1.0);
-  t.pDy1 = 1.58 * (s.grip > 0 ? s.grip : 1.0);
-  t.T_opt = s.best_temp > 0 ? s.best_temp : 92.0;
-  t.m_corner = t.fz0 / GRAVITY;
+  t.r0    = s.radius > 0 ? s.radius : 0.340;
+  t.r_rim = s.rim    > 0 ? s.rim    : 0.2286;
+  t.width = s.width  > 0 ? s.width  : 0.325;
+  t.fz0   = s.load   > 0 ? s.load   : 4000.0;
+  const f64 grip_s  = s.grip      > 0 ? s.grip      : 1.0;
+  const f64 stiff_s = s.stiffness > 0 ? s.stiffness : 1.0;
+  const f64 hard    = clamp(s.hardness, 0.0, 1.0);
+
+  // Dimensional scaling relative to 1998 GT2 rear reference slick (0.340 m rad, 0.325 m width, 4000 N)
+  const f64 wr = t.width / 0.325;
+  const f64 lr = t.fz0   / 4000.0;
+  const f64 rr = t.r0    / 0.340;
+
+  t.p0 = 2.00; t.p_cold = 1.50;
+  t.kz0   = 245000.0 * pow(wr, 0.7) * pow(lr, 0.3) * stiff_s;
+  t.p_fz1 = 0.70;
+  t.qz2   = 2.5;
+  t.cz    = 420.0 * sqrt(t.kz0 / 245000.0);
+  t.rho0  = t.fz0 / t.kz0;
+  t.a_ref = sqrt(max(1e-4, t.r0 * t.r0 - sq(max(t.r_rim, t.r0 - t.rho0))));
+
+  t.ccx0      = 410000.0 * wr * sqrt(1.0 / max(0.25, rr)) * stiff_s;
+  t.ccy0      = 260000.0 * wr * sqrt(1.0 / max(0.25, rr)) * stiff_s;
+  t.sigma_min = 0.08;
+
+  // MF 6.1/6.2 longitudinal (1998 GT2 slick reference; Milliken RCVD / Besselink 2010)
+  t.pCx1 = 1.55;
+  t.pDx1 = 1.66 * grip_s;  t.pDx2 = -0.18 * grip_s;  t.pDx3 = 2.0;
+  t.pEx1 = 0.15;           t.pEx2 = 0.0;
+  t.pKx1 = 34.0 * stiff_s; t.pKx2 = 0.0;             t.pKx3 = 0.18;
+  t.ppx1 = 0.35; t.ppx2 = 0.0; t.ppx3 = -0.05; t.ppx4 = -0.45;
+
+  // MF 6.1/6.2 lateral
+  t.pCy1 = 1.55;
+  t.pDy1 = 1.62 * grip_s;  t.pDy2 = -0.18 * grip_s;  t.pDy3 = 2.2;
+  t.pEy1 = -0.05;          t.pEy2 = -0.10;
+  t.pKy1 = 27.5 * stiff_s; t.pKy2 = 2.0; t.pKy3 = 0.12; t.pKy4 = 2.0;
+  t.pKy6 = 0.95 * stiff_s; t.pKy7 = -0.15 * stiff_s;
+  t.ppy1 = 0.35; t.ppy2 = 0.20; t.ppy3 = -0.05; t.ppy4 = -0.45; t.ppy5 = 0.20;
+
+  // Combined-slip weighting functions, pneumatic trail, overturning & rolling resistance
+  t.rBx1 = 13.5; t.rBx2 = 9.0; t.rCx1 = 1.02;
+  t.rBy1 = 11.5; t.rBy2 = 8.0; t.rCy1 = 1.02;
+  t.qDz1 = 0.115; t.qDz2 = -0.02; t.qDz6 = 0.0; t.qDz8 = 0.08;
+  t.qBz1 = 11.5;  t.qBz2 = -1.5;  t.qCz1 = 1.25; t.qEz1 = -0.40; t.qpz1 = -0.35;
+  t.qsx1 = 0.01;  t.qsx2 = 0.35;
+  t.qsy1 = 0.014; t.qsy3 = 0.002; t.qsy4 = 0.001; t.qsy8 = 0.40;
+
+  // 3-node thermal model scaled by surface area (Kelly & Sharp 2012; Farroni et al. 2014/2020)
+  t.A_tread = 2.0 * PI * t.r0 * t.width;
+  const f64 area_r = t.A_tread / 0.65;
+  const f64 side_ref = 0.340 * 0.340 - 0.2286 * 0.2286;
+  t.A_side  = 0.35 * max(0.01, t.r0 * t.r0 - t.r_rim * t.r_rim) / side_ref;
+  t.C_s     = 1200.0 * area_r;
+  t.C_b     = 9800.0 * area_r;
+  t.C_g     = 2400.0 * area_r;
+  t.G_sb    = 75.0 * area_r;
+  t.G_bg    = 14.0 * area_r;
+  t.G_ga    = 5.0 * area_r;
+  t.h_road  = 260.0;
+  t.G_brake = 0.45;
+
+  t.T_opt    = s.best_temp > 0 ? s.best_temp : 92.0;
+  t.w_cold   = 52.0;
+  t.w_hot    = 38.0;
+  t.mu_floor = 0.72;
+  t.k_wear     = 3.5e-9 * mix(1.35, 0.70, hard);
+  t.k_overheat = 0.004;
+  t.k_flat     = 1.2e-10 * mix(1.30, 0.70, hard);
+  t.m_corner   = max(50.0, t.fz0 / GRAVITY);
 }
 
 void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
   st = {};
   st.T_s = st.T_b = st.T_g = temperature;
   st.T_zone[0] = st.T_zone[1] = st.T_zone[2] = temperature;
-  st.pressure = (t.p_cold + 1.01325) * (temperature + 273.15) / (25.0 + 273.15) - 1.01325;
+  st.pressure = (t.p_cold + P_ATM) * (temperature + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
   for (int i = 0; i < 4; i++) st.area[i] = -1;
   st.line_seg = -1;
 }
 
 void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, SimWheelOut &out) {
   out = {};
-  SimGround g;
-  if (!sim_ground(in.hub.x, in.hub.y, in.hub.z, st.area[0], true, g)) return;
-  const f64 rho = t.r0 - (in.hub.z - g.z);
-  if (rho <= 0) { st.prev_rho = 0; return; }
-  const f64 drho = h > 0 ? (rho - st.prev_rho) / h : 0; st.prev_rho = rho;
-  const f64 fz = max(0.0, t.kz0 * rho + t.cz * drho);
-  const V3 zc = g.normal, xc = unit(cross(in.axis, zc)), yc = cross(zc, xc);
-  const f64 rl = max(t.r_rim, t.r0 - rho), vx = dot(in.vel, xc), vy = dot(in.vel, yc);
-  const f64 v_sx = in.spin * rl - vx;
-  const f64 kv = 12000.0;
-  const f64 fx = clamp(kv * v_sx, -t.pDx1 * fz, t.pDx1 * fz);
-  const f64 fy = clamp(-kv * vy, -t.pDy1 * fz, t.pDy1 * fz);
-  out.at = in.hub - zc * rl; out.normal = zc;
-  out.force = xc * fx + yc * fy + zc * fz;
-  out.torque = -rl * fx; out.torque_slope = -rl * rl * kv;
-  out.load = fz; out.fx = fx; out.fy = fy; out.radius = rl; out.radius_rolling = rl;
-  out.grip = t.pDy1 * g.grip; out.surface = (int)g.surface; out.touching = true;
+
+  // 1. 4-point (2x2) tandem-elliptical-cam enveloping footprint (Schmeitz 2004 simplified)
+  const V3 up0 = {0, 0, 1};
+  const V3 xw = unit(cross(in.axis, up0));
+  const V3 yw = unit(cross(up0, xw));
+  const f64 a_s = 0.65 * t.a_ref;
+  const f64 b_s = 0.35 * t.width;
+  const f64 dz_cam = t.r0 - sqrt(max(0.0, t.r0 * t.r0 - a_s * a_s));
+  const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
+  const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
+
+  SimGround g[4];
+  bool hit[4] = {false, false, false, false};
+  f64 h_cam[4] = {0, 0, 0, 0};
+  int n_hit = 0;
+  f64 w_sum = 0, z_sum = 0, grip_sum = 0, drag_sum = 0;
+  V3 n_avg = {0, 0, 0};
+  int dom_surf = AIR;
+  f64 dom_w = -1.0;
+
+  for (int i = 0; i < 4; i++) {
+    const f64 px = in.hub.x + xw.x * ox[i] + yw.x * oy[i];
+    const f64 py = in.hub.y + xw.y * ox[i] + yw.y * oy[i];
+    hit[i] = sim_ground(px, py, in.hub.z, st.area[i], true, g[i]);
+    if (!hit[i]) continue;
+    n_hit++;
+    h_cam[i] = g[i].z - dz_cam;
+    const f64 pen = max(0.0, t.r0 - (in.hub.z - h_cam[i]));
+    const f64 wi = 0.05 + pen;
+    w_sum += wi;
+    z_sum += h_cam[i] * wi;
+    grip_sum += g[i].grip * wi;
+    drag_sum += g[i].drag * wi;
+    n_avg += g[i].normal * wi;
+    if (wi > dom_w) { dom_w = wi; dom_surf = (int)g[i].surface; }
+  }
+
+  if (n_hit == 0) {
+    const f64 dec = exp(-25.0 * h);
+    st.u *= dec; st.v *= dec;
+    st.prev_rho = 0;
+    st.acc_dt += h;
+    return;
+  }
+
+  const f64 z_eff = z_sum / w_sum;
+  const f64 grip_g = grip_sum / w_sum;
+  const f64 drag_g = drag_sum / w_sum;
+  n_avg = unit(n_avg);
+
+  // Blend cam finite-difference slope with averaged surface normals when all 4 cams hit
+  V3 n_eff = n_avg;
+  if (n_hit == 4) {
+    const f64 bx = ((g[0].z + g[1].z) - (g[2].z + g[3].z)) / max(1e-4, 4.0 * a_s);
+    const f64 by = ((g[0].z + g[2].z) - (g[1].z + g[3].z)) / max(1e-4, 4.0 * b_s);
+    const V3 n_cam = unit(up0 - xw * clamp(bx, -0.45, 0.45) - yw * clamp(by, -0.45, 0.45));
+    // Clamp cam normal deviation within ~20 deg of averaged surface normal to ignore cliff artefacts
+    if (dot(n_cam, n_avg) > 0.94) n_eff = unit(n_avg * 0.5 + n_cam * 0.5);
+  }
+
+  // 2. Radial deflection, vertical load Fz, loaded & effective rolling radius
+  const f64 flat_d = sample_flatspot(st.flat, in.turned);
+  const f64 hub_clear = (in.hub.z - z_eff) * max(0.3, n_eff.z);
+  const f64 rho = t.r0 - flat_d - hub_clear;
+  if (rho <= 0.0) {
+    const f64 dec = exp(-25.0 * h);
+    st.u *= dec; st.v *= dec;
+    st.prev_rho = 0;
+    st.acc_dt += h;
+    return;
+  }
+
+  const f64 dpi = clamp((st.pressure - t.p0) / t.p0, -0.4, 0.6);
+  const f64 kz = t.kz0 * (1.0 + t.p_fz1 * dpi);
+  const f64 drho = (st.prev_rho > 0.0 && h > 0.0)
+                 ? clamp((rho - st.prev_rho) / h, -15.0, 15.0)
+                 : max(0.0, -dot(in.vel, n_eff));
+  st.prev_rho = rho;
+
+  const f64 fz = max(0.0, kz * (rho + t.qz2 * rho * rho) + t.cz * drho);
+  if (fz <= 1e-6) {
+    const f64 dec = exp(-25.0 * h);
+    st.u *= dec; st.v *= dec;
+    st.acc_dt += h;
+    return;
+  }
+
+  const f64 r_l = max(t.r_rim, t.r0 - rho - flat_d);
+  const f64 rn = rho / max(1e-4, t.rho0);
+  const f64 r_e = max(t.r_rim, t.r0 - t.rho0 * (0.24 * atan(6.0 * rn) + 0.08 * rn));
+
+  // Contact-patch frame (ISO 8855 Z-up: xc forward, yc left, zc road normal up)
+  const V3 zc = n_eff;
+  const V3 xc = unit(cross(in.axis, zc));
+  const V3 yc = cross(zc, xc);
+  const V3 at = in.hub - zc * r_l;
+
+  // Camber inclination angle: sin(gamma) = axis . zc (positive when top leans right -> pushes left +Fy)
+  const f64 gamma = asin(clamp(dot(in.axis, zc), -0.7, 0.7));
+  const f64 vx = dot(in.vel, xc);
+  const f64 vy = dot(in.vel, yc);
+
+  // 3. Temperature, wear, and dirt multipliers
+  const f64 T_eff = 0.65 * st.T_s + 0.35 * st.T_b;
+  const f64 wT = T_eff < t.T_opt ? t.w_cold : t.w_hot;
+  const f64 lam_temp = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((T_eff - t.T_opt) / wT));
+  const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
+  const f64 lam_dirt = 1.0 - 0.22 * clamp(st.dirt, 0.0, 1.0);
+  const f64 lam_mu = grip_g * lam_temp * lam_wear * lam_dirt;
+  const f64 lam_K = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
+
+  // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
+  const f64 dfz = clamp((fz - t.fz0) / t.fz0, -0.95, 3.0);
+  const f64 g2 = gamma * gamma;
+
+  const f64 mu_x = max(0.05, (t.pDx1 + t.pDx2 * dfz) * (1.0 + t.ppx3 * dpi + t.ppx4 * dpi * dpi) * max(0.5, 1.0 - t.pDx3 * g2) * lam_mu);
+  const f64 Dx = mu_x * fz;
+  const f64 Kxk = max(100.0, fz * (t.pKx1 + t.pKx2 * dfz) * exp(t.pKx3 * dfz) * (1.0 + t.ppx1 * dpi + t.ppx2 * dpi * dpi) * lam_K);
+
+  const f64 mu_y = max(0.05, (t.pDy1 + t.pDy2 * dfz) * (1.0 + t.ppy3 * dpi + t.ppy4 * dpi * dpi) * max(0.5, 1.0 - t.pDy3 * g2) * lam_mu);
+  const f64 Dy = mu_y * fz;
+  const f64 Kya = max(100.0, t.pKy1 * t.fz0 * (1.0 + t.ppy1 * dpi) * max(0.5, 1.0 - t.pKy3 * abs(gamma))
+                      * sin(t.pKy4 * atan(fz / max(1.0, t.pKy2 * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
+  const f64 Kyg = fz * (t.pKy6 + t.pKy7 * dfz) * (1.0 + t.ppy5 * dpi) * lam_K;
+  const f64 SHy = (Kyg * gamma) / (Kya + 1.0);
+
+  // 5. Transient carcass deflection ODE (Bernard & Clover 1995; Pacejka 2012 §7.2.2) — exact exponential step
+  const f64 ccx = t.ccx0 * (1.0 + 0.6 * dpi) * lam_K;
+  const f64 ccy = t.ccy0 * (1.0 + 0.6 * dpi) * lam_K;
+  const f64 sig_x0 = max(t.sigma_min, Kxk / ccx);
+  const f64 sig_y0 = max(t.sigma_min, Kya / ccy);
+  const f64 sig_x = max(t.sigma_min, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
+  const f64 sig_y = max(t.sigma_min, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
+
+  const f64 v_rim = in.spin * r_e;
+  const f64 v_sx = v_rim - vx;          // + drives forward
+  const f64 v_roll = max(abs(vx), abs(v_rim));
+
+  const f64 lam_x = v_roll / sig_x, zx = lam_x * h, ex = exp(-zx);
+  const f64 gx = zx > 1e-4 ? (1.0 - ex) / lam_x : h * (1.0 - 0.5 * zx + zx * zx / 6.0);
+  const f64 lam_y = v_roll / sig_y, zy = lam_y * h, ey = exp(-zy);
+  const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
+
+  st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
+  st.v = clamp(st.v * ey - vy   * gy, -3.0 * sig_y, 3.0 * sig_y);
+
+  // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
+  const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
+  const f64 cdx = 2.0 * 0.9 * sqrt(t.m_corner * ccx);
+  const f64 cdy = 2.0 * 0.9 * sqrt(t.m_corner * ccy);
+  const f64 kvx = w_low * cdx / (Kxk + 1.0);
+  const f64 kvy = w_low * cdy / (Kya + 1.0);
+
+  const f64 kappa = st.u / sig_x + kvx * v_sx;
+  const f64 tan_a = st.v / sig_y - kvy * vy;
+  const f64 alpha = atan(tan_a);
+
+  // 6. MF 6.1/6.2 pure & combined forces + analytical dFx0/dkappa (>= 0 for implicit driveline stability)
+  const f64 Cx = t.pCx1, Bx = Kxk / (Cx * Dx + 1e-6), Ex = min(1.0, t.pEx1 + t.pEx2 * dfz);
+  const f64 yx = Bx * kappa, at_yx = atan(yx), zx_mf = yx - Ex * (yx - at_yx), at_zx = atan(zx_mf);
+  const SinCos sc_fx = sincos(Cx * at_zx);
+  const f64 Fx0 = Dx * sc_fx.s;
+  const f64 dFx0_dk = max(0.0, Dx * Cx * Bx * sc_fx.c / (1.0 + zx_mf * zx_mf) * (1.0 - Ex * (1.0 - 1.0 / (1.0 + yx * yx))));
+
+  const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz);
+  const f64 ay = tan_a + SHy, yy = By * ay, at_yy = atan(yy), zy_mf = yy - Ey * (yy - at_yy);
+  const f64 Fy0 = Dy * sin(Cy * atan(zy_mf));
+
+  const f64 Bxa = t.rBx1 * cos(atan(t.rBx2 * kappa));
+  const f64 Gxa = cos(t.rCx1 * atan(Bxa * tan_a));
+  const f64 Byk = t.rBy1 * cos(atan(t.rBy2 * tan_a));
+  const f64 Gyk = cos(t.rCy1 * atan(Byk * kappa));
+
+  const f64 fx = Gxa * Fx0;
+  const f64 fy = Gyk * Fy0;
+
+  // Soft-ground plowing resistance (gravel traps / deep grass) acting on chassis via contact patch
+  const f64 kp = plow_coef(dom_surf);
+  const f64 f_plow_x = kp > 0 ? clamp(-kp * (fz * 0.001) * vx * abs(vx), -1.2 * fz, 1.2 * fz) : 0.0;
+  const f64 f_plow_y = kp > 0 ? clamp(-0.35 * kp * (fz * 0.001) * vy * abs(vy), -0.6 * fz, 0.6 * fz) : 0.0;
+
+  // 7. Moments: aligning torque (pneumatic trail + residual + turn-slip bore), overturning, rolling resistance
+  const f64 a_eq = sqrt(tan_a * tan_a + sq((Kxk / (Kya + 1.0)) * kappa)) * (tan_a < 0 ? -1.0 : 1.0);
+  const f64 Dt = fz * (t.r0 / t.fz0) * (t.qDz1 + t.qDz2 * dfz) * (1.0 + t.qpz1 * dpi);
+  const f64 Bt = t.qBz1 + t.qBz2 * dfz;
+  const f64 yt = Bt * a_eq, zt = yt - t.qEz1 * (yt - atan(yt));
+  const f64 trail = max(-0.025, Dt * cos(t.qCz1 * atan(zt)) * cos(alpha));
+  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos(atan(10.0 * tan_a));
+  const f64 a_eff = 0.5 * sqrt(sq(t.a_ref * sqrt(max(0.05, rn))) + sq(0.5 * t.width));
+  const f64 Mz_spin = -w_low * mu_y * fz * (2.0 / 3.0) * a_eff * tanh(2.5 * in.yaw_rate);
+  const f64 mz = -trail * fy + Mzr + Mz_spin;
+
+  const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
+
+  const f64 vr = abs(vx) / 30.0;
+  const f64 crr = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * pow(t.p0 / max(0.5, st.pressure), t.qsy8) + drag_g;
+  const f64 th_rr = tanh(v_rim / 0.15);
+  const f64 my = -r_l * fz * crr * th_rr;
+  const f64 dmy_dw = -r_l * r_e * fz * crr * (1.0 - th_rr * th_rr) / 0.15;
+
+  // Wheel spin reaction torque and analytical slope d(torque)/d(spin) <= 0
+  const f64 torque = -r_l * fx + my;
+  const f64 dk_dw = r_e * (gx / sig_x + kvx);
+  const f64 torque_slope = min(0.0, -r_l * Gxa * dFx0_dk * dk_dw + dmy_dw);
+
+  // World force and moment (with component about in.axis removed per sim.h)
+  out.at = at;
+  out.normal = zc;
+  out.force = xc * (fx + f_plow_x) + yc * (fy + f_plow_y) + zc * fz;
+  const V3 m_world = xc * mx + zc * mz;
+  out.moment = m_world - in.axis * dot(m_world, in.axis);
+  out.torque = torque;
+  out.torque_slope = torque_slope;
+  out.load = fz;
+  out.fx = fx;
+  out.fy = fy;
+  out.mz = mz;
+  out.radius = r_l;
+  out.radius_rolling = r_e;
+  out.slip_ratio = kappa;
+  out.slip_angle = alpha;
+  const f64 slip_spd = sqrt(v_sx * v_sx + vy * vy);
+  out.slip_speed = slip_spd;
+  out.grip = mu_y;
+  out.surface = dom_surf;
+  out.touching = true;
+
+  // 8. Accumulate heat, wear, dirt, flat-spots and spike-free 120 Hz outputs inside SimTyreState
+  const f64 p_fric = abs(fx * v_sx) + abs(fy * vy);
+  const f64 p_hyst = t.qsy1 * fz * abs(vx) + 0.015 * (fx * fx + fy * fy) / max(1e4, kz) * abs(in.spin);
+  st.acc_p_fric += p_fric * h;
+  st.acc_p_hyst += p_hyst * h;
+  st.acc_fz     += fz * h;
+  st.acc_v      += abs(vx) * h;
+  st.acc_camber += gamma * fz * h;
+  st.acc_wear_mult += surface_wear_mult(dom_surf) * h;
+  st.acc_dt     += h;
+  st.acc_touch_dt += h;
+  st.acc_slip_speed += slip_spd * h;
+  st.acc_normal  += zc * h;
+  st.acc_contact += at * h;
+
+  if (dom_surf >= GRASS) st.acc_dirt += abs(vx) * h * 0.08;
+  else if (dom_surf == ROAD && grip_g < 0.96 * (1.0 - 0.38 * clamp(sim_weather.wet, 0.0, 1.0)))
+    st.acc_dirt += abs(vx) * h * 0.012; // marbles off-line
+
+  // Flat-spot accumulation under wheel lockup above 8 m/s
+  if (sim_weather.tyre_wear > 0.0 && abs(vx) > 8.0 && abs(v_rim) < 0.15 * abs(vx)) {
+    add_flatspot(st.flat, in.turned, t.k_flat * sim_weather.tyre_wear * fz * abs(vx) * h);
+  }
 }
 
 void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp) {
-  (void)t; (void)speed; (void)brake_temp;
-  st.acc_p_fric = st.acc_p_hyst = st.acc_fz = st.acc_v = st.acc_camber = st.acc_dt = st.acc_dirt = st.acc_wear_mult = 0;
+  const f64 dt = st.acc_dt > 1e-9 ? st.acc_dt : STEP;
+  const f64 p_fric = st.acc_p_fric / dt;
+  const f64 p_hyst = st.acc_p_hyst / dt;
+  const f64 fz_avg = st.acc_fz / dt;
+  const f64 v_avg  = max(abs(speed), st.acc_v / dt);
+  const f64 wear_m = st.acc_touch_dt > 1e-9 ? (st.acc_wear_mult / st.acc_touch_dt) : 1.0;
+
+  // Latch spike-free step averages for sim_tyre_show() before zeroing accumulators
+  if (st.acc_touch_dt > 1e-9) {
+    const f64 inv = 1.0 / st.acc_touch_dt;
+    st.show_slip_speed = st.acc_slip_speed * inv;
+    st.show_normal     = unit(st.acc_normal);
+    st.show_contact    = st.acc_contact * inv;
+    st.show_valid      = 1;
+  } else {
+    st.show_slip_speed = 0;
+    st.show_valid      = 0;
+  }
+
+  // 3-node implicit Backward Euler thermal step (surface T_s, bulk T_b, inner gas T_g)
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+  const f64 T_air = sim_weather.air, T_road = sim_weather.road;
+  const f64 h_air = 8.0 + 1.40 * pow(max(0.0, v_avg), 0.8) + 25.0 * wet;
+  const f64 G_sa = h_air * t.A_tread;
+  const f64 G_ba = 0.45 * h_air * t.A_side;
+  const f64 a_cp = fz_avg > 1.0 ? (2.0 * t.a_ref * sqrt(clamp(fz_avg / t.fz0, 0.05, 3.0)) * t.width * 0.72) : 0.0;
+  const f64 G_sr = t.h_road * a_cp * (st.acc_touch_dt / dt);
+  const f64 Q_fric = 0.72 * p_fric;
+  const f64 Q_hyst = 0.22 * p_hyst;
+  const f64 Q_brk  = t.G_brake * max(0.0, brake_temp - st.T_g);
+
+  // Tridiagonal Backward Euler: (C/dt + G_diag) T_new - G_off T_new = (C/dt) T_old + RHS
+  const f64 a0 = t.C_s / dt + G_sr + G_sa + t.G_sb;
+  const f64 b0 = -t.G_sb;
+  const f64 r0 = (t.C_s / dt) * st.T_s + Q_fric + G_sr * T_road + G_sa * T_air;
+
+  const f64 c1 = -t.G_sb;
+  const f64 a1 = t.C_b / dt + t.G_sb + G_ba + t.G_bg;
+  const f64 b1 = -t.G_bg;
+  const f64 r1 = (t.C_b / dt) * st.T_b + Q_hyst + G_ba * T_air;
+
+  const f64 c2 = -t.G_bg;
+  const f64 a2 = t.C_g / dt + t.G_bg + t.G_ga;
+  const f64 r2 = (t.C_g / dt) * st.T_g + Q_brk + t.G_ga * T_air;
+
+  // Thomas algorithm (3x3 exact)
+  const f64 m1 = c1 / a0, d1 = a1 - m1 * b0, y1 = r1 - m1 * r0;
+  const f64 m2 = c2 / d1, d2 = a2 - m2 * b1, y2 = r2 - m2 * y1;
+  st.T_g = y2 / d2;
+  st.T_b = (y1 - b1 * st.T_g) / d1;
+  st.T_s = (r0 - b0 * st.T_b) / a0;
+
+  // 3-zone (inside, middle, outside) surface spread from camber-weighted load
+  const f64 cam_avg = st.acc_fz > 1.0 ? (st.acc_camber / st.acc_fz) : 0.0;
+  const f64 spread = clamp(abs(cam_avg) * 180.0 / PI * 2.2, 0.0, 14.0) * min(1.0, (st.T_s - T_air) / 50.0);
+  const f64 z_target[3] = {st.T_s + spread, st.T_s + 0.15 * spread, st.T_s - spread};
+  const f64 z_alpha = 1.0 - exp(-dt / 1.5);
+  for (int i = 0; i < 3; i++) st.T_zone[i] = mix(st.T_zone[i], z_target[i], z_alpha);
+
+  // Ideal-gas pressure from gas temperature
+  st.pressure = (t.p_cold + P_ATM) * (st.T_g + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
+
+  // Archard + overheat wear
+  if (sim_weather.tyre_wear > 0.0) {
+    const f64 over = max(0.0, st.T_s - 110.0);
+    const f64 dw = t.k_wear * sim_weather.tyre_wear * wear_m * p_fric * (1.0 + t.k_overheat * over * over) * dt;
+    st.wear = min(1.0, st.wear + dw);
+    // Slow flat-spot rounding as tread wears
+    if (dw > 0.0) {
+      const f64 round_off = dw * 0.002;
+      for (int i = 0; i < FLAT_BINS; i++) st.flat[i] = max(0.0, st.flat[i] - round_off);
+    }
+  }
+
+  // Contamination buildup & scrub-off over ~45 m of clean rolling
+  st.dirt = clamp(st.dirt + st.acc_dirt, 0.0, 1.0);
+  if (st.acc_dirt <= 0.0 && st.acc_touch_dt > 0.0) {
+    st.dirt *= exp(-v_avg * st.acc_touch_dt / 45.0);
+  }
+
+  // Reset step accumulators
+  st.acc_p_fric = st.acc_p_hyst = st.acc_fz = st.acc_v = 0;
+  st.acc_camber = st.acc_dt = st.acc_dirt = st.acc_wear_mult = 0;
+  st.acc_slip_speed = st.acc_touch_dt = 0;
+  st.acc_normal = {}; st.acc_contact = {};
 }
 
 void sim_tyre_show(const SimTyre &t, const SimTyreState &st, const SimWheelOut &out, SimWheelState &w) {
   (void)t;
-  w.contact = out.at; w.normal = out.normal;
+  if (st.show_valid && out.touching) {
+    w.contact    = st.show_contact;
+    w.normal     = st.show_normal;
+    w.slip_speed = st.show_slip_speed;
+  } else {
+    w.contact    = out.at;
+    w.normal     = out.normal;
+    w.slip_speed = out.slip_speed;
+  }
   w.load = out.load; w.fx = out.fx; w.fy = out.fy; w.mz = out.mz;
-  w.slip_ratio = out.slip_ratio; w.slip_angle = out.slip_angle; w.slip_speed = out.slip_speed; w.grip = out.grip;
+  w.slip_ratio = out.slip_ratio; w.slip_angle = out.slip_angle; w.grip = out.grip;
   w.tyre_surface = st.T_s; w.tyre_core = st.T_b; w.tyre_gas = st.T_g;
   for (int i = 0; i < 3; i++) w.tyre_zone[i] = st.T_zone[i];
   w.pressure = st.pressure; w.wear = st.wear; w.dirt = st.dirt;
   f64 mf = 0; for (int i = 0; i < FLAT_BINS; i++) mf = max(mf, st.flat[i]);
-  w.flat = mf; w.surface = out.surface; w.touching = out.touching ? 1.0 : 0.0;
+  w.flat = mf;
+  w.surface = (f64)out.surface;
+  w.touching = out.touching ? 1.0 : 0.0;
 }
