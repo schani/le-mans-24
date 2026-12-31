@@ -255,12 +255,23 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 w_inv = 1.0 / (wz[0] + wz[1] + wz[2]);
   wz[0] *= w_inv; wz[1] *= w_inv; wz[2] *= w_inv;
 
-  f64 lam_temp = 0.0;
-  for (int z = 0; z < 3; z++) {
-    const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
-    const f64 wT = Tz < t.T_opt ? t.w_cold : t.w_hot;
-    lam_temp += wz[z] * (t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - t.T_opt) / wT)));
+  // Refresh slow-state transcendental cache only when T or P changes (once per 1/120 s step instead of 8x)
+  if (!st.cache_valid || st.cache_tz[0] != st.T_zone[0] || st.cache_tz[1] != st.T_zone[1] ||
+      st.cache_tz[2] != st.T_zone[2] || st.cache_tb != st.T_b || st.cache_p != st.pressure) {
+    for (int z = 0; z < 3; z++) {
+      const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
+      const f64 wT = Tz < t.T_opt ? t.w_cold : t.w_hot;
+      st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - t.T_opt) / wT));
+      st.cache_tz[z] = st.T_zone[z];
+    }
+    st.cache_lam_k = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
+    st.cache_rr_p  = pow(t.p0 / max(0.5, st.pressure), t.qsy8);
+    st.cache_tb    = st.T_b;
+    st.cache_p     = st.pressure;
+    st.cache_valid = 1;
   }
+
+  const f64 lam_temp = wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2];
   const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
   const f64 lam_dirt = 1.0 - 0.22 * clamp(st.dirt, 0.0, 1.0);
   // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning for racing slicks (0% tread voids).
@@ -275,7 +286,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     lam_wet = f_visc * f_aqua;
   }
   const f64 lam_mu = grip_g * lam_temp * lam_wear * lam_dirt * lam_wet;
-  const f64 lam_K = (0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0)) * (0.45 + 0.55 * lam_wet);
+  const f64 lam_K = st.cache_lam_k * (0.45 + 0.55 * lam_wet);
 
   // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
   const f64 g2 = gamma * gamma;
@@ -370,7 +381,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
 
   const f64 vr = abs(vx) / 83.333;      // MF 6.1 high-speed reference velocity (300 km/h)
-  const f64 crr_tyre = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * pow(t.p0 / max(0.5, st.pressure), t.qsy8);
+  const f64 crr_tyre = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * st.cache_rr_p;
   const f64 crr = crr_tyre + drag_g;
   const f64 th_rr = tanh(v_rim / 0.15);
   const f64 my = -r_l * fz * crr * th_rr;

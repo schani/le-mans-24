@@ -49,6 +49,10 @@ struct SimTyreState {
   int area[4];                          // remembered ground area per enveloping cam (-1 none)
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho;                         // previous radial compression for vertical damping (m)
+  // Per-1/120s-step transcendental cache (constant across all 8 inner substeps; invalidated automatically if T or P changes)
+  f64 cache_tz[3], cache_tb, cache_p;
+  f64 cache_lam_z[3], cache_lam_k, cache_rr_p;
+  int cache_valid;
 };
 
 // Internal barrier primitives exposed by ground.cpp to contact.cpp (read-only after sim_track)
@@ -69,4 +73,5 @@ int sim_query_faces(V3 bmin, V3 bmax, const TrackFace **out, int max_out, f64 &t
 int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
 f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]);
+bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
 void sim_cones_reset();                 // clears placed trackside cones (called by sim_track)
