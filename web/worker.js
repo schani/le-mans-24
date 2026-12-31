@@ -45,12 +45,18 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     const cross = Atomics.load(C, CTL.BUTTONS), turn = Math.abs(CF[CTL.STEER]) > 0.05 || bridge.menuOpen ? 0 : (cross >> 6 & 1) - (cross >> 7 & 1); // the cross steers too, as in the original, like keys; but not while the pit menu needs it
     return { steer: turn || CF[CTL.STEER], throttle: CF[CTL.GAS], brake: CF[CTL.BRAKE], handbrake: CF[CTL.HANDBRAKE], shiftUp: up, shiftDown: dn, rescue, device: turn ? 2 : Atomics.load(C, CTL.DEVICE) };
   };
+  // The game calculates step N+1 right after drawing picture N, two vertical blanks before it draws picture N+1. So the new simulation's four parts of a step come at their times between step N+1 and picture N+1, and belong to the state after the step (`curSnap`).
+  // The fourth is the whole step; it takes the place of the game's own picture, which would come a step late
   const dispatchSub = k => {
     const res = bridge.step120(e, lastGame, rawInput());
     if (k === 2 && motors) motors.stepped = true;
-    const want = smooth >= 4 || (smooth === 3 && (k === 1 || k === 3)) || (smooth === 2 && k === 2);
-    if (want && res && !res.paused && curSnap && jobs.length) jobs[k % jobs.length].postMessage({ job: { ...curSnap, of: 4, parts: [k], simSlot: res.slot, noStep: false } });
+    if (!curSnap || !jobs.length) return; const run = res && !res.paused, post = job => jobs[k % jobs.length].postMessage({ job: { ...curSnap, ...job } });
+    if (run && (k === 4 || smooth >= 4 || (smooth === 3 && (k === 1 || k === 3)) || (smooth === 2 && k === 2))) post({ of: 4, parts: [k], simSlot: res.slot, noStep: false });
+    else if (k === 4) post({ of: 4, parts: [0], due: curSnap.due && curSnap.due + 2 * VBLANK, simSlot: bridge.lastSlot, noStep: true });
+    if (k === 4) coming = true;
   };
+  // the memory after a step, for the pictures until the next one
+  const snap = () => { stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); return { seq, which, state, game: lastGame, due: test ? 0 : at + abs + delay, pack, wide: C[CTL.WIDE] / 10000 || 1 }; };
   const settle = () => { const S = hand.state, m = Atomics.exchange(S, S.length - 1, 0) / 100; if (!m) return; if (m < 1.2) delay += Math.min(4, 2.2 - m); else if (m > 3.6) delay -= 0.5; delay = Math.max(bridge ? 4 : 5, Math.min(25, delay)); }; // m: how early almost all pictures of the last second were ready
   const sound = () => { const x = e.x, t = e.u32[x.soundSamples.value >> 2], b = x.soundOut() >> 1; if (got < t - 32768) got = t - 32768; const on = Atomics.load(C, CTL.AUDIO); let w = C[CTL.WPOS]; const free = RING - (w - Atomics.load(C, CTL.RPOS)); if (!on || !racing) { got = t; return; } if (t - got > free) got = t - free; for (; got < t; got++, w++) { const i = got % 32768 * 2, o = w % RING * 2; R[o] = e.i16[b + i]; R[o + 1] = e.i16[b + i + 1]; } Atomics.store(C, CTL.WPOS, w); };
   // samples of sound in store. If the simulated motors were late, this computer is busy with other things: some more, and less again after half a minute without trouble
@@ -60,6 +66,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     if (racing) { if (loading) throw new Over(); } // the race was finished or given up: the game, without its own menus, would load the next one. ("Restart session" does not load anything.)
     else if (loading) bar = true; else if (bar) { racing = true; dropBlocks?.(); next = performance.now(); postMessage({ cmd: 'racing' }); }
     if (test) { if (d.vblanks >= test.frames) throw new Stop('done'); return; } if (!racing) return; // loading runs as fast as it can
+    if (bridge?.attached && stepped && jobs.length) curSnap = snap();
     const now = performance.now(); stat.busy += now - woke; let k = 1; if (Atomics.load(C, CTL.AUDIO)) { const q = C[CTL.WPOS] - Atomics.load(C, CTL.RPOS); k = 1 + Math.max(-0.01, Math.min(0.01, (q - ahead) / 60000)); } next += VBLANK * k; if (next < now - 80 || next > now + 80) next = now; at = next;
     let left;
     if (bridge?.attached) {
@@ -69,7 +76,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
       if (sub < 3) dispatchSub(++sub);
       while ((left = next - performance.now()) > 0.2) Atomics.wait(C, CTL.WAKE, 0, left);
       if (Atomics.load(C, CTL.STATE) === 2) throw new Over();
-      if (sub === 1) dispatchSub(++sub);
+      if (sub === 1 || sub === 3) dispatchSub(++sub);
     } else {
       while ((left = next - performance.now()) > 0.2) Atomics.wait(C, CTL.WAKE, 0, left);
     }
@@ -82,9 +89,9 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   // the pictures in between: before every picture, a copy of the memory goes to the engines that draw them (`smooth` pictures per step in all)
   // In a wide picture (CTL.WIDE: how much wider than 4:3, times 10000) the game's own pictures lack what stands at the sides; there the other engines draw the whole step as well, and the game's own picture is only used for its changes of the graphics memory.
   let bases, seqs, seq = 0, stepped = false, covered = false, coming = false;
-  const step = game => { stepped = true; if (motors) motors.stepped = true; if (!bridge) return; if (!bridge.attached) { if (bridge.attach(e, game)) { sub = 0; lastGame = game; } return; } lastGame = game; while (sub < 3) { bridge.step120(e, game, rawInput()); sub++; } bridge.step120(e, game, rawInput()); sub = 0; bridge.applyToEngine(e, game); };
+  const step = game => { stepped = true; if (motors) motors.stepped = true; if (!bridge) return; if (!bridge.attached) { if (bridge.attach(e, game)) { sub = 0; lastGame = game; } return; } lastGame = game; while (sub < 4) { bridge.step120(e, game, rawInput()); sub++; } sub = 0; bridge.applyToEngine(e, game); };
   const draw = game => { began = performance.now(); if (racing) stat.before += began - at; covered = coming; coming = false; if (!jobs.length || !racing && !test || !stepped) return; const wide = C[CTL.WIDE] / 10000 || 1;
-    if (bridge?.attached) { coming = wide > 1.01; stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); const due = test ? 0 : at + abs + delay; curSnap = { seq, which, state, game, due, pack, wide }; if (wide > 1.01) jobs[0].postMessage({ job: { ...curSnap, of: 4, parts: [0], simSlot: bridge.lastSlot, noStep: true } }); return; }
+    if (bridge?.attached) { if (test) { coming = wide > 1.01; curSnap = snap(); if (coming) jobs[0].postMessage({ job: { ...curSnap, of: 4, parts: [0], simSlot: bridge.lastSlot, noStep: true } }); } return; } // (otherwise see dispatchSub)
     const all = wide > 1.01 ? smooth + 1 : smooth; coming = all > smooth; stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); const due = test ? 0 : at + abs + delay; jobs.forEach((p, i) => { const parts = []; for (let k = 1 + i; k < all; k += jobs.length) parts.push(k); if (parts.length) p.postMessage({ job: { seq, which, state, game, due, of: smooth, parts, pack, wide } }); }); };
   let synced = false;
   const o = { wasm, disc, language, sinTable: new Uint32Array(sin), overrides: { '/LEMANS.INI': new TextEncoder().encode(ini) }, log: (...a) => console.log(...a), pad, pack, rumble, frame, render: ta => { stat.n++; if (test && e.device.renders % (test.show ?? 1)) return; const must = racing && (!synced || !known); if (must || !racing && !test) e.device.touched(); const ok = hand.send(ta, { due: racing && !test ? at + abs + delay : 0, hidden: covered && !test ? 1 : 0 }, must); if (racing && ok) synced = true; if (!known && ok) show(ta); stat.picture += performance.now() - began; }, step, draw };
