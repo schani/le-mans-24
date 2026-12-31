@@ -1,4 +1,4 @@
-import { BOWL, CLEAR } from './lamps.js';
+import { BOWL, CLEAR, TAIL } from './lamps.js';
 import { FENCE, WALLS } from './trackside.js';
 // The programs of the new graphics, see scene.js. Shared parts are in glsl.js.
 import { PANELS, PANEL_PAINT, LENS, LENS_PAINT, WEATHER } from './bodywork.js';
@@ -117,7 +117,7 @@ export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
 uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
 uniform vec4 uCar[3], uShape[2]; uniform sampler2DArray uDetail; // from the camera's place to the car's: ahead, up, to the right; how far the car reaches back and ahead, half its width, height | places of the front and rear wheels along the car, across, 1: open racing car (cut into a nose, a middle and a tail)
-${PANELS}${LENS}uniform mat4 uWhole;${BOWL}
+${PANELS}${LENS}uniform mat4 uWhole;${BOWL}${TAIL}
 float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
 float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 void main() {
@@ -139,7 +139,7 @@ ${CLEAR}
     o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
   bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
-  float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
+  vec3 rearLight = vec3(0.0); float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
     vec3 L = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0))), G = vec3(dot(uCar[0].xyz, g), dot(uCar[1].xyz, g), dot(uCar[2].xyz, g)); float px = 0.5 * (length(dFdx(vP)) + length(dFdy(vP))), near = 1.0 - smoothstep(0.006, 0.02, px), high = uShape[0].w, across = abs(L.z); vec3 bent = vec3(0.0);
     vec4 spots = texture(uDetail, vec3(L.x * 0.22, (L.y - across) * 0.45, 4)), fine = texture(uDetail, vec3(L.x * 0.9, (L.y - across) * 1.3, 4));
     float dark = max(alb.r, max(alb.g, alb.b)); // black parts are made of carbon fibre, but not what is printed on them: flags, numbers, names
@@ -160,7 +160,7 @@ ${LENS_PAINT}
   float s = nl > 0.0 || gleam > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s;
   c = alb * (sun / PI * nl + amb) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * sun : vec3(0.0)) + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up) + gleam * sun * (0.4 + alb) * 1.4;
   c = c * (1.0 - f) + mirrored(r, level) * f * up + (s > 0.0 ? highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat : vec3(0.0));
-  o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); }`;
+  o = vec4(squeeze(hazed(c, vP) * uMisc.x + rearLight), k.a); }`;
 // ---- sky
 export const LOSS_FS = HEAD + AIR + `in vec2 uv; out vec4 o; void main() { float H = sqrt(R1 * R1 - R0 * R0), rho = H * uv.y, r = sqrt(rho * rho + R0 * R0), a = R1 - r, b = rho + H, d = a + uv.x * (b - a), mu = d == 0.0 ? 1.0 : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); vec3 t = vec3(0.0); float dt = d / 40.0; for (int i = 0; i < 40; i++) { float s = (float(i) + 0.5) * dt, h = sqrt(r * r + s * s + 2.0 * r * s * mu) - R0; vec3 ray, loss; float mie; air(h, ray, mie, loss); t += loss * dt; } o = vec4(exp(-t), 1.0); }`;
 const SCATTER = AIR + `

@@ -32,6 +32,7 @@ const units = [
 ];
 
 export function lenses(parts) {
+  let unit = 0;
   for (const { v, t } of parts) if (t === 2) for (const side of [-1, 1]) {
     const points = [];
     let l = 2000, r = 0, b = 2000, h = -2000;
@@ -51,12 +52,14 @@ export function lenses(parts) {
       if (err < best) { best = err; k = i; }
     }
     if (k < 0) continue;
+    unit = k+1;
     // These pieces have no picture. Carry the side and mould number in its place.
     for (const j of points) {
       v[j+6] = -16 + v[j+2]*0.75;
       v[j+7] = 2*k + v[j+1]-0.46*(v[j]-2);
     }
   }
+  return unit;
 }
 
 const list = units.flatMap(([box,a,b]) => [box,a,b ?? a]).map(([x,y,z,w=0]) => `vec4(${x},${y},${z},${w})`);
@@ -101,7 +104,7 @@ vec4 reflector(vec2 uv, vec3 eye, float sky) {
   float edge = max(abs(pane.x),abs(pane.y));
   if (i == 0) edge = length(pane);
   float glint = sky+0.34*pane.y+0.13*pane.x;
-  float glass = (1.0-smoothstep(0.043,0.058+aa*0.3,abs(glint-0.81)))*(1.0-smoothstep(0.86,0.96,edge));
+  float glass = (1.0-smoothstep(0.022,0.041+aa*0.20,abs(glint-0.81)))*(1.0-smoothstep(0.86,0.96,edge));
   silver += 0.38*(1.0-smoothstep(0.012,0.025+aa*0.25,abs(edge-0.92)))*max(0.0,pane.y);
   float wall = length(pane-ray*0.28);
   if (i != 0) wall = max(abs(pane.x-ray.x*0.26),abs(pane.y-ray.y*0.26));
@@ -133,4 +136,33 @@ export const CLEAR = `
       vec3 lamp = silver + e*(f+0.025+t.w*0.85) + vec3(1.0,0.87,0.64)*(t.y*(0.45+lit*18.0)+lit*t.z*smoothstep(0.03,0.28,t.x)*(0.85+2.1*t.x));
       c = mix(lamp,c,far); a = mix(1.0,a,far);
     }
+`;
+
+// Rear clusters in the same order. Centre of the innermost reflector, spacing,
+// height of the strip. Keep the cutouts, indicators and lettering in the paint.
+const rear = [
+  [382,536,104,58], [460,570,106,111], [869,259,63,64], [656,484,159,108],
+  [607,622,148,112], [530,612,116,90], [673,353,77,94], [747,558,127,86],
+  [785,534,79,78], [858,375,0,128], [625,397,84,34], [784,453,112,95],
+  [663,415,91,40], [700,480,142,96], [720,464,70,80], [656,544,176,110],
+  [561,450,213,110], [589,466,115,108], [667,343,83,43], [653,387,87,42],
+  [601,430,133,107], [467,648,163,140], [758,550,52,57], null,
+  [741,526,0,90], null
+];
+export const TAIL = `
+const vec4 tailLights[${rear.length+1}] = vec4[](vec4(0),${rear.map(t=>t?'vec4('+t.join(',')+')':'vec4(0)').join(',')});
+vec3 tail(vec3 p, vec3 v, float px) {
+  vec4 unit = tailLights[int(uWhole[2].w)];
+  vec2 q = vec2(abs(p.z),p.y)*1000.0-unit.xy;
+  if (unit.w == 0.0 || abs(q.y)>unit.w || abs(q.x)>max(2.65*unit.z,unit.w)) return vec3(0);
+  q.x -= clamp(floor(q.x/max(1.0,unit.z)+0.5),0.0,2.0)*unit.z;
+  vec2 eye = vec2(sign(p.z)*dot(v,uCar[2].xyz),dot(v,uCar[1].xyz));
+  float scale = 2.0/unit.w, aa = max(0.03,px*1000.0*scale);
+  vec2 m = q*scale - eye*0.45;
+  m.x *= clamp(unit.w/max(unit.z,1.0),0.48,1.0);
+  float r = length(m), bowl = 1.0-smoothstep(0.78-aa,0.78+aa,r);
+  float ruby = bowl*(0.18+0.78*smoothstep(-0.2,0.4,-m.y)) + 0.8*(1.0-smoothstep(0.18,0.24+aa,length(m+eye*0.24)));
+  float gleam = 1.0-smoothstep(0.06,0.09+aa,abs(q.y*scale-0.54+0.13*m.x));
+  return vec3(ruby,gleam,(1.0-smoothstep(0.15,0.67,aa))*(1.0-smoothstep(0.85,1.2,abs(q.y)*scale)));
+}
 `;
