@@ -27,11 +27,11 @@ void main() { vLine = aLine; vWorn = aWorn; ivec2 at = ivec2(int(aElement & 255u
   vR = texelFetch(uElements, at + ivec2(3, 0), 0); vP = aPos - uEye.xyz; vN = aNormal.xyz; vCol = aCol; vTint = c.rgb; vUv = aUv; vTint = pow(vTint, vec3(2.2)); gl_Position = clip(vP); }`;
 // texture of an element: vE: number of the texture by day and by night, class, flags (1: opaque, 2 and 4: clamped, 8 and 16: mirrored, 32: soft edges); vS: size of the original texture, factor of the baked light
 export const TEXTURES = `
-uniform sampler2DArray uTex0, uTex1, uTex2;
-vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c = vec3(uv, float(int(id) & 511)); return k == 0 ? textureGrad(uTex0, c, dx, dy) : k == 1 ? textureGrad(uTex1, c, dx, dy) : textureGrad(uTex2, c, dx, dy); }
+uniform sampler2DArray uTex0, uTex1, uTex2, uTex3;
+vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c = vec3(uv, float(int(id) & 511)); if (k == 0) return textureGrad(uTex0, c, dx, dy); if (k == 1) return textureGrad(uTex1, c, dx, dy); if (k == 3) return textureGrad(uTex3, c, dx, dy); return textureGrad(uTex2, c, dx, dy); }
 // size: in texels of the level that will be read. Clamped and mirrored textures keep half a texel away from their rims, or the opposite rim would show
 // that level: the card reads up to 16 places along the longer axis of a point's footprint, so the shorter axis counts. (With the longer one, a line at the rim of a texture would vanish at a flat angle.) And half of what that axis itself reaches towards the rim is kept free too
-vec2 level(float id, vec2 dx, vec2 dy) { float S = float(256 << (int(id) >> 9)); dx *= S; dy *= S; float a = dot(dx, dx), b = dot(dy, dy); vec2 far = abs(a > b ? dx : dy); a = sqrt(max(max(a, b), 1e-9)); return S / (exp2(ceil(max(0.0, log2(max(a / 16.0, abs(dx.x * dy.y - dx.y * dy.x) / a)) + 0.2))) + far); }
+vec2 level(float id, vec2 dx, vec2 dy) { float S = float(256 << min(int(id) >> 9, 2)); dx *= S; dy *= S; float a = dot(dx, dx), b = dot(dy, dy); vec2 far = abs(a > b ? dx : dy); a = sqrt(max(max(a, b), 1e-9)); return S / (exp2(ceil(max(0.0, log2(max(a / 16.0, abs(dx.x * dy.y - dx.y * dy.x) / a)) + 0.2))) + far); }
 vec2 wrap(vec2 uv, int f, vec2 size) { vec2 h = min(0.5 / size, 0.5); if ((f & 10) != 0) uv.x = clamp((f & 2) != 0 ? uv.x : 1.0 - abs(1.0 - mod(uv.x, 2.0)), h.x, 1.0 - h.x); if ((f & 20) != 0) uv.y = clamp((f & 4) != 0 ? uv.y : 1.0 - abs(1.0 - mod(uv.y, 2.0)), h.y, 1.0 - h.y); return uv; }
 `;
 export const TRACK_FS = F + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
