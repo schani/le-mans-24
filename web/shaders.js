@@ -89,7 +89,7 @@ export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; uniform
 // ---- what comes from the game's own polygon stream: cars, people, smoke. Corners: x and y in 640 x 480, z = 1 / w; normal seen from the camera
 const STREAM = `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aCol; layout(location = 3) in vec4 aOfs; layout(location = 4) in vec4 aNormal; uniform vec4 uGame; uniform mat4 uWhole; // inverse scales of the game's projection; for bodies from shape.js, whose corners are given in the car's own frame: where the car is
-vec3 place() { if (uWhole[3][3] > 0.5) return (uWhole * vec4(aPos, 1.0)).xyz; float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
+vec3 place() { if (uWhole[3][3] > 0.5) { vec3 p = aPos; if (aUv.x < -31.9 && aUv.x > -32.1) p.xy -= vec2(aUv.x + 32.0, aUv.y) * smoothstep(8.0, 27.0, length(uWhole[3].xyz)); return (uWhole * vec4(p, 1.0)).xyz; } float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
 `;
 export const CAR_VS = F + PLACE + STREAM + `out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; vUv = aUv; gl_Position = clip(vP); }`;
 export const CAR_CAST_VS = F + STREAM + `uniform mat4 uLight; out vec2 vUv; void main() { vUv = aUv; vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
