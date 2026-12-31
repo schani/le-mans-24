@@ -2,7 +2,7 @@
 // Nothing here runs when the original simulation is chosen.
 import { HEAP } from './engine.js';
 
-export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_SLOT_WORDS = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
+export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
 export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
 export const AIDS = {
   auto:   { sSpeed: 0.85, sCs: 0.70, abs: 0.5, tc: 0.5, stability: 0.25 },
@@ -11,12 +11,15 @@ export const AIDS = {
   strong: { sSpeed: 1.0,  sCs: 0.85, abs: 1.0, tc: 1.0, stability: 0.6  },
 };
 const DT = 1 / 120, EMPTY_FN = 0x8c026d8c;
-const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538;
+const VT_PLAYER = 0x8c1e8e68, VT_AI = 0x8c1e8c04, VT_PHYS = 0x8c1e9538, VT_COLLIDABLES = 0x8c1f1bbc, VT_CONE_PHYS = 0x8c1ef4e0, ENVIRONMENT = 0x8c27a898;
 const VT_PATCHES = [[0x8c1f18cc + 0x2c, EMPTY_FN], [0x8c1e8a08 + 0x2c, EMPTY_FN], [VT_PLAYER + 0xa8, EMPTY_FN], [VT_AI + 0xa8, EMPTY_FN]];
 const SURF_FLAGS = [0, 8, 4, 8, 8, 0x40, 0x40, 0x20, 0x20, 0x20]; // enum AIR..DIRT -> Dreamcast surface flags
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const ptr = a => (a >>> 24) === 0x8c;
 const wrapPi = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
+const dcTyreToSim = c => (c >= 0 && c <= 3) ? c + 1 : 1; // 0 Soft, 1 Hard, 2 Inter, 3 Wet -> sim.h 1..4
+const weatherCompound = wet => wet >= 0.60 ? 4 : wet >= 0.25 ? 3 : 1;
+const readWetness = e => { const env = e.r32(ENVIRONMENT); return ptr(env) ? clamp(e.rf(env + 0xac), 0, 1) : 0; };
 
 // ---- Virtual-hands steering filter & gear logic (deterministic at 120 Hz; never applies non-physical forces)
 export class Hands {
@@ -106,9 +109,10 @@ export class Hands {
   }
 }
 
-// ---- Pack SimCarState[] into compact f32 ring slot (for between.js, wheels.js, motors.js)
-export function packSim(sim, nCars, meta, f32, u32, off, seq, tick) {
-  u32[off] = seq >>> 0; u32[off + 1] = tick >>> 0; u32[off + 2] = nCars >>> 0; u32[off + 3] = 0;
+// ---- Pack SimCarState[] and SimCone[] into compact f32 ring slot (for between.js, wheels.js, motors.js)
+export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = null) {
+  const nCones = conesMeta ? Math.min(conesMeta.length, sim.coneCount ? sim.coneCount() : 0, SIM_CONES) : 0;
+  u32[off] = seq >>> 0; u32[off + 1] = tick >>> 0; u32[off + 2] = nCars >>> 0; u32[off + 3] = nCones >>> 0;
   for (let i = 0; i < nCars; i++) {
     const c = sim.cars[i], inp = sim.inputs[i], b = off + SIM_HEAD + i * SIM_CAR_WORDS;
     f32[b] = c.pos[0]; f32[b + 1] = c.pos[1]; f32[b + 2] = c.pos[2];
@@ -135,6 +139,12 @@ export function packSim(sim, nCars, meta, f32, u32, off, seq, tick) {
       u32[q + 13] = (Math.max(0, Math.min(9, Math.round(w.surface))) & 15) | (w.touching > 0.5 ? 16 : 0);
       f32[q + 14] = w.wear;
     }
+  }
+  for (let i = 0; i < nCones; i++) {
+    const cn = sim.coneStates[i], b = off + SIM_CONES_OFF + i * SIM_CONE_WORDS;
+    u32[b] = cn.active > 0.5 ? (conesMeta[i].rec >>> 0) : 0;
+    f32[b + 1] = cn.pos[0]; f32[b + 2] = cn.pos[1]; f32[b + 3] = cn.pos[2];
+    f32[b + 4] = cn.q[0]; f32[b + 5] = cn.q[1]; f32[b + 6] = cn.q[2]; f32[b + 7] = cn.q[3];
   }
 }
 
@@ -232,6 +242,32 @@ export function injectSim(e, f32, u32, off) {
     }
     wrote++;
   }
+
+  // Inject live trackside cone poses into lmCollidablesManager's plPhysicsDynamicBody instances
+  const nCones = u32[off + 3];
+  for (let i = 0; i < nCones && i < SIM_CONES; i++) {
+    const b = off + SIM_CONES_OFF + i * SIM_CONE_WORDS, rec = u32[b];
+    if (!ptr(rec)) continue;
+    const pp = r32(rec);
+    if (!ptr(pp) || r32(pp) !== VT_CONE_PHYS) continue;
+    const px = f32[b + 1], py = f32[b + 2], pz = f32[b + 3];
+    const qw = f32[b + 4], qx = f32[b + 5], qy = f32[b + 6], qz = f32[b + 7];
+    const xx = qx * qx, yy = qy * qy, zz = qz * qz, xy = qx * qy, xz = qx * qz, yz = qy * qz, wxq = qw * qx, wyq = qw * qy, wzq = qw * qz;
+    const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy + wzq),    r02 = 2 * (xz - wyq);
+    const r10 = 2 * (xy - wzq),    r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz + wxq);
+    const r20 = 2 * (xz + wyq),    r21 = 2 * (yz - wxq),    r22 = 1 - 2 * (xx + yy);
+    const cx = rf(pp + 0x74), cy = rf(pp + 0x78), cz = rf(pp + 0x7c);
+    wf(pp + 0x04, px + cx * r00 + cy * r10 + cz * r20);
+    wf(pp + 0x08, py + cx * r01 + cy * r11 + cz * r21);
+    wf(pp + 0x0c, pz + cx * r02 + cy * r12 + cz * r22);
+    wf(pp + 0x2c, qw); wf(pp + 0x30, qx); wf(pp + 0x34, qy); wf(pp + 0x38, qz);
+    wf(pp + 0x80, r00); wf(pp + 0x84, r01); wf(pp + 0x88, r02);
+    wf(pp + 0x8c, r10); wf(pp + 0x90, r11); wf(pp + 0x94, r12);
+    wf(pp + 0x98, r20); wf(pp + 0x9c, r21); wf(pp + 0xa0, r22);
+    wf(pp + 0xa4, px); wf(pp + 0xa8, py); wf(pp + 0xac, pz);
+    w32(rec + 0x24, 0); wf(rec + 0x28, 0);
+  }
+
   e.simView = { f32, u32, off, nCars };
   return wrote > 0;
 }
@@ -265,10 +301,10 @@ export class Bridge {
     this.sim = sim; this.bundle = bundle; this.ini = ini; this.ring = ring;
     this.ringF = new Float32Array(ring); this.ringU = new Uint32Array(ring);
     this.hands = new Hands();
-    this.attached = false; this.race = 0; this.meta = []; this.byPtr = new Map();
+    this.attached = false; this.race = 0; this.meta = []; this.conesMeta = []; this.byPtr = new Map();
     this.seq = 0; this.lastSlot = 0; this.tick = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
-    this.log = []; this.pendingEvents = []; this.t0 = null; this.hands0 = null;
+    this.log = []; this.pitEvents = new Map(); this.pendingEvents = []; this.t0 = null; this.hands0 = null;
   }
 
   modelOf(e, carPtr) {
@@ -300,7 +336,8 @@ export class Bridge {
         slot: meta.length, carPtr, cp, pd, pp, isPlayer, model, midAxleX, maxSteer,
         x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
         goodX: ox + midAxleX * fx, goodY: oy + midAxleX * fy, goodZ: oz + midAxleX * fz, goodH: Math.atan2(fy, fx),
-        lastFuelLitres: e.rf(cp + 0x450), pitStopTicks: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
+        lastFuelLitres: e.rf(cp + 0x450), lastDcWear: e.rf(cp + 0xec), lastDcTyre: e.r32(cp + 0x48c) | 0,
+        pitStopTicks: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
       });
     }
     if (!meta.length) return false;
@@ -312,13 +349,45 @@ export class Bridge {
 
     const { sim, bundle, ini } = this;
     sim.clear(0);
+    const wet = readWetness(e);
+    sim.weather.wet = wet;
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
-    const trim = bundle.track.trim, initFuel = ini.raceType === 1 ? 25 : -1;
+
+    // Place trackside cones from lmCollidablesManager (parsed from disc *_WITCHESHATS.VTXT)
+    const conesMeta = [];
+    const colMgr = e.r32(game + 0x58);
+    if (ptr(colMgr) && e.r32(colMgr) === VT_COLLIDABLES && sim.cones) {
+      const nCones = Math.min(SIM_CONES, e.r32(colMgr + 0x44) >>> 0), arr = e.r32(colMgr + 0x48);
+      if (nCones > 0 && ptr(arr)) {
+        const xyz = new Float64Array(nCones * 3);
+        let k = 0;
+        for (let i = 0; i < nCones; i++) {
+          const rec = e.r32(arr + i * 4);
+          if (!ptr(rec)) continue;
+          const x = e.rf(rec + 0x18), y = e.rf(rec + 0x1c), z = e.rf(rec + 0x20);
+          xyz[k * 3] = x; xyz[k * 3 + 1] = y; xyz[k * 3 + 2] = z;
+          conesMeta.push({ rec, x, y, z });
+          e.w32(rec + 0x24, 0);
+          k++;
+        }
+        if (k > 0) sim.cones(xyz.subarray(0, k * 3));
+      }
+    }
+
+    const trim = bundle.track.trim, defFuel = ini.raceType === 1 ? 25 : -1;
     const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
 
     for (const m of meta) {
       const cd = bundle.car(m.model);
-      if (!sim.car(m.slot, cd.physics, cd.name, { trim, fuel: initFuel })) throw new Error(`sim_car failed for ${cd.name}`);
+      if (!sim.car(m.slot, cd.physics, cd.name, { trim, fuel: defFuel })) throw new Error(`sim_car failed for ${cd.name}`);
+      // Honour workshop tyre compound choice (1..3 = Hard/Inter/Wet) and fuel fraction for the player; otherwise keep weather-appropriate default
+      if (m.isPlayer) {
+        const dcTyre = m.lastDcTyre;
+        const dcFuelFrac = e.rf(m.cp + 0x484);
+        const wantFuel = ini.raceType !== 1 && dcFuelFrac > 0.05 && dcFuelFrac < 0.99 ? dcFuelFrac * (sim.cars[m.slot].fuel_max || 75) : -1;
+        const wantTyre = (dcTyre >= 1 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : 0;
+        if (wantFuel >= 0 || wantTyre > 0) sim.service(m.slot, wantFuel, wantTyre);
+      }
       sim.place(m.slot, m.x, m.y, m.z, m.heading, 0);
       const inp = sim.inputs[m.slot];
       inp.mode = m.isPlayer ? 1 : 3;
@@ -327,12 +396,12 @@ export class Bridge {
       inp.auto_clutch = 1;
     }
 
-    this.race = race; this.meta = meta; this.byPtr = new Map(meta.map(m => [m.carPtr, m]));
+    this.race = race; this.meta = meta; this.conesMeta = conesMeta; this.byPtr = new Map(meta.map(m => [m.carPtr, m]));
     this.hands.reset(); this.t0 = sim.save(); this.hands0 = this.hands.save();
     this.attached = true; this.tick = 0; this.seq = 1; this.lastSlot = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
-    this.log.length = 0; this.pendingEvents.length = 0;
-    packSim(sim, meta.length, meta, this.ringF, this.ringU, 0, this.seq, this.tick);
+    this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
+    packSim(sim, meta.length, meta, this.ringF, this.ringU, 0, this.seq, this.tick, conesMeta);
     injectSim(e, this.ringF, this.ringU, 0);
     return true;
   }
@@ -341,7 +410,7 @@ export class Bridge {
     if (!this.attached) return;
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
-    this.log.length = 0; this.pendingEvents.length = 0;
+    this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
     for (const m of this.meta) { m.pitStopTicks = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
   }
 
@@ -416,6 +485,8 @@ export class Bridge {
       const idx = Math.min(this.replayTick++, this.log.length - 1);
       raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1 };
       effStarted = !!raw.started;
+      const pe = this.pitEvents.get(idx);
+      if (pe) for (const s of pe) sim.service(s.slot, s.fuelKg, s.cmp);
     } else {
       raw = {
         steer: rawInput?.steer ?? 0, throttle: rawInput?.throttle ?? 0, brake: rawInput?.brake ?? 0,
@@ -433,7 +504,7 @@ export class Bridge {
 
     for (const m of meta) {
       const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
-      const inPit = e.r8(m.carPtr + 0x1a0) !== 0;
+      const inPit = e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0;
       const finished = e.r8(m.carPtr + 0x15c) !== 0;
 
       if (!effStarted) {
@@ -476,12 +547,13 @@ export class Bridge {
         }
       }
 
-      // Pit stop service detection (CPPitObserver refuel bump or 2 s stationary stop in pit lane)
+      // Fallback pit service if stationary in pit lane >= 2 s without CPPitObserver trigger (e.g. practice)
       if (inPit) {
-        const curFuelLitres = e.rf(m.cp + 0x450);
         if (car.speed < 0.8) m.pitStopTicks++; else m.pitStopTicks = 0;
-        if (!m.pitServiced && (curFuelLitres > m.lastFuelLitres + 2.0 || m.pitStopTicks === 240)) {
-          sim.service(m.slot, car.fuel_max || 75, 1);
+        if (!m.pitServiced && m.pitStopTicks === 240) {
+          const dcTyre = e.r32(m.cp + 0x48c) | 0;
+          const cmp = (dcTyre >= 1 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : weatherCompound(sim.weather.wet);
+          sim.service(m.slot, car.fuel_max || 75, cmp);
           m.pitServiced = true;
         }
       } else {
@@ -509,20 +581,45 @@ export class Bridge {
 
     const slot = ++this.seq % SIM_SLOTS;
     this.lastSlot = slot;
-    packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.tick);
+    packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.tick, this.conesMeta);
     return { slot, seq: this.seq, tick: this.tick, paused: false };
   }
 
   // Apply latest simRing slot and accumulated events into Dreamcast RAM at 30 Hz js_step.
   applyToEngine(e, game) {
     if (!this.isLive(e, game)) return false;
+    const { sim, meta, conesMeta, pendingEvents } = this;
+    // Live weather wetness sync + detect Dreamcast pit-crew service (fn_8c02bb84) BEFORE overwriting carPhysics
+    sim.weather.wet = readWetness(e);
+    let serviced = false;
+    if (!this.inReplay) {
+      for (const m of meta) {
+        const inPit = e.r8(m.carPtr + 0x50) !== 0 || e.r8(m.carPtr + 0x1a0) !== 0;
+        const curFuelLitres = e.rf(m.cp + 0x450), curWear = e.rf(m.cp + 0xec), curDcTyre = e.r32(m.cp + 0x48c) | 0;
+        const fuelUp = curFuelLitres > m.lastFuelLitres + 0.5;
+        const tyreChg = (m.lastDcWear > 0.002 && curWear < 1e-4) || (inPit && curDcTyre !== m.lastDcTyre);
+        if (inPit && (fuelUp || tyreChg)) {
+          const car = sim.cars[m.slot], tank = e.rf(m.pd + 0x3e0) || 100;
+          const fuelKg = fuelUp ? clamp(curFuelLitres / tank, 0, 1) * (car.fuel_max || 75) : -1;
+          const cmp = tyreChg ? dcTyreToSim(curDcTyre) : 0;
+          sim.service(m.slot, fuelKg, cmp);
+          let list = this.pitEvents.get(this.tick);
+          if (!list) this.pitEvents.set(this.tick, list = []);
+          list.push({ slot: m.slot, fuelKg, cmp });
+          m.pitServiced = true;
+          serviced = true;
+        }
+        m.lastDcTyre = curDcTyre;
+      }
+    }
+    if (serviced) packSim(sim, meta.length, meta, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS, this.seq, this.tick, conesMeta);
     const ok = injectSim(e, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS);
     if (!ok) return false;
-    const { meta, pendingEvents } = this;
     for (const m of meta) {
       e.u8[HEAP + (m.cp + 0x420 & 0xffffff)] = 0;
       e.u8[HEAP + (m.cp + 0x421 & 0xffffff)] = 0;
       m.lastFuelLitres = e.rf(m.cp + 0x450);
+      m.lastDcWear = e.rf(m.cp + 0xec);
     }
     if (pendingEvents.length) {
       let bestPlayer = null;

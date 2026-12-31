@@ -146,12 +146,57 @@ const pMetaA = resA.bridge.meta.find(m => m.isPlayer), pCarA = resA.sim.cars[pMe
 check(resA.bridge.meta.length === 12, 'suzuka-attach', `cars=${resA.bridge.meta.length} player=${pMetaA.model}`);
 check(holdDrift < 0.05 && holdRpm > 2000, 'countdown-hold', `drift=${holdDrift.toFixed(4)} m rpm=${holdRpm.toFixed(0)}`);
 check(pCarA.speed > 20 && pCarA.gear >= 2, 'suzuka-drive', `speed=${(pCarA.speed * 3.6).toFixed(1)} km/h gear=${pCarA.gear} rpm=${pCarA.rpm.toFixed(0)}`);
+const aiMoving = resA.bridge.meta.filter(m => !m.isPlayer && resA.sim.cars[m.slot].speed > 15).length;
+check(aiMoving >= 9, 'ai-opponents-drive', `moving=${aiMoving}/11`);
 check(betweenOk && ramUnchanged, 'between-120hz', `drawn=${betweenOk} avg=${betweenMs.toFixed(2)} ms ramUnchanged=${ramUnchanged}`);
 
-// Test pit service
-const fuelBefore = pCarA.fuel;
-resA.sim.service(pMetaA.slot, pCarA.fuel_max, 1);
-check(pCarA.fuel >= pCarA.fuel_max - 0.01 && pCarA.fuel >= fuelBefore, 'pit-service', `fuel ${fuelBefore.toFixed(2)} -> ${pCarA.fuel.toFixed(2)}/${pCarA.fuel_max}`);
+// Test trackside cones: placed from lmCollidablesManager (*_WITCHESHATS.VTXT), knock cone 0 -> moves in sim AND Dreamcast plPhysics, resets on restart!
+{
+  const br = resA.bridge, e = resA.e;
+  const nCones = br.conesMeta.length;
+  check(nCones > 0 && br.sim.coneCount() === nCones, 'cones-placed', `count=${nCones}`);
+  if (nCones > 0) {
+    const c0 = br.conesMeta[0], st0 = br.sim.coneStates[0];
+    const x0 = st0.pos[0], y0 = st0.pos[1], z0 = st0.pos[2];
+    const savedW = br.sim.save();
+    // Place player car 2 m behind cone 0 heading straight into it at 25 m/s
+    br.sim.place(pMetaA.slot, x0 - 2.0, y0, z0, 0, 25);
+    for (let k = 0; k < 40; k++) { br.sim.inputs[pMetaA.slot].mode = 1; br.sim.inputs[pMetaA.slot].throttle = 0.5; br.sim.inputs[pMetaA.slot].brake = 0; br.sim.step(); }
+    const moved = Math.hypot(st0.pos[0] - x0, st0.pos[1] - y0);
+    br.lastSlot = (br.lastSlot + 1) % 8;
+    const { packSim } = await import('../web/bridge.js');
+    packSim(br.sim, br.meta.length, br.meta, br.ringF, br.ringU, br.lastSlot * SIM_SLOT_WORDS, ++br.seq, br.tick, br.conesMeta);
+    injectSim(e, br.ringF, br.ringU, br.lastSlot * SIM_SLOT_WORDS);
+    const ppCone = e.r32(c0.rec);
+    const dcDist = Math.hypot(e.rf(ppCone + 0xa4) - st0.pos[0], e.rf(ppCone + 0xa8) - st0.pos[1]);
+    check(st0.hit > 0.5 && moved > 1.0 && dcDist < 0.01, 'cones-knock-and-sync', `hit=${st0.hit} moved=${moved.toFixed(2)}m dcErr=${dcDist.toFixed(4)}m`);
+    // Restore (restart / replay) puts cone back upright at initial pos
+    br.sim.restore(savedW);
+    packSim(br.sim, br.meta.length, br.meta, br.ringF, br.ringU, br.lastSlot * SIM_SLOT_WORDS, ++br.seq, br.tick, br.conesMeta);
+    injectSim(e, br.ringF, br.ringU, br.lastSlot * SIM_SLOT_WORDS);
+    const resetErr = Math.hypot(e.rf(ppCone + 0xa4) - x0, e.rf(ppCone + 0xa8) - y0);
+    check(st0.hit < 0.5 && resetErr < 0.01, 'cones-reset', `hit=${st0.hit} resetErr=${resetErr.toFixed(4)}m`);
+  }
+}
+
+// Test pit service via Dreamcast CPPitObserver memory writes (fuel bump + Inter tyre compound = 2 -> sim 3)
+{
+  const br = resA.bridge, e = resA.e;
+  const savedW = br.sim.save();
+  const fuelBefore = pCarA.fuel;
+  br.sim.service(pMetaA.slot, 15, 1); // drain to 15 kg
+  br.lastFuelLitres = pMetaA.lastFuelLitres = 20;
+  pMetaA.lastDcWear = 0.2; pMetaA.lastDcTyre = 0;
+  e.u8[HEAP + (pMetaA.carPtr + 0x50 & 0xffffff)] = 1; // in pit lane
+  e.f32[HEAP + (pMetaA.cp + 0x450 & 0xffffff) >> 2] = e.rf(pMetaA.pd + 0x3e0) * 0.9; // 90% tank refuel
+  e.f32[HEAP + (pMetaA.cp + 0xec & 0xffffff) >> 2] = 0; // fresh tyres
+  e.w32(pMetaA.cp + 0x48c, 2); // Inter in Dreamcast enum -> sim 3
+  br.applyToEngine(e, resA.gamePtr);
+  const fuelAfter = pCarA.fuel;
+  e.u8[HEAP + (pMetaA.carPtr + 0x50 & 0xffffff)] = 0;
+  check(fuelAfter > 50 && br.pitEvents.size > 0 && br.pitEvents.get(br.tick)?.[0]?.cmp === 3, 'pit-service-compound', `fuel 15 -> ${fuelAfter.toFixed(1)} kg cmp=${br.pitEvents.get(br.tick)?.[0]?.cmp}`);
+  br.sim.restore(savedW); br.pitEvents.clear(); pMetaA.pitServiced = false; pMetaA.lastDcTyre = 0; e.w32(pMetaA.cp + 0x48c, 0);
+}
 
 // Test deterministic replay: flip game's replayState to 0 so Bridge itself enters replay mode and replays its recorded log!
 {
