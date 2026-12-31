@@ -33,6 +33,7 @@ extern "C" void *memset(void *d, int v, unsigned long n) { u8 *a = (u8 *)d; whil
 // (The list lies outside of what is copied.)
 static u32 &placed = *(u32 *)0x5ff0000, *const places = (u32 *)0x5ff0004; extern "C" u32 stepScan() { placed = 0; for (u32 *p = (u32 *)(HEAP + 0x10000), *e = (u32 *)(HEAP + 0x1000000); p < e; p += 4) { typedef u32 V __attribute__((vector_size(16))); V v; __builtin_memcpy(&v, p, 16); v = (V)(v == 0x3d088889); if (!(v[0] | v[1] | v[2] | v[3])) continue; for (u32 k = 0; k < 4; k++) if (p[k] == 0x3d088889 && placed < 1024) places[placed++] = (u32)(p + k); } return placed; }
 void fn_8c0851f8(i32 a0, f32 f4); void fn_8c09100c(i32 a0);
-extern "C" void stepPart(u32 game, float part, i32 early) { if (early) { fn_8c0851f8(I(game, 0x9c), F(I(0x8c23dab0), 0xa4)); fn_8c09100c(I(game, 0x44)); }
+// (Taken before the picture, the copy still says which buttons have just been pressed or let go. The last step has seen to that; without forgetting it they would act once more in the copy, and the view would jump there and back.)
+extern "C" void stepPart(u32 game, float part, i32 early) { if (early) { for (u32 k = 0; k < 4; k++) if (u32 d = I(I(0x8c264da8) + k * 4, 0x10)) if (u32 s = I(d, 0x8)) I(s, 0x14) = I(s, 0x18) = 0; fn_8c0851f8(I(game, 0x9c), F(I(0x8c23dab0), 0xa4)); fn_8c09100c(I(game, 0x44)); }
   if (!placed) stepScan(); else for (u32 k = 0; k < placed; k++) if (*(u32 *)places[k] != 0x3d088889) { stepScan(); break; } f32 dt = f32(part / 30.0f); for (u32 k = 0; k < placed; k++) *(f32 *)places[k] = dt;
   Regs g; __builtin_memset(&g, 0, sizeof g); g.r[4] = game; g.fr[4] = dt.v; Frame f(256); g.r[15] = g_sp; callAddr(0x8c01ad60, g); }
