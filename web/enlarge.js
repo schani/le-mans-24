@@ -15,4 +15,6 @@ export class Enlarger {
   back(w, { id, data, sharp, error }) { const job = w.jobs.get(id); w.jobs.delete(id); if (job) { const last = sharp || error; if (data && !job.dropped) job.done(data, sharp); if (!last && !job.dropped) { job.sharp = true; this.later.push(job); } else { this.left--; job.px = null; } } this.go(); }
   // forget what has not been started
   drop() { for (const j of [...this.first, ...this.later, ...this.workers.flatMap(w => [...w.jobs.values()])]) j.dropped = true; this.left -= this.first.length + this.later.length; this.first = []; this.later = []; }
+  // release worker threads right away when idle between races
+  stop() { this.drop(); clearTimeout(this.idle); for (const w of this.workers.splice(0)) w.terminate(); this.left = 0; }
 }
