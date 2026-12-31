@@ -5,7 +5,7 @@
 
 namespace {
 
-static constexpr int MAX_CONTACTS = 256;
+static constexpr int MAX_CONTACTS = 1024;
 static constexpr f64 V_REST_THRESH = 1.0; // m/s: below this, restitution = 0 (no resting bounce)
 static constexpr f64 PEN_SLOP = 0.004;    // 4 mm penetration slop for position solver
 static constexpr f64 CHAMFER_R = 0.08;    // 8 cm vertical corner chamfer on car OBBs
@@ -69,7 +69,7 @@ static void obb_aabb(const BodyCache &bc, f64 pad, V3 &bmin, V3 &bmax) {
   bmax = bc.center_w + ex;
 }
 
-// ---- 1. Underbody skid points against smoothed ground ----
+// ---- 1. Underbody skid points (and roof corners when rolled/inverted) against smoothed ground ----
 static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact *cs, int &nc) {
   const int sk = min(6, max(0, b.skids));
   int area = -1;
@@ -82,12 +82,28 @@ static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact
       push_contact(cs, nc, idx, -2, {pw.x, pw.y, g.z}, g.normal, pen, 0.35, 0.05);
     }
   }
+  // When tilted/inverted, test the 4 upper OBB corners so an upside-down car rests on its roof instead of sinking
+  if (bc.m.z.z < 0.85) {
+    const V3 c_loc = (b.box_min + b.box_max) * 0.5;
+    for (int k = 0; k < 4; k++) {
+      const V3 loc = {c_loc.x + ((k & 1) ? bc.half_ext.x : -bc.half_ext.x),
+                      c_loc.y + ((k & 2) ? bc.half_ext.y : -bc.half_ext.y),
+                      c_loc.z + bc.half_ext.z};
+      const V3 pw = b.pos + out(bc.m, loc);
+      SimGround g;
+      if (!sim_ground(pw.x, pw.y, pw.z + 0.8, area, false, g)) continue;
+      const f64 pen = (g.z - pw.z) * max(0.3, g.normal.z);
+      if (pen > 0.0) {
+        push_contact(cs, nc, idx, -2, {pw.x, pw.y, g.z}, g.normal, pen, 0.42, 0.05);
+      }
+    }
+  }
 }
 
 // ---- 2. Chamfered OBB against track wall Faces and crease Edges ----
 static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact *cs, int &nc) {
   V3 bmin, bmax;
-  obb_aabb(bc, 0.25, bmin, bmax);
+  obb_aabb(bc, 0.40, bmin, bmax);
   const TrackFace *faces[64];
   f64 thickness = 0.20;
   const int nf = sim_query_faces(bmin, bmax, faces, 64, thickness);
@@ -95,36 +111,57 @@ static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact
   const f64 r_ch = min(CHAMFER_R, 0.25 * min(bc.half_ext.x, bc.half_ext.y));
   const V3 he_in = {max(0.05, bc.half_ext.x - r_ch), max(0.05, bc.half_ext.y - r_ch), bc.half_ext.z};
   const V3 c_loc = (b.box_min + b.box_max) * 0.5;
-  V3 corners[8];
+  // 8 OBB corners + 4 mid-height bumper/side points + car center (catches narrow wall panels & seam crossings)
+  V3 pts[13];
   for (int k = 0; k < 8; k++) {
     const V3 loc = {c_loc.x + ((k & 1) ? he_in.x : -he_in.x),
                     c_loc.y + ((k & 2) ? he_in.y : -he_in.y),
                     c_loc.z + ((k & 4) ? he_in.z : -he_in.z)};
-    corners[k] = b.pos + out(bc.m, loc);
+    pts[k] = b.pos + out(bc.m, loc);
   }
+  pts[8]  = b.pos + out(bc.m, {c_loc.x + he_in.x, c_loc.y,           c_loc.z});
+  pts[9]  = b.pos + out(bc.m, {c_loc.x - he_in.x, c_loc.y,           c_loc.z});
+  pts[10] = b.pos + out(bc.m, {c_loc.x,           c_loc.y + he_in.y, c_loc.z});
+  pts[11] = b.pos + out(bc.m, {c_loc.x,           c_loc.y - he_in.y, c_loc.z});
+  pts[12] = bc.center_w;
 
   for (int fi = 0; fi < nf; fi++) {
     const TrackFace &f = *faces[fi];
     const f64 plane_front = f.plane_d + thickness;
-    // Quick center-side check: skip walls whose back faces the car (car is behind the slab)
+    // Center-side slab check: skip walls whose back clearly faces the car (e.g. pit lane behind a thin pit wall),
+    // but NEVER drop penetrating corners when the car center is on the track side or wedged up to 0.75 m into the wall.
     const f64 dc = dot(bc.center_w, f.n) - plane_front;
-    if (dc < -bc.radius - thickness - 0.5 || dc > bc.radius + r_ch) continue;
-    const f64 u_pad = (r_ch + 0.05) * length(f.u_axis);
-    const f64 v_pad = (r_ch + 0.05) * length(f.v_axis);
+    if (dc < -thickness - 0.65 || dc > bc.radius + r_ch) continue;
+    const f64 u_pad = (r_ch + 0.12) * length(f.u_axis);
+    const f64 v_pad = (r_ch + 0.12) * length(f.v_axis);
     const bool quad = (f.flags & 0x08000000u) != 0;
 
-    for (int k = 0; k < 8; k++) {
-      const f64 d_plane = dot(corners[k], f.n) - plane_front;
+    // Keep up to the 2 deepest penetrating sample points per wall face (prevents contact-buffer flood in 24-car piles)
+    int best_k[2] = {-1, -1};
+    f64 best_pen[2] = {0.0, 0.0};
+    V3 best_proj[2] = {};
+    for (int k = 0; k < 13; k++) {
+      const f64 d_plane = dot(pts[k], f.n) - plane_front;
       const f64 d = d_plane - r_ch;
-      if (d >= 0.0 || d < -thickness - 0.75) continue;
-      const V3 proj = corners[k] - f.n * d_plane;
+      if (d >= 0.0) continue;
+      const f64 pen = -d;
+      if (pen > 3.5) continue;
+      const V3 proj = pts[k] - f.n * d_plane;
       const f64 u = f.u_off - dot(proj, f.u_axis);
       if (u < -u_pad || u > 1.0 + u_pad) continue;
       const f64 v = f.v_off - dot(proj, f.v_axis);
       if (v < -v_pad) continue;
       if (quad) { if (v > 1.0 + v_pad) continue; }
       else      { if (u + v > 1.0 + max(u_pad, v_pad)) continue; }
-      push_contact(cs, nc, idx, -1, proj, f.n, -d, 0.25, 0.12);
+      if (pen > best_pen[0]) {
+        best_pen[1] = best_pen[0]; best_k[1] = best_k[0]; best_proj[1] = best_proj[0];
+        best_pen[0] = pen; best_k[0] = k; best_proj[0] = proj;
+      } else if (pen > best_pen[1]) {
+        best_pen[1] = pen; best_k[1] = k; best_proj[1] = proj;
+      }
+    }
+    for (int j = 0; j < 2; j++) {
+      if (best_k[j] >= 0) push_contact(cs, nc, idx, -1, best_proj[j], f.n, best_pen[j], 0.25, 0.12);
     }
   }
 
@@ -213,7 +250,9 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
   const V3 d = ca.center_w - cb.center_w;
   if (dot(d, d) > sq(ca.radius + cb.radius + 0.05)) return;
 
+  const bool same_level = ca.m.z.z > 0.70 && cb.m.z.z > 0.70 && abs(d.z) < 0.50;
   f64 min_pen = 1e18;
+  f64 best_score = 1e18;
   V3 best_axis = {0, 0, 1};
   int best_type = -1; // 0..2 face of A, 3..5 face of B, 6..14 edge-edge (i*3+j)
 
@@ -225,7 +264,11 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
     const f64 rb = obb_proj_radius(cb.m, cb.half_ext, ax);
     const f64 pen = ra + rb - abs(dot(d, ax));
     if (pen <= 0.0) return false;
-    if (pen * bias < min_pen) {
+    // Prevent cars on the same road level from choosing a steep/vertical separating axis and climbing onto each other
+    f64 score = pen * bias;
+    if (same_level && abs(ax.z) > 0.35) score *= 3.0;
+    if (score < best_score) {
+      best_score = score;
       min_pen = pen;
       best_axis = dot(d, ax) >= 0.0 ? ax : -ax; // points from B to A
       best_type = type;
@@ -237,10 +280,17 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
   for (int i = 0; i < 3; i++) if (!test_axis(obb_axis(cb.m, i), 3 + i, 1.0)) return;
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 3; j++) {
-      if (!test_axis(cross(obb_axis(ca.m, i), obb_axis(cb.m, j)), 6 + i * 3 + j, 1.03)) return;
+      if (!test_axis(cross(obb_axis(ca.m, i), obb_axis(cb.m, j)), 6 + i * 3 + j, 1.05)) return;
     }
   }
   if (best_type < 0) return;
+
+  // Flatten slightly pitched normals on same-level touches so low noses/rolled fenders push horizontally instead of wedging
+  V3 contact_n = best_axis;
+  if (same_level && abs(contact_n.z) < 0.65) {
+    const f64 hlen = sqrt(contact_n.x * contact_n.x + contact_n.y * contact_n.y);
+    if (hlen > 1e-6) contact_n = {contact_n.x / hlen, contact_n.y / hlen, 0.0};
+  }
 
   if (best_type >= 6) {
     const int ea = (best_type - 6) / 3, eb = (best_type - 6) % 3;
@@ -248,7 +298,7 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
     support_edge(ca, -best_axis, a0, a1, ea);
     support_edge(cb,  best_axis, b0, b1, eb);
     const V3 pt = closest_pt_edges(a0, a1, b0, b1);
-    push_contact(cs, nc, ia, ib, pt, best_axis, min_pen, 0.22, 0.15);
+    push_contact(cs, nc, ia, ib, pt, contact_n, min_pen, 0.22, 0.15);
     return;
   }
 
@@ -300,14 +350,17 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
     if (sep <= 0.002) {
       const f64 pen = max(0.0, -sep);
       const V3 pt = poly_a[i] - ref_n * (0.5 * sep);
-      push_contact(cs, nc, ia, ib, pt, best_axis, pen, 0.22, 0.15);
+      push_contact(cs, nc, ia, ib, pt, contact_n, pen, 0.22, 0.15);
       added++;
     }
   }
   if (added == 0) {
-    push_contact(cs, nc, ia, ib, (ca.center_w + cb.center_w) * 0.5, best_axis, min_pen, 0.22, 0.15);
+    push_contact(cs, nc, ia, ib, (ca.center_w + cb.center_w) * 0.5, contact_n, min_pen, 0.22, 0.15);
   }
 }
+
+static BodyCache g_bc[CARS];
+static Contact g_cs[MAX_CONTACTS];
 
 } // namespace
 
@@ -316,7 +369,7 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
   if (!bodies || n <= 0) return;
   if (n > CARS) n = CARS;
 
-  BodyCache bc[CARS];
+  BodyCache *bc = g_bc;
   for (int i = 0; i < n; i++) {
     if (bodies[i].mode == 0) continue;
     bc[i].saved = bodies[i];
@@ -327,7 +380,7 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     bc[i].radius = length(bc[i].half_ext);
   }
 
-  Contact cs[MAX_CONTACTS];
+  Contact *cs = g_cs;
   int nc = 0;
 
   // 1. Floor & wall contacts for simulated cars (mode 1 or 3)
@@ -442,7 +495,11 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     const f64 pl = length(pv[i]);
     if (pl > 0.15) pv[i] = pv[i] * (0.15 / pl);
     bodies[i].pos += pv[i];
-    if (length(pw[i]) > 1e-12) bodies[i].q = unit(turn(pw[i]) * bodies[i].q);
+    const f64 wl = length(pw[i]);
+    if (wl > 1e-12) {
+      const V3 w_clamped = wl > 0.06 ? pw[i] * (0.06 / wl) : pw[i];
+      bodies[i].q = unit(turn(w_clamped) * bodies[i].q);
+    }
   }
 
   // 6. Restore mode-2 ("led from outside") bodies so their kinematics remain untouched
