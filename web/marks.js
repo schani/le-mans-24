@@ -7,8 +7,8 @@ export const VS = HEAD + FRAME + COMMON + PLACE + `
 layout(location = 0) in vec4 aFrom; layout(location = 1) in vec4 aSideFrom; layout(location = 2) in vec4 aTo; layout(location = 3) in vec4 aSideTo; layout(location = 4) in vec4 aKind;
 // aFrom, aTo: ends of the strip (world) and how strong it is there; aSide…: from the middle to the edge, and the way so far in metres; aKind: ground, number of the wheel, how much the tyre moves sideways, half width
 out vec3 vP; out vec4 vM; flat out vec4 vKind; const float WIDER = 1.2;
-void main() { float t = float(gl_VertexID >> 1), s = float(gl_VertexID & 1) * 2.0 - 1.0; vec3 p = mix(aFrom.xyz, aTo.xyz, t) - uEye.xyz + mix(aSideFrom.xyz, aSideTo.xyz, t) * s * WIDER; // for the depth test a little nearer: the ground of the physics lies up to 3 cm below the one that is seen
-  vP = p; vM = vec4(s * WIDER, mix(aSideFrom.w, aSideTo.w, t), mix(aFrom.w, aTo.w, t), 0.0); vKind = aKind; float d = max(length(p), 1.0); vec4 g = clip(p), h = clip(p * (1.0 - (0.3 + 0.004 * d) / d)); gl_Position = vec4(g.xy, h.z / h.w * g.w, g.w); }`;
+void main() { float t = float(gl_VertexID >> 1), s = float(gl_VertexID & 1) * 2.0 - 1.0; vec3 p = mix(aFrom.xyz, aTo.xyz, t) - uEye.xyz + mix(aSideFrom.xyz, aSideTo.xyz, t) * s * WIDER; // for the depth test they are where the view meets a film 3.5 cm above the ground, since the ground of the physics lies up to 3 cm below the one that is seen. (Simply nearer to the camera, by a third of a metre, they lay over the wheels)
+  vP = p; vM = vec4(s * WIDER, mix(aSideFrom.w, aSideTo.w, t), mix(aFrom.w, aTo.w, t), 0.0); vKind = aKind; vec4 g = clip(p), h = clip(p * (1.0 - min(0.035 / max(-p.y, 0.05), 0.5))); gl_Position = vec4(g.xy, h.z / h.w * g.w, g.w); }`;
 const FS = HEAD + FRAME + COMMON + `
 in vec3 vP; in vec4 vM; flat in vec4 vKind; layout(location = 0) out vec4 o; uniform float uFade;
 float noise(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y); }
