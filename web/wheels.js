@@ -192,6 +192,7 @@ export class Wheels {
       w.ax = nax; w.ay = nay; w.az = naz; w.ux = nux; w.uy = nuy; w.uz = nuz;
       w.angle = rSign * turned; k.spin = rSign * spin; k.heat = Math.max(0, Math.min(1, (bTemp - 260) / 480));
     }
+    if (k.front) car.steer = Math.max(-0.86, Math.min(0.86, -4*k.side*(w.ax*car.ahead[0]+w.ay*car.ahead[1]+w.az*car.ahead[2])));
     return w;
   }
   // is this the brake disc, the rim, …: lies wholly within one of the wheels?

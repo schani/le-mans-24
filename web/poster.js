@@ -71,7 +71,7 @@ void main() {
   if (uKind == 7) { o = vec4(NAVY, k.a); return; }
   vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = uKind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
   float nl = dot(n, l), s = nl > -0.05 ? bySun(vP, g) : 0.0, nv = clamp(dot(n, v), 0.0, 1.0), open = skyShare(textureLod(uVolumeMap, cell(vP), 0.0), n); vec3 r = reflect(-v, n), h = normalize(v + l);
-  if (uKind == 3) { float e = r.y + r.x * 0.35 + grain.g * 0.03; vec3 c = mix(NAVY, TEAL, 0.55 * cut(e - 0.42)); c = mix(c, CREAM, cut(e - 0.5) * cut(0.62 - e)); c = mix(c, CREAM, cut(dot(n, h) - 0.985) * s); o = vec4(dark(c, 0.0), 0.9); return; }
+  if (uKind == 3) { float e = r.y + r.x * 0.35 + grain.g * 0.03; vec3 c = mix(NAVY, TEAL, 0.55 * cut(e - 0.42)); c = mix(c, CREAM, cut(e - 0.5) * cut(0.62 - e)); c = mix(c, CREAM, cut(dot(n, h) - 0.985) * s); o = vec4(dark(c, 0.0), abs(vUv.x+12.0)<0.01 ? 0.39 : 0.9); return; }
   vec3 ink = nearest(k.rgb); float lamp = lamps(vP, n), light = min(lamp * 4.0, 1.0) + smoothstep(-0.05, 0.45, nl) * s * 0.7 + open * 0.3 * (0.5 + 0.5 * n.y) + grain.g * 0.05; vec3 A = ink, B = mix(ink, over(ink), 0.5), C = over(ink); vec3 c = mix(C, mix(B, A, cut(light - 0.42)), cut(light - 0.2));
   if (uKind < 2) { float sky = r.y + grain.g * 0.04; c = mix(c, mix(ink, CREAM, 0.6), cut(sky - 0.62) * cut(0.35 - nv + 0.3 * n.y) * 0.8); c = mix(c, mix(c, NAVY, 0.55), cut(0.03 - abs(sky - 0.02)) ); c = mix(c, CREAM, cut(dot(n, h) - 0.975 + grain.r * 0.004) * s); }
 ${PANEL_INK}

@@ -11,11 +11,28 @@ export class Shape {
   done(r) { const m = this.waiting.get(r.id); if (!m) return; this.waiting.delete(r.id); if (r.data) this.load(m, r); if (!this.waiting.size) { clearTimeout(this.idle); this.idle = setTimeout(() => { if (!this.waiting.size) { this.worker?.terminate(); this.worker = null; } }, 4000); } }
   // makes room: the model that has not been seen for the longest time goes
   forget() { let old = null; for (const [key, m] of this.models) if (m.vao && (!old || m.seen < old[1].seen)) old = [key, m]; if (!old || this.count - old[1].seen < 240) return false; const { gl } = this.s, [key, m] = old; gl.deleteVertexArray(m.vao); m.buffers.forEach(b => gl.deleteBuffer(b)); m.vao = null; this.models.delete(key); for (const [id, l] of this.last) if (l.delete(m) && !l.size) this.last.delete(id); return true; }
+  // The helmet is a separate moving object. Measure its crown in car coordinates
+  // once, using the same inverse projection as for the body.
+  helmet(pic,c,list) {
+    const R=pic.recs;
+    for (const r of list) {
+      if (r.c!==2 || R[r.q+5]!==96) continue;
+      const v=this.take(pic,c,[r])?.[0].v; if (!v) continue;
+      let x=0,z=0,lo=9,hi=-9;
+      for(let i=0;i<v.length;i+=11){ x+=v[i]; z+=v[i+2]; lo=Math.min(lo,v[i+1]); hi=Math.max(hi,v[i+1]); }
+      if (Math.abs(x/96)>1 || Math.abs(z/96)>0.48 || lo<0.59 || hi>1.34 || hi-lo<0.14 || hi-lo>0.21) continue;
+      const bounds=[0,2].map(j=>{const a=Array.from({length:96},(_,i)=>v[i*11+j]);return [Math.min(...a),Math.max(...a)]});
+      if (bounds.some(([a,b])=>b-a<0.24 || b-a>0.35)) continue;
+      return {id:R[r.q+11],at:[(bounds[0][0]+bounds[0][1])/2,hi-0.146,(bounds[1][0]+bounds[1][1])/2]};
+    }
+  }
   // finds the bodies among the parts of the picture; those whose model is ready get `body`: what to draw in their place
-  find(pic, lists, cars) { const { recs: R } = pic, by = new Map(); this.shown = 0; this.count++; if (this.broken) return; for (const c of cars) if (c.d < FAR) by.set(c.id, { c, parts: [] }); if (!by.size) return; for (const k of KINDS) for (const r of lists[k]) if (r.car && !r.skip) { r.list = k; by.get(R[r.q + 11])?.parts.push(r); }
+  find(pic, lists, cars) { const { recs: R } = pic, by = new Map(); const replaced = new Set(); this.shown = 0; this.count++; if (this.broken) return; for (const c of cars) if (c.d < FAR) by.set(c.id, { c, parts: [] }); if (!by.size) return; for (const k of KINDS) for (const r of lists[k]) if (r.car && !r.skip) { r.list = k; by.get(R[r.q + 11])?.parts.push(r); }
     const near = [...by.values()].filter(x => x.parts.length).sort((a, b) => a.c.d - b.c.d); let asked = 0; for (const { c, parts } of near) { parts.sort((a, b) => a.q - b.q); let h = parts.length, h2 = 7; for (const { q, t } of parts) { h = Math.imul(h ^ R[q + 5] + t * 65536, 0x01000193) ^ R[q + 3]; h2 = Math.imul(h2 + R[q + 5], 0x5bd1e995) ^ R[q + 2] >>> 3; } const key = (h >>> 0) * 2097152 + (h2 >>> 0) % 2097152; let m = this.models.get(key), whole = false;
-      if (!m) { m = this.whole(R, c, parts); if (m) whole = true; else if (!asked && this.waiting.size < TWO && (this.models.size < KEEP || this.forget())) { const v = this.take(pic, c, parts); if (v) { m = { parts: parts.map(({ q, c, t, list }) => ({ c, t, list, own: R.slice(q, q + 12) })), has: new Set(parts.map(({ q, t }) => sort(R, q, t))) }; this.models.set(key, m); this.ask(m, v); asked = 1; } } }
-      if (!m?.vao) continue; m.seen = this.count; const level = UPTO.findIndex(l => c.d < l), place = [...c.ahead, 0, ...c.up, 0, ...c.right, 0, ...c.at, 1]; if (whole) { const cut = new Set(parts); for (const k of KINDS) lists[k] = lists[k].filter(r => !cut.has(r)); m.parts.forEach(({ c: kind, t, list, own }, k) => { if (own[11] !== c.id) { own = own.slice(); own[11] = c.id; } lists[list].push({ q: 0, c: kind, t, car: true, own, body: { m, place, level, k } }); }); } else { this.keep(c.id, m); parts.forEach((r, k) => { r.body = { m, place, level, k }; }); } if (m.extra[1] && level < 2) { const own = new Uint32Array(12); own[0] = 2; own[5] = m.extra[1]; own[11] = c.id; lists.solid.push({ q: 0, c: 0, t: 0, own, body: { m, place, level, k: -1 } }); } this.shown++; } }
+      if (!m) { m = this.whole(R, c, parts); if (m) whole = true; else if (!asked && this.waiting.size < TWO && (this.models.size < KEEP || this.forget())) { const v = this.take(pic, c, parts); if (v) { const head = v[0].head = this.helmet(pic,c,lists.solid); m = { head, parts: parts.map(({ q, c, t, list }) => ({ c, t, list, own: R.slice(q, q + 12) })), has: new Set(parts.map(({ q, t }) => sort(R, q, t))) }; this.models.set(key, m); this.ask(m, v); asked = 1; } } }
+      if (!m?.vao) continue; m.seen = this.count; const level = UPTO.findIndex(l => c.d < l), place = [...c.ahead, c.steer ?? 0, ...c.up, 0, ...c.right, 0, ...c.at, 1]; if (whole) { const cut = new Set(parts); for (const k of KINDS) lists[k] = lists[k].filter(r => !cut.has(r)); m.parts.forEach(({ c: kind, t, list, own }, k) => { if (own[11] !== c.id) { own = own.slice(); own[11] = c.id; } lists[list].push({ q: 0, c: kind, t, car: true, own, body: { m, place, level, k } }); }); } else { this.keep(c.id, m); parts.forEach((r, k) => { r.body = { m, place, level, k }; }); } if (m.extra[1] && level < 2) { if (m.head) replaced.add(m.head.id); const own = new Uint32Array(12); own[0] = 2; own[5] = m.extra[1]; own[11] = c.id; lists.solid.push({ q: 0, c: 0, t: 0, own, body: { m, place, level, k: -1 } }); } this.shown++; }
+    if (replaced.size) for (const k of KINDS) for (const r of lists[k]) if (r.c===2 && replaced.has(R[r.q+11])) r.skip=true;
+  }
   // remembers the models that a car was last drawn with: they differ in exactness, and in whether the lamps are lit
   keep(id, m) { let l = this.last.get(id); if (!l) this.last.set(id, l = new Set()); l.delete(m); l.add(m); if (l.size > 4) l.delete(l.values().next().value); }
   // a car that reaches into the camera is cut open by the game: parts are missing, others have lost corners. The graphics card does that by itself, so the whole car is drawn in its place: the model that has most of the uncut parts.
