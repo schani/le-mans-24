@@ -158,6 +158,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/printf.mjs` | Number-to-text conversion |
 | `node verify/gears.mjs` | Manual gears in the page: chosen in the menu, shifted with very short presses of keys and controller buttons |
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
+| `node verify/rows.mjs` | The rows of circuits and cars and the list of settings on the posters: they move along when another one is chosen, up and down, and every small car is in colour and in one piece |
 | `node verify/posters.mjs` | The posters in the page: all three with keys, mouse and a (simulated) controller, a race that must have the chosen circuit, car and settings, and back |
 | `node verify/archive.mjs small` | The reader of archives: files made by other programs with all kinds of settings, and damaged ones |
 | `node verify/archive.mjs <file> [out]` | What is kept of a packed disc image, sector by sector against the unpacked one. `KEPT=out` then lets `smoke.mjs` and the others run from it |
