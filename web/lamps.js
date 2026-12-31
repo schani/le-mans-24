@@ -1,7 +1,7 @@
 // The clear pieces survive in both the race stream and the menu model. Measure
 // across and up their slope (z, y - 0.46*(x-2), mm). The envelope identifies
 // the moulding even when a different team paints it. Then centre, radius and
-// number of rows of each reflector. Negative radius for a projector.
+// spacing between rows of each reflector. Negative radius for a projector.
 const units = [
   [[501,697,662,860], [599,763,92]], // 993
   [[395,810,572,823], [625,712,-72], [506,660,50]], // Viper
@@ -25,7 +25,7 @@ const units = [
   [[634,856,81,446], [745,352,84], [745,179,76]], // Nissan 13
   [[357,760,466,793], [448,617,76], [599,650,72]], // Marcos
   [[407,805,290,795], [547,471,68], [655,650,-80]], // Agusta
-  [[537,945,21,500], [649,286,72], [789,339,75]], // XJR-9
+  [[537,945,21,500], [647,263,76], [804,307,82]], // XJR-9
   [[662,838,270,550], [750,366,73], [750,489,-43]], // 905
   [[598,860,237,528], [655,408,57], [780,411,62]], // C9
   [[537,741,258,515], [633,395,88]], // Lancia
@@ -46,7 +46,7 @@ export function lenses(parts) {
       }
     }
     if (!points.length) continue;
-    let best = 55, k = -1;
+    let best = 86, k = -1;
     for (let i = 0; i < units.length; i++) {
       const [a,c,d,e] = units[i][0], err = Math.abs(a-l)+Math.abs(c-r)+Math.abs(d-b)+Math.abs(e-h);
       if (err < best) { best = err; k = i; }
@@ -67,7 +67,7 @@ export const BOWL = `
 const vec4 optics[${list.length}] = vec4[](${list.join(',')});
 vec2 centre(vec2 p, vec4 lens) {
   vec2 q = p-lens.xy;
-  if (lens.w > 0.0) q.y = abs(q.y)-0.5*lens.w;
+  if (lens.w > 0.0) q.y -= (q.y < 0.0 ? -0.5 : 0.5)*lens.w;
   return q / abs(lens.z);
 }
 // Sight line through the cover to the retaining ring, then down the
@@ -82,25 +82,31 @@ vec4 reflector(vec2 uv, vec3 eye, float sky) {
   bool first = dot(a,a) <= dot(b,b);
   vec2 q = first ? a : b;
   float radius = first ? A.z : B.z, r = length(q);
-  float aa = max(0.008,length(fwidth(p))*0.48/abs(radius)), fine = 1.0-smoothstep(0.07,0.38,aa);
+  float aa = clamp(length(fwidth(p))*0.48/abs(radius),0.008,0.7), fine = 1.0-smoothstep(0.07,0.38,aa);
   float ring = 1.0-smoothstep(0.055-aa,0.055+aa,abs(r-0.92));
   float bowl = 1.0-smoothstep(0.79-aa,0.79+aa,r);
   // Intersect m = q - ray*t with the paraboloid t = 0.74*(0.79² - m²).
   float z = max(0.0,0.6241-r*r), k = 0.676-dot(ray,q);
   vec2 m = q-ray*z/max(0.24,k+sqrt(k*k+dot(ray,ray)*z));
-  float y = m.y+0.19*ray.y+0.12*m.x;
+  float y = m.y+0.19*ray.y+0.19*m.x;
   float chrome = 0.018+0.95*smoothstep(-0.04,0.12,-y)+0.68*smoothstep(0.37,0.65,y);
   float rib = cos(26.0*m.x+4.0*m.y);
   chrome *= 1.0+0.46*rib*(1.0-smoothstep(0.03,0.14,aa));
   float socket = length(q-ray*0.17);
-  chrome += 1.2*(1.0-smoothstep(0.03,0.06+aa,abs(y-0.37+0.42*m.x*m.x)));
+  chrome += 1.2*(1.0-smoothstep(0.03,0.06+aa,abs(y-0.45+0.24*m.x*m.x)));
   chrome *= 1.0-0.88*smoothstep(0.57,0.82,r);
   float bulb = 1.0-smoothstep(0.115-aa,0.115+aa,socket);
   if (radius < 0.0) {
     float lens = 1.0-smoothstep(0.57-aa,0.57+aa,socket);
     chrome = mix(chrome,0.08+0.52*smoothstep(0.1,0.5,-y)+1.3*(1.0-smoothstep(0.10,0.16+aa,length(m-vec2(-0.16,0.22)))),lens);
   } else chrome *= smoothstep(0.25-aa,0.28+aa,socket);
-  float silver = bowl*mix(0.51,chrome,fine)+ring*(0.54+0.49*q.y-0.22*q.x);
+  float silver = bowl*mix(0.51,chrome,fine)+ring*(max(0.04,0.56+0.60*q.y-0.24*q.x));
+  // The near edge of the ferrule hides the far side of the recess.
+  vec2 lip = q+0.23*ray;
+  float outer = length(lip);
+  float inside = 1.0-smoothstep(0.98-aa,0.98+aa,outer);
+  float bevel = (1.0-smoothstep(1.09-aa,1.09+aa,outer))*max(0.02,0.24-0.32*lip.y);
+  silver = mix(bevel,silver,inside);
   float edge = max(abs(pane.x),abs(pane.y));
   if (i == 0) edge = length(pane);
   float glint = sky+0.34*pane.y+0.13*pane.x;
@@ -108,8 +114,8 @@ vec4 reflector(vec2 uv, vec3 eye, float sky) {
   silver += 0.38*(1.0-smoothstep(0.012,0.025+aa*0.25,abs(edge-0.92)))*max(0.0,pane.y);
   float wall = length(pane-ray*0.28);
   if (i != 0) wall = max(abs(pane.x-ray.x*0.26),abs(pane.y-ray.y*0.26));
-  silver += 0.21*smoothstep(0.90,1.03,wall)*(1.0-smoothstep(0.2,0.45,aa));
-  return vec4(silver,bulb,bowl,glass*fine);
+  silver += 0.13*smoothstep(0.90,1.03,wall)*(1.0-smoothstep(0.2,0.45,aa));
+  return vec4(silver,bulb*inside,bowl*inside,glass*fine);
 }
 `;
 export const INK = BOWL + `
@@ -123,7 +129,7 @@ vec3 lampInk(vec4 t,float lit) {
 export const PRINT = `
     if (abs(vUv.x+16.0)<0.85) {
       vec4 t = reflector(vUv,transpose(mat3(uWhole))*v,r.y);
-      float far = smoothstep(31.0,59.0,d);
+      float far = smoothstep(18.0,40.0,d);
       o = vec4(mix(lampInk(t,uWhole[1].w),dark(c,0.0),far),1.0-0.1*far); return;
     }
 `;
@@ -132,8 +138,8 @@ export const CLEAR = `
       vec4 t = reflector(vUv,transpose(mat3(uWhole))*v,r.y);
       float lit = uWhole[1].w;
       vec3 silver = (amb+sun*nl*0.24)*(0.006+t.x*0.63);
-      float far = smoothstep(31.0,59.0,length(vP));
-      vec3 lamp = silver + e*(f+0.025+t.w*0.85) + vec3(1.0,0.87,0.64)*(t.y*(0.45+lit*18.0)+lit*t.z*smoothstep(0.03,0.28,t.x)*(0.85+2.1*t.x));
+      float far = smoothstep(18.0,40.0,length(vP));
+      vec3 lamp = silver + e*(f+0.025+t.w*0.85) + vec3(1.0,0.87,0.64)*(t.y*(1.2+lit*25.0)+lit*t.z*(0.36+3.7*t.x))/uMisc.x;
       c = mix(lamp,c,far); a = mix(1.0,a,far);
     }
 `;
