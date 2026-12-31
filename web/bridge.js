@@ -298,7 +298,8 @@ export class Bridge {
       meta.push({
         slot: meta.length, carPtr, cp, pd, pp, isPlayer, model, midAxleX, maxSteer,
         x: ox + midAxleX * fx, y: oy + midAxleX * fy, z: oz + midAxleX * fz, heading: Math.atan2(fy, fx),
-        lastFuelLitres: e.rf(cp + 0x450), pitStopTicks: 0, pitServiced: false,
+        goodX: ox + midAxleX * fx, goodY: oy + midAxleX * fy, goodZ: oz + midAxleX * fz, goodH: Math.atan2(fy, fx),
+        lastFuelLitres: e.rf(cp + 0x450), pitStopTicks: 0, pitServiced: false, badTicks: 0, stuckTicks: 0, rescueCooldown: 0,
       });
     }
     if (!meta.length) return false;
@@ -340,7 +341,40 @@ export class Bridge {
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
     this.log.length = 0; this.pendingEvents.length = 0;
-    for (const m of this.meta) { m.pitStopTicks = 0; m.pitServiced = false; }
+    for (const m of this.meta) { m.pitStopTicks = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; }
+  }
+
+  // Place a flipped, hanging, off-map or stuck car back onto its wheels on the nearest free spot of the racing line.
+  rescueCar(m) {
+    const { sim, meta } = this, c = sim.cars[m.slot];
+    let ln = sim.line(c.pos[0], c.pos[1], c.pos[2]);
+    let bx = ln.found ? ln.x : m.goodX, by = ln.found ? ln.y : m.goodY, bz = ln.found ? ln.z : m.goodZ, bh = ln.found ? ln.heading : m.goodH;
+    const fx = Math.cos(bh), fy = Math.sin(bh);
+    const pMeta = meta.find(o => o.isPlayer), pCar = pMeta ? sim.cars[pMeta.slot] : null;
+    const isFree = (x, y, z, minOther = 6.5) => {
+      for (const o of meta) {
+        if (o.slot === m.slot) continue;
+        const oc = sim.cars[o.slot];
+        if (Math.hypot(oc.pos[0] - x, oc.pos[1] - y, oc.pos[2] - z) < minOther) return false;
+      }
+      return true;
+    };
+    let rx = bx, ry = by, rz = bz, rh = bh;
+    for (const ds of [0, -8, -16, 8, -24, 16, -32, 24, -40]) {
+      const tx = bx + fx * ds, ty = by + fy * ds;
+      const cl = sim.line(tx, ty, bz);
+      const cx = cl.found ? cl.x : tx, cy = cl.found ? cl.y : ty, ch = cl.found ? cl.heading : bh;
+      const cg = sim.ground(cx, cy, (cl.found ? cl.z : bz) + 1.5);
+      const cz = cg.found ? cg.z : (cl.found ? cl.z : bz);
+      if (!isFree(cx, cy, cz)) continue;
+      if (!m.isPlayer && pCar && Math.hypot(pCar.pos[0] - cx, pCar.pos[1] - cy) < 12 && ds !== -40) continue;
+      rx = cx; ry = cy; rz = cz; rh = ch;
+      break;
+    }
+    sim.place(m.slot, rx, ry, rz, rh, 6.0);
+    m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 240;
+    if (m.isPlayer) { this.hands.delta = 0; this.hands.reversing = false; this.hands.revHold = 0; this.hands.gear = 1; }
+    this.rescues = (this.rescues ?? 0) + 1;
   }
 
   isLive(e, game) {
@@ -365,6 +399,7 @@ export class Bridge {
     // Detect replay start / end
     if (this.prevRepState !== 0 && repState === 0 && this.log.length > 0) {
       sim.restore(this.t0); this.hands.restore(this.hands0);
+      for (const m of meta) { m.pitStopTicks = 0; m.pitServiced = false; m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 0; m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading; }
       this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
     } else if (this.prevRepState === 0 && repState !== 0) {
       this.inReplay = false;
@@ -378,19 +413,23 @@ export class Bridge {
     let raw, effStarted;
     if (this.inReplay) {
       const idx = Math.min(this.replayTick++, this.log.length - 1);
-      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, device: DEVICE.GAMEPAD, started: 1 };
+      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1 };
       effStarted = !!raw.started;
     } else {
       raw = {
         steer: rawInput?.steer ?? 0, throttle: rawInput?.throttle ?? 0, brake: rawInput?.brake ?? 0,
         handbrake: rawInput?.handbrake ?? 0, shiftUp: rawInput?.shiftUp ? 1 : 0, shiftDown: rawInput?.shiftDown ? 1 : 0,
-        device: rawInput?.device ?? DEVICE.GAMEPAD, started: started ? 1 : 0,
+        rescue: rawInput?.rescue ? 1 : 0, device: rawInput?.device ?? DEVICE.GAMEPAD, started: started ? 1 : 0,
       };
       this.log.push(raw);
       effStarted = started;
     }
 
     const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
+    const pMeta = meta.find(o => o.isPlayer), pCar = pMeta ? sim.cars[pMeta.slot] : null;
+    const pFx = pCar ? 1 - 2 * (pCar.q[2] * pCar.q[2] + pCar.q[3] * pCar.q[3]) : 1;
+    const pFy = pCar ? 2 * (pCar.q[1] * pCar.q[2] + pCar.q[0] * pCar.q[3]) : 0;
+
     for (const m of meta) {
       const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
       const inPit = e.r8(m.carPtr + 0x1a0) !== 0;
@@ -401,6 +440,39 @@ export class Bridge {
         inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
         inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
         continue;
+      }
+
+      // Car rescue: flipped/hanging/off-map (2 s), stuck against wall with full throttle (4 s), or manual rescue key
+      const upZ = 1 - 2 * (car.q[1] * car.q[1] + car.q[2] * car.q[2]);
+      if (upZ > 0.8 && car.off_road < 2) {
+        m.goodX = car.pos[0]; m.goodY = car.pos[1]; m.goodZ = car.pos[2];
+        m.goodH = Math.atan2(2 * (car.q[1] * car.q[2] + car.q[0] * car.q[3]), 1 - 2 * (car.q[2] * car.q[2] + car.q[3] * car.q[3]));
+      }
+      if (!finished) {
+        if (m.rescueCooldown > 0) {
+          m.rescueCooldown--; m.badTicks = 0; m.stuckTicks = 0;
+        } else {
+          if (m.isPlayer && raw.rescue) {
+            this.rescueCar(m);
+          } else {
+            const allAir = car.wheel[0].touching < 0.5 && car.wheel[1].touching < 0.5 && car.wheel[2].touching < 0.5 && car.wheel[3].touching < 0.5;
+            const noGround = car.pos[2] < -40 || (allAir && !sim.ground(car.pos[0], car.pos[1], car.pos[2] + 0.5).found);
+            const hanging = allAir && Math.abs(car.vel[2]) < 0.5 && car.speed < 2.0;
+            if (upZ < 0.45 || noGround || hanging) m.badTicks++; else m.badTicks = 0;
+            if (m.isPlayer) {
+              if (!inPit && car.speed < 2.0 && raw.throttle > 0.85 && raw.brake < 0.1 && raw.handbrake < 0.1) m.stuckTicks++; else m.stuckTicks = 0;
+            } else {
+              if (!inPit && car.speed < 1.5) m.stuckTicks++; else m.stuckTicks = 0;
+            }
+            let inView = false;
+            if (!m.isPlayer && pCar && !noGround) {
+              const dx = car.pos[0] - pCar.pos[0], dy = car.pos[1] - pCar.pos[1], d = Math.hypot(dx, dy);
+              inView = d < 55 && (dx * pFx + dy * pFy) > 0;
+            }
+            const badLim = inView ? 480 : 240, stuckLim = inView ? 720 : 480;
+            if (m.badTicks >= badLim || m.stuckTicks >= stuckLim) this.rescueCar(m);
+          }
+        }
       }
 
       // Pit stop service detection (CPPitObserver refuel bump or 2 s stationary stop in pit lane)

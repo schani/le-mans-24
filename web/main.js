@@ -2,7 +2,7 @@
 import './isolate.js'; import { CHOICE } from './inks.js'; import { Controllers, ASSIGNABLE, sourceName } from './controller.js'; import * as kept from './kept.js'; import { Selection, KEYBOARD } from './select.js'; import { M, SIZE as MOTORS, WORKERS } from './motors.js';
 const $ = id => document.getElementById(id), fail = m => { $('error').textContent = m; $('error').hidden = !m; };
 const NO_SHARED = 'The game needs shared memory, and the browser does not allow it here. If this is a private window, try a normal one.';
-const MODES = [[2, 'Race'], [6, 'Practice with traffic'], [1, 'Time trial']]; const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, WIDE: 8, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384;
+const MODES = [[2, 'Race'], [6, 'Practice with traffic'], [1, 'Time trial']]; const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384;
 let source, worker, unpacker, painter, C, CF, ring, audio, gain, running = null, info, shown = 0;
 const saved = (() => { try { return JSON.parse(localStorage.setup ?? '{}'); } catch { return {}; } })();
 // ---- disc
@@ -83,7 +83,7 @@ let posted = false; // the race was chosen on the posters
 function quit() { $('hint').hidden = true; running = null; pads.still(); self.racing = false; sound.node?.disconnect(); audio?.suspend(); if (dirty) worker?.terminate(); painter?.terminate(); painter = null; stopHelpers(); for (const w of motors.workers.splice(0)) w.terminate(); $('race').hidden = true; posters.gone(); $('menu').hidden = false; $('soundHint').hidden = true; if (posted && info) choice.begin('race'); posted = false; if (document.body.classList.contains('pad')) $('start').focus(); }
 $('resume').onclick = () => pause(false); $('quit').onclick = quit; $('restart').onclick = () => { const o = running, p = posted; posted = false; quit(); posted = p; race(o); }; $('volume').oninput = () => { saved.volume = $('volume').value; store(); if (gain) gain.gain.value = $('volume').value ** 2; }; document.addEventListener('visibilitychange', () => { if (document.hidden) pause(true); });
 // ---- input: keyboard and game controller as a Dreamcast controller
-const held = new Set(), BUTTONS = { KeyZ: 2, KeyX: 1, KeyC: 10, KeyV: 9, Enter: 3, KeyI: 4, KeyK: 5, KeyJ: 6, KeyL: 7 }, bitOf = key => key === 'KeyS' && running.manual ? 2 : BUTTONS[key], tapped = new Map(); let steer = 0, stamp = 0, before = 0, simDev = 2, shiftUpC = 0, shiftDnC = 0, prevShiftUp = false, prevShiftDn = false; const pads = new Controllers(saved.pads ??= {}); // tapped: buttons and until when they count as pressed: the game looks 30 times a second and would miss a quick tap
+const held = new Set(), BUTTONS = { KeyZ: 2, KeyX: 1, KeyC: 10, KeyV: 9, Enter: 3, KeyI: 4, KeyK: 5, KeyJ: 6, KeyL: 7 }, bitOf = key => key === 'KeyS' && running.manual ? 2 : BUTTONS[key], tapped = new Map(); let steer = 0, stamp = 0, before = 0, simDev = 2, shiftUpC = 0, shiftDnC = 0, prevShiftUp = false, prevShiftDn = false, rescueC = 0, prevRescue = false; const pads = new Controllers(saved.pads ??= {}); // tapped: buttons and until when they count as pressed: the game looks 30 times a second and would miss a quick tap
 addEventListener('keydown', e => { if (pads.assigning) { if (e.code === 'Escape') pads.cancel(); e.preventDefault(); return; } if (!running) return; if (e.code === 'Escape') { if (!e.repeat) pause($('pause').hidden); return; } if (e.code === 'F2') { $('stat').hidden = !$('stat').hidden; e.preventDefault(); return; } if (!$('pause').hidden) return; if (e.code === 'KeyM' && !e.repeat) { chooseMotors(running.motors === 'simulated' ? 'original' : 'simulated'); hint(`Motors: ${$('motors').selectedOptions[0].text}`); } held.add(e.code); if (!e.repeat && bitOf(e.code)) tapped.set(bitOf(e.code), performance.now() + 50); if (/^(Arrow|Space|Enter)/.test(e.code)) e.preventDefault(); }); addEventListener('keyup', e => held.delete(e.code)); addEventListener('blur', () => held.clear());
 function input(t) { requestAnimationFrame(input); if (t - stamp > 1 && t - stamp < 60) { spans.push(t - stamp); if (spans.length >= 40) { hz = 1000 / spans.sort((a, b) => a - b)[20]; spans = []; } } const dt = Math.min(0.05, Math.max(0, (t - stamp) / 1000)); stamp = t; const hit = pads.poll(t); if (hit.size) usePad(true); showPad(); if (!running) { if (posters.open) { for (const k of hit) posters.key(k === 'menu' ? 'b' : k); const g = pads.current(), x = g?.mapping === 'standard' ? g.axes[2] ?? 0 : 0; if (Math.abs(x) > 0.2) posters.send({ cmd: 'drag', x: x * dt * 0.5 }); } else if (hit.size) navigate(hit); return; }
   if (!$('pause').hidden) { if (hit.size) navigatePause(hit); return; } if (hit.has('menu')) return pause(true);
@@ -100,8 +100,11 @@ function input(t) { requestAnimationFrame(input); if (t - stamp > 1 && t - stamp
     if (upNow && !prevShiftUp) shiftUpC = (shiftUpC + 1) & 0xffff;
     if (dnNow && !prevShiftDn) shiftDnC = (shiftDnC + 1) & 0xffff;
     prevShiftUp = upNow; prevShiftDn = dnNow;
+    const g = pads.current(), resNow = held.has('KeyR') || !!(g?.mapping === 'standard' && g.buttons[10]?.pressed);
+    if (resNow && !prevRescue) rescueC = (rescueC + 1) | 0;
+    prevRescue = resNow;
     CF[CTL.STEER] = simSteer; CF[CTL.GAS] = r; CF[CTL.BRAKE] = l; CF[CTL.HANDBRAKE] = hb;
-    Atomics.store(C, CTL.DEVICE, simDev); Atomics.store(C, CTL.SHIFT, shiftUpC | (shiftDnC << 16));
+    Atomics.store(C, CTL.DEVICE, simDev); Atomics.store(C, CTL.SHIFT, shiftUpC | (shiftDnC << 16)); Atomics.store(C, CTL.RESCUE, rescueC);
   } }
 addEventListener('gamepaddisconnected', e => { if (running && (pads.last === e.gamepad.index || !pads.pads().length)) pause(true, 'The controller was disconnected. Connect it again, or continue with the keyboard.'); });
 // ---- the page's own menus with a controller

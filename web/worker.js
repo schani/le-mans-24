@@ -1,7 +1,7 @@
 // The game runs in this worker. It never returns to the event loop while a race is on: it sleeps on shared memory between frames, reads the disc image
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
 import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
-export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
+export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
 class Stop extends Error {} class Over extends Error {} let disc, wasm, sin;
 // disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
 const BLOCK = 1 << 19, KEEP = 40;
@@ -23,7 +23,7 @@ onmessage = async ({ data: m }) => { try {
   else if (m.cmd === 'start') await start(m); } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 
 async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth = 1, jobs = [], graphics, motors: shared }) {
-  const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
+  const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), lastRescue = Atomics.load(C, CTL.RESCUE), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
   // Only load the new simulation when explicitly requested via "# sim new" in LEMANS.INI
   if (/^\s*#\s*sim\s+new\b/m.test(ini)) {
     const [{ openSim }, { openSimData, parseIni }, { Bridge, SIM_RING_BYTES }, simRes] = await Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js'), fetch(new URL('./data/sim.wasm', import.meta.url))]);
@@ -35,9 +35,10 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     delay = 6;
   }
   const rawInput = () => {
-    if (test?.pad) { const p = test.at(e.device.vblanks); return { steer: p.x != null ? -(p.x - 128) / 128 : 0, throttle: (p.rt ?? 0) / 255, brake: (p.lt ?? 0) / 255, handbrake: ((p.buttons ?? 0) >> 1) & 1, shiftUp: 0, shiftDown: 0, device: 1 }; }
+    if (test?.pad) { const p = test.at(e.device.vblanks); return { steer: p.x != null ? -(p.x - 128) / 128 : 0, throttle: (p.rt ?? 0) / 255, brake: (p.lt ?? 0) / 255, handbrake: ((p.buttons ?? 0) >> 1) & 1, shiftUp: 0, shiftDown: 0, rescue: 0, device: 1 }; }
     const sh = Atomics.load(C, CTL.SHIFT), up = (sh & 0xffff) !== (lastShift & 0xffff) ? 1 : 0, dn = (sh >>> 16) !== (lastShift >>> 16) ? 1 : 0; lastShift = sh;
-    return { steer: CF[CTL.STEER], throttle: CF[CTL.GAS], brake: CF[CTL.BRAKE], handbrake: CF[CTL.HANDBRAKE], shiftUp: up, shiftDown: dn, device: Atomics.load(C, CTL.DEVICE) };
+    const rs = Atomics.load(C, CTL.RESCUE), rescue = rs !== lastRescue ? 1 : 0; lastRescue = rs;
+    return { steer: CF[CTL.STEER], throttle: CF[CTL.GAS], brake: CF[CTL.BRAKE], handbrake: CF[CTL.HANDBRAKE], shiftUp: up, shiftDown: dn, rescue, device: Atomics.load(C, CTL.DEVICE) };
   };
   const dispatchSub = k => {
     const res = bridge.step120(e, lastGame, rawInput());

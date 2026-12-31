@@ -118,6 +118,7 @@ const resA = await runScenario({
       const snap = save(e, baseBuf);
       // Generate 3 future 120 Hz states on a saved snapshot of sim, draw each in Between
       const savedSim = br.sim.save(), savedHands = br.hands.save();
+      const savedMeta = br.meta.map(m => [m.badTicks, m.stuckTicks, m.rescueCooldown, m.pitStopTicks, m.pitServiced, m.goodX, m.goodY, m.goodZ, m.goodH]);
       const xs = [], t0 = performance.now();
       let allDrawn = true;
       for (let k = 1; k <= 3; k++) {
@@ -131,6 +132,7 @@ const resA = await runScenario({
       betweenMs = (performance.now() - t0) / 3;
       between.e.step = null;
       br.sim.restore(savedSim); br.hands.restore(savedHands);
+      br.meta.forEach((m, i) => { [m.badTicks, m.stuckTicks, m.rescueCooldown, m.pitStopTicks, m.pitServiced, m.goodX, m.goodY, m.goodZ, m.goodH] = savedMeta[i]; });
       br.log.length -= 3; br.tick -= 3;
       const d1 = Math.abs(xs[1] - xs[0]), d2 = Math.abs(xs[2] - xs[1]);
       betweenOk = allDrawn && d1 > 0.05 && d2 > 0.05;
@@ -159,6 +161,21 @@ check(pCarA.fuel >= pCarA.fuel_max - 0.01 && pCarA.fuel >= fuelBefore, 'pit-serv
   for (let i = 0; i < nTicks; i++) br.step120(resA.e, resA.gamePtr, null);
   const replayHash = fnv(br.sim.save());
   check(br.inReplay && replayHash === liveHashAt360, 'replay-determinism', `live=0x${liveHashAt360.toString(16)} replay=0x${replayHash.toString(16)} ticks=${nTicks}`);
+  // Leave replay, test manual rescue + off-map rescue
+  resA.e.w32(rep + 0xa0, 1);
+  const pm = br.meta.find(m => m.isPlayer), pc = br.sim.cars[pm.slot];
+  pm.rescueCooldown = 0;
+  const fuelPre = pc.fuel, rescBefore = br.rescues ?? 0;
+  br.step120(resA.e, resA.gamePtr, { steer: 0, throttle: 0, brake: 0, rescue: 1, device: DEVICE.KEYBOARD });
+  const upZ = 1 - 2 * (pc.q[1] * pc.q[1] + pc.q[2] * pc.q[2]);
+  const ln = br.sim.line(pc.pos[0], pc.pos[1], pc.pos[2]);
+  check((br.rescues ?? 0) === rescBefore + 1 && upZ > 0.95 && Math.abs(ln.side) < 1.5 && Math.abs(pc.fuel - fuelPre) < 0.05 && pc.speed > 4 && pc.speed < 8, 'rescue-manual', `upZ=${upZ.toFixed(3)} side=${ln.side.toFixed(2)}m spd=${pc.speed.toFixed(1)}m/s fuelDelta=${Math.abs(pc.fuel - fuelPre).toFixed(4)}`);
+  // Stuck against wall (walking pace + full throttle for 4 s = 480 ticks) triggers auto rescue
+  pm.rescueCooldown = 0; pm.stuckTicks = 479;
+  br.sim.place(pm.slot, pc.pos[0], pc.pos[1], pc.pos[2], 0, 0.2);
+  const rescStuck0 = br.rescues ?? 0;
+  br.step120(resA.e, resA.gamePtr, { steer: 0, throttle: 1, brake: 0, rescue: 0, device: DEVICE.GAMEPAD });
+  check((br.rescues ?? 0) === rescStuck0 + 1 && pc.speed > 4, 'rescue-stuck-4s', `rescues=${br.rescues} spd=${pc.speed.toFixed(1)}m/s`);
 }
 
 // Scenario B: Time trial (m_raceType 1) -> 1 car, 25 kg fuel
