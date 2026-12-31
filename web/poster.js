@@ -37,7 +37,7 @@ void main() {
       if (d < 40.0 && vWorn.z > 0.05) { float lat = int(vR.x) % 8 == 0 ? 1.0 : ((int(vR.x) & 8) != 0 ? uv.y : uv.x), out1 = min(lat, 1.0 - lat); vec2 l = leaf(q, vWorn.z * (int(vR.x) % 8 == 0 ? 0.08 : 0.02 + 0.3 * smoothstep(0.3, 0.02, out1)), d / (uProj.y * uSize.y * 0.5) * 1.5); float on = l.x * (1.0 - smoothstep(26.0, 40.0, d)); A = mix(A, l.y < 0.5 ? LEAF : SAND, on); B = mix(B, LEAFB, on); C = mix(C, LEAFB, on); } } }
   else if (cl == 14) { float white = cut(on + r2.r * 0.12), brush = rough(q / vec2(90.0, 40.0)).g; A = mix(mix(ROAD2, WALL2, 0.42), mix(ROAD2, WALL2, 0.56), cut(brush - 0.12 + r.g * 0.4)); A = mix(A, WALL, white); B = mix(mix(ROADB, WALLC, 0.62), WALL2 * 0.8, white); C = mix(mix(ROADC, WALLC, 0.5), WALL2 * 0.6, white); } // asphalt beside the race track: clearly another ink
   else if (cl == 2) { A = mix(FIELD, FIELD2, 0.55 * cut(-rel * 0.8 - 0.05 + r.g * 0.8 + far.g * 0.8)); A = mix(A, BLADE, 0.6 * cut(r2.b + r.g * 0.6 - 0.36)); B = FIELDB; C = FIELDC;
-    if (vLine.y > 0.0) { float bare = cut(vLine.y + r.g * 0.38 + r2.g * 0.15 - vLine.x) * (1.0 - smoothstep(28.0, 82.0, d)); A = mix(A, SOIL, bare); B = mix(B, SOILC, bare); } }
+    if (vE.z == 2.0 && vLine.y > 0.0) { float bare = cut(vLine.y + r.g * 0.38 + r2.g * 0.15 - vLine.x) * (1.0 - smoothstep(28.0, 82.0, d)); A = mix(A, SOIL, bare); B = mix(B, SOILC, bare); } }
   else if (cl == 3) { A = mix(SOIL, FIELD, 0.5 * cut(-rel + r.g * 0.6 - 0.12)); B = mix(SOIL, SOILC, 0.5); C = SOILC; }
   else if (cl == 6) { float leaf = light * 0.8 + rel * 0.35 + n.y * 0.1 + r.g * 0.3; A = LEAF; B = LEAFB; C = LEAFC; ab = leaf - 0.6; bc = leaf - 0.38; }
   else if (cl == 13) { A = mix(BLUE, SAND, cut(rough(q / vec2(40.0, 9.0)).g - 0.18)); B = BLUE * 0.7; C = NAVY; }
