@@ -17,8 +17,11 @@ export function wear(T, X, I, lines, trees) { const n = X.length / 8, buf = new 
     const dx = e[3] - e[0], dz = e[5] - e[2], u = x - e[0], r = z - e[2], l = dx * dx + dz * dz, dot = w[0] * dx + w[1] * dz;
     if (dot * dot < l * 0.36) return; const t = Math.max(0, Math.min(1, (u * dx + r * dz) / l)); if (Math.abs(y - e[1] - t * (e[4] - e[1])) > 3) return;
     const d = (u - t * dx) ** 2 + (r - t * dz) ** 2; if (dot > 0) a = Math.min(a, d); else b = Math.min(b, d); });
-    mm[v * 8 + 6] = Math.round(Math.sqrt(a) * 1000); mm[v * 8 + 7] = Math.round(Math.sqrt(b) * 1000); };
-  T.E.forEach((e, k) => { const c = T.classOf[k]; if (c !== 1 && c !== 4) return; const done = new Set(); let first = null; for (let i = e.first; i < e.first + e.count; i++) { const v = I[i]; if (done.has(v)) continue; done.add(v); const x = X[v * 8], y = X[v * 8 + 1], z = X[v * 8 + 2]; let best = 1e9, at = -1; near(G, x, z, 2, j => { const p = P[j], d = (p[0] - x) ** 2 + (p[2] - z) ** 2; if (d < best && Math.abs(p[1] - y) < 4) { best = d; at = j; } }); if (at < 0) continue;
+    mm[v * 8 + 6] = Math.round(Math.sqrt(a) * 1000); mm[v * 8 + 7] = Math.round(Math.sqrt(b) * 1000); return Math.sqrt(Math.min(a, b)); };
+  T.E.forEach((e, k) => { const c = T.classOf[k]; if (c !== 1 && c !== 2 && c !== 4) return; const done = new Set(); let first = null; for (let i = e.first; i < e.first + e.count; i++) { const v = I[i]; if (done.has(v)) continue; done.add(v); const x = X[v * 8], y = X[v * 8 + 1], z = X[v * 8 + 2]; let best = 1e9, at = -1; near(G, x, z, 2, j => { const p = P[j], d = (p[0] - x) ** 2 + (p[2] - z) ** 2; if (d < best && Math.abs(p[1] - y) < 4) { best = d; at = j; } }); if (c === 2) { // on grass, use the two floats for distance from the track and the width trampled bare
+        const edge = at < 0 ? 30 : margins(x, y, z, way[at], v);
+        f[v * 4] = edge; f[v * 4 + 1] = at < 0 ? 0 : 0.17 + 0.72 * C.corner[at] * Math.max(0, 1 - best / 22); continue; }
+      if (at < 0) continue;
       // exactly: between the two points next to it
       let d = 1e9, side = 0, s = 0, j0 = at; for (const j of [(at - 1 + m) % m, at]) { const p = P[j], q = P[(j + 1) % m], dx = q[0] - p[0], dz = q[2] - p[2], l = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (z - p[2]) * dz) / l)), ox = x - p[0] - dx * t, oz = z - p[2] - dz * t, o = Math.hypot(ox, oz); if (o < d) { d = o; const w = way[j], u = way[(j + 1) % m], wx = w[0] + (u[0] - w[0]) * t, wz = w[1] + (u[1] - w[1]) * t; side = Math.sign(oz * wx - ox * wz) || 1; s = far[j] + Math.sqrt(l) * t; j0 = j; } }
       if (T.course.is[k]) margins(x, y, z, way[j0], v);
