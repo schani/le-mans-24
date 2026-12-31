@@ -206,10 +206,16 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 dpi = clamp((st.pressure - t.p0) / t.p0, -0.4, 0.6);
   const f64 kz = t.kz0 * (1.0 + t.p_fz1 * dpi);
-  const f64 drho = (st.prev_rho > 0.0 && h > 0.0)
-                 ? clamp((rho - st.prev_rho) / h, -15.0, 15.0)
-                 : max(0.0, -dot(in.vel, n_eff));
-  st.prev_rho = rho;
+  // Exact hub velocity along road normal + residual height-step rate from kerbs/bumps/flat-spots (zero O(h) lag on smooth roads)
+  const f64 nz_c = max(0.3, n_eff.z);
+  const f64 drho_vel = -dot(in.vel, n_eff);
+  f64 drho_bump = 0.0;
+  if (st.prev_rho > 0.0 && h > 0.0) {
+    const f64 z_pred = st.prev_z_eff - ((n_eff.x * in.vel.x + n_eff.y * in.vel.y) / nz_c) * h;
+    drho_bump = ((z_eff - z_pred) * nz_c - (flat_d - st.prev_flat)) / h;
+  }
+  const f64 drho = clamp(drho_vel + drho_bump, -15.0, 15.0);
+  st.prev_rho = rho; st.prev_z_eff = z_eff; st.prev_flat = flat_d;
 
   const f64 fz = max(0.0, kz * (rho + t.qz2 * rho * rho) + t.cz * drho);
   if (fz <= 1e-6) {
@@ -323,6 +329,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
   const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
 
+  const f64 u0 = st.u, v0 = st.v;
   st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
   st.v = clamp(st.v * ey - vy   * gy, -3.0 * sig_y, 3.0 * sig_y);
   // Excess sliding deflection beyond elastic yield relaxes as v_roll -> 0 so locked wheels never spring back at stop,
@@ -339,8 +346,11 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 kvx = w_low * cdx / (Kxk + 1.0);
   const f64 kvy = w_low * cdy / (Kya + 1.0);
 
-  const f64 kappa = st.u / sig_x + kvx * v_sx;
-  const f64 tan_a = st.v / sig_y - kvy * vy;
+  // Midpoint deflection for O(h^2) step-halving accuracy (falls back to end-of-step inside low-speed damping zone)
+  const f64 u_eval = mix(0.5 * (u0 + st.u), st.u, w_low);
+  const f64 v_eval = mix(0.5 * (v0 + st.v), st.v, w_low);
+  const f64 kappa = u_eval / sig_x + kvx * v_sx;
+  const f64 tan_a = v_eval / sig_y - kvy * vy;
   const f64 alpha = atan(tan_a);
 
   // 6. MF 6.1/6.2 pure & combined forces + analytical dFx0/dkappa (>= 0 for implicit driveline stability)

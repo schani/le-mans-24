@@ -900,10 +900,8 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
   if (!g_track.loaded) {
     area = 0;
     if (z < -2.0) { out = {}; return false; }
-    f64 hz = 0, gx = 0, gy = 0;
-    if (fine) eval_iso(x, y, 1.0, hz, gx, gy);
     const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-    out = {1.0, hz, unit(V3{-gx, -gy, 1.0}), SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet), 0.0, (f64)ROAD};
+    out = {1.0, 0.0, {0.0, 0.0, 1.0}, SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet), 0.0, (f64)ROAD};
     return true;
   }
 
@@ -952,20 +950,18 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
   const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
 
-  f64 iso_z = 0, iso_gx = 0, iso_gy = 0;
-  if (fine) eval_iso(hub.x, hub.y, 1.0, iso_z, iso_gx, iso_gy);
-
   if (!g_track.loaded) {
     if (hub.z < -2.0) { for (int i = 0; i < 4; i++) out[i] = {}; return 0; }
     const f64 grip = SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet);
-    const V3 n = fine ? unit(V3{-iso_gx, -iso_gy, 1.0}) : V3{0, 0, 1};
     for (int i = 0; i < 4; i++) {
       area[i] = 0;
-      const f64 dx = xw.x * ox[i] + yw.x * oy[i], dy = xw.y * ox[i] + yw.y * oy[i];
-      out[i] = {1.0, fine ? (iso_z + iso_gx * dx + iso_gy * dy) : 0.0, n, grip, 0.0, (f64)ROAD};
+      out[i] = {1.0, 0.0, {0.0, 0.0, 1.0}, grip, 0.0, (f64)ROAD};
     }
     return 4;
   }
+
+  f64 iso_z = 0, iso_gx = 0, iso_gy = 0;
+  if (fine) eval_iso(hub.x, hub.y, 1.0, iso_z, iso_gx, iso_gy);
 
   f64 dx[4], dy[4], px[4], py[4];
   for (int i = 0; i < 4; i++) {
