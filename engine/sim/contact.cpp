@@ -75,11 +75,11 @@ static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact
   int area = -1;
   for (int i = 0; i < sk; i++) {
     const V3 pw = b.pos + out(bc.m, b.skid[i]);
-    SimGround g;
-    if (!sim_ground(pw.x, pw.y, pw.z + 0.5, area, false, g)) continue;
-    const f64 pen = (g.z - pw.z) * max(0.3, g.normal.z);
+    f64 gz; V3 gn;
+    if (!sim_ground_z(pw.x, pw.y, pw.z + 0.5, area, gz, gn)) continue;
+    const f64 pen = (gz - pw.z) * max(0.3, gn.z);
     if (pen > 0.0) {
-      push_contact(cs, nc, idx, -2, {pw.x, pw.y, g.z}, g.normal, pen, 0.35, 0.05);
+      push_contact(cs, nc, idx, -2, {pw.x, pw.y, gz}, gn, pen, 0.35, 0.05);
     }
   }
   // When tilted/inverted, test the 4 upper OBB corners so an upside-down car rests on its roof instead of sinking
@@ -90,11 +90,11 @@ static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact
                       c_loc.y + ((k & 2) ? bc.half_ext.y : -bc.half_ext.y),
                       c_loc.z + bc.half_ext.z};
       const V3 pw = b.pos + out(bc.m, loc);
-      SimGround g;
-      if (!sim_ground(pw.x, pw.y, pw.z + 0.8, area, false, g)) continue;
-      const f64 pen = (g.z - pw.z) * max(0.3, g.normal.z);
+      f64 gz; V3 gn;
+      if (!sim_ground_z(pw.x, pw.y, pw.z + 0.8, area, gz, gn)) continue;
+      const f64 pen = (gz - pw.z) * max(0.3, gn.z);
       if (pen > 0.0) {
-        push_contact(cs, nc, idx, -2, {pw.x, pw.y, g.z}, g.normal, pen, 0.42, 0.05);
+        push_contact(cs, nc, idx, -2, {pw.x, pw.y, gz}, gn, pen, 0.42, 0.05);
       }
     }
   }
@@ -110,58 +110,73 @@ static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact
 
   const f64 r_ch = min(CHAMFER_R, 0.25 * min(bc.half_ext.x, bc.half_ext.y));
   const V3 he_in = {max(0.05, bc.half_ext.x - r_ch), max(0.05, bc.half_ext.y - r_ch), bc.half_ext.z};
-  const V3 c_loc = (b.box_min + b.box_max) * 0.5;
-  // 8 OBB corners + 4 mid-height bumper/side points + car center (catches narrow wall panels & seam crossings)
-  V3 pts[13];
-  for (int k = 0; k < 8; k++) {
-    const V3 loc = {c_loc.x + ((k & 1) ? he_in.x : -he_in.x),
-                    c_loc.y + ((k & 2) ? he_in.y : -he_in.y),
-                    c_loc.z + ((k & 4) ? he_in.z : -he_in.z)};
-    pts[k] = b.pos + out(bc.m, loc);
-  }
-  pts[8]  = b.pos + out(bc.m, {c_loc.x + he_in.x, c_loc.y,           c_loc.z});
-  pts[9]  = b.pos + out(bc.m, {c_loc.x - he_in.x, c_loc.y,           c_loc.z});
-  pts[10] = b.pos + out(bc.m, {c_loc.x,           c_loc.y + he_in.y, c_loc.z});
-  pts[11] = b.pos + out(bc.m, {c_loc.x,           c_loc.y - he_in.y, c_loc.z});
-  pts[12] = bc.center_w;
 
-  for (int fi = 0; fi < nf; fi++) {
-    const TrackFace &f = *faces[fi];
-    const f64 plane_front = f.plane_d + thickness;
-    // Center-side slab check: skip walls whose back clearly faces the car (e.g. pit lane behind a thin pit wall),
-    // but NEVER drop penetrating corners when the car center is on the track side or wedged up to 0.75 m into the wall.
-    const f64 dc = dot(bc.center_w, f.n) - plane_front;
-    if (dc < -thickness - 0.65 || dc > bc.radius + r_ch) continue;
-    const f64 u_pad = (r_ch + 0.12) * length(f.u_axis);
-    const f64 v_pad = (r_ch + 0.12) * length(f.v_axis);
-    const bool quad = (f.flags & 0x08000000u) != 0;
-
-    // Keep up to the 2 deepest penetrating sample points per wall face (prevents contact-buffer flood in 24-car piles)
-    int best_k[2] = {-1, -1};
-    f64 best_pen[2] = {0.0, 0.0};
-    V3 best_proj[2] = {};
-    for (int k = 0; k < 13; k++) {
-      const f64 d_plane = dot(pts[k], f.n) - plane_front;
-      const f64 d = d_plane - r_ch;
-      if (d >= 0.0) continue;
-      const f64 pen = -d;
-      if (pen > 3.5) continue;
-      const V3 proj = pts[k] - f.n * d_plane;
-      const f64 u = f.u_off - dot(proj, f.u_axis);
-      if (u < -u_pad || u > 1.0 + u_pad) continue;
-      const f64 v = f.v_off - dot(proj, f.v_axis);
-      if (v < -v_pad) continue;
-      if (quad) { if (v > 1.0 + v_pad) continue; }
-      else      { if (u + v > 1.0 + max(u_pad, v_pad)) continue; }
-      if (pen > best_pen[0]) {
-        best_pen[1] = best_pen[0]; best_k[1] = best_k[0]; best_proj[1] = best_proj[0];
-        best_pen[0] = pen; best_k[0] = k; best_proj[0] = proj;
-      } else if (pen > best_pen[1]) {
-        best_pen[1] = pen; best_k[1] = k; best_proj[1] = proj;
-      }
+  if (nf > 0) {
+    const V3 c_loc = (b.box_min + b.box_max) * 0.5;
+    // 8 OBB corners + 4 mid-height bumper/side points + car center (catches narrow wall panels & seam crossings)
+    V3 pts[13];
+    for (int k = 0; k < 8; k++) {
+      const V3 loc = {c_loc.x + ((k & 1) ? he_in.x : -he_in.x),
+                      c_loc.y + ((k & 2) ? he_in.y : -he_in.y),
+                      c_loc.z + ((k & 4) ? he_in.z : -he_in.z)};
+      pts[k] = b.pos + out(bc.m, loc);
     }
-    for (int j = 0; j < 2; j++) {
-      if (best_k[j] >= 0) push_contact(cs, nc, idx, -1, best_proj[j], f.n, best_pen[j], 0.25, 0.12);
+    pts[8]  = b.pos + out(bc.m, {c_loc.x + he_in.x, c_loc.y,           c_loc.z});
+    pts[9]  = b.pos + out(bc.m, {c_loc.x - he_in.x, c_loc.y,           c_loc.z});
+    pts[10] = b.pos + out(bc.m, {c_loc.x,           c_loc.y + he_in.y, c_loc.z});
+    pts[11] = b.pos + out(bc.m, {c_loc.x,           c_loc.y - he_in.y, c_loc.z});
+    pts[12] = bc.center_w;
+
+    for (int fi = 0; fi < nf; fi++) {
+      const TrackFace &f = *faces[fi];
+      const f64 plane_front = f.plane_d + thickness;
+      // Center-side slab check: skip walls whose back clearly faces the car (e.g. pit lane behind a thin pit wall),
+      // but NEVER drop penetrating corners when the car center is on the track side or wedged up to 0.75 m into the wall.
+      const f64 dc = dot(bc.center_w, f.n) - plane_front;
+      if (dc < -thickness - 0.65 || dc > bc.radius + r_ch) continue;
+      const f64 u_pad = (r_ch + 0.12) * length(f.u_axis);
+      const f64 v_pad = (r_ch + 0.12) * length(f.v_axis);
+      const bool quad = (f.flags & 0x08000000u) != 0;
+
+      // Keep up to the 4 deepest penetrating sample points per wall face (symmetric on flat head-on hits, bounded in piles)
+      int best_k[4] = {-1, -1, -1, -1};
+      f64 best_pen[4] = {0.0, 0.0, 0.0, 0.0};
+      V3 best_proj[4] = {};
+      for (int k = 0; k < 13; k++) {
+        const f64 d_plane = dot(pts[k], f.n) - plane_front;
+        const f64 d = d_plane - r_ch;
+        if (d >= 0.0) continue;
+        const f64 pen = -d;
+        if (pen > 3.5) continue;
+        const V3 proj = pts[k] - f.n * d_plane;
+        const f64 u = f.u_off - dot(proj, f.u_axis);
+        if (u < -u_pad || u > 1.0 + u_pad) continue;
+        const f64 v = f.v_off - dot(proj, f.v_axis);
+        if (v < -v_pad) continue;
+        if (quad) { if (v > 1.0 + v_pad) continue; }
+        else      { if (u + v > 1.0 + max(u_pad, v_pad)) continue; }
+        for (int j = 0; j < 4; j++) {
+          if (best_k[j] < 0 || pen > best_pen[j]) {
+            for (int m = 3; m > j; m--) {
+              best_pen[m] = best_pen[m - 1]; best_k[m] = best_k[m - 1]; best_proj[m] = best_proj[m - 1];
+            }
+            best_pen[j] = pen; best_k[j] = k; best_proj[j] = proj;
+            break;
+          }
+        }
+      }
+      for (int j = 0; j < 4; j++) {
+        if (best_k[j] < 0) continue;
+        // Deduplicate near-identical wall contacts across adjacent triangle seams (prevents double restitution kicks)
+        bool merged = false;
+        for (int c_i = nc - 1; c_i >= 0 && cs[c_i].a == idx && cs[c_i].b == -1; c_i--) {
+          if (dot(cs[c_i].normal, f.n) > 0.95 && dot(cs[c_i].point - best_proj[j], cs[c_i].point - best_proj[j]) < 0.04) {
+            if (best_pen[j] > cs[c_i].pen) { cs[c_i].pen = best_pen[j]; cs[c_i].point = best_proj[j]; cs[c_i].normal = f.n; make_basis(f.n, cs[c_i].t1, cs[c_i].t2); }
+            merged = true; break;
+          }
+        }
+        if (!merged) push_contact(cs, nc, idx, -1, best_proj[j], f.n, best_pen[j], 0.25, 0.12);
+      }
     }
   }
 
@@ -362,10 +377,187 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
 static BodyCache g_bc[CARS];
 static Contact g_cs[MAX_CONTACTS];
 
+// Lightweight dynamic trackside cones (mass ~2.0 kg, base radius 0.19 m, height 0.66 m matching web/props.js)
+// Stored in SimWorld via sim_world_cones() when linked with world.cpp (bit-for-bit save/restore),
+// with a fallback buffer for standalone tyre/contact rig builds.
+static constexpr f64 CONE_MASS = 2.0, CONE_RADIUS = 0.20, CONE_HALF_H = 0.30, CONE_INERTIA = 0.08;
+static SimCone g_cones_fallback[CONES];
+static int g_n_cones_fallback = 0;
+
+static inline SimCone *cone_buf(int *&count_ptr) {
+  if (sim_world_cones) return sim_world_cones(count_ptr);
+  count_ptr = &g_n_cones_fallback;
+  return g_cones_fallback;
+}
+
+static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
+  const int n_cones = *n_ptr;
+  if (n_cones <= 0) return;
+  for (int ci = 0; ci < n_cones; ci++) {
+    SimCone &cone = cones[ci];
+    if (cone.active < 0.5) continue;
+
+    // 1. Check collision against all active car OBBs
+    const V3 pc = {cone.pos.x, cone.pos.y, cone.pos.z + CONE_HALF_H};
+    for (int i = 0; i < n; i++) {
+      if (bodies[i].mode == 0) continue;
+      const V3 dc = pc - bc[i].center_w;
+      const f64 r_sum = bc[i].radius + CONE_RADIUS;
+      if (dot(dc, dc) > r_sum * r_sum) continue;
+      const V3 pl = in(bc[i].m, dc);
+      const V3 he = bc[i].half_ext;
+      const V3 cl = {clamp(pl.x, -he.x, he.x), clamp(pl.y, -he.y, he.y), clamp(pl.z, -he.z, he.z)};
+      const V3 diff_l = pl - cl;
+      const f64 d2 = dot(diff_l, diff_l);
+      if (d2 >= CONE_RADIUS * CONE_RADIUS) continue;
+
+      const f64 dist = sqrt(d2);
+      V3 n_w;
+      f64 pen;
+      if (dist > 1e-6) {
+        n_w = out(bc[i].m, diff_l * (1.0 / dist));
+        pen = CONE_RADIUS - dist;
+      } else {
+        // Cone center inside car box: push outward horizontally along shortest local exit
+        const f64 dx = he.x - abs(pl.x), dy = he.y - abs(pl.y);
+        V3 nl = dx < dy ? V3{pl.x >= 0 ? 1.0 : -1.0, 0, 0} : V3{0, pl.y >= 0 ? 1.0 : -1.0, 0};
+        n_w = out(bc[i].m, nl);
+        pen = CONE_RADIUS + min(dx, dy);
+      }
+
+      const V3 ra = pc - bodies[i].pos;
+      const V3 v_car = bodies[i].vel + cross(bodies[i].omega, ra);
+      const f64 vn = dot(cone.vel - v_car, n_w);
+      const f64 impact = max(0.0, -vn);
+      const f64 inv_m_car = (bodies[i].mode == 1 || bodies[i].mode == 3) ? bodies[i].inv_mass : 0.0;
+      const f64 jn = vn < 0.0 ? -(1.0 + 0.35) * vn / (1.0 / CONE_MASS + inv_m_car) : 0.0;
+
+      if (jn > 0.0) {
+        // Cone bounces off bumper with realistic upward kick & tumble
+        cone.vel += n_w * (jn / CONE_MASS);
+        cone.vel.z += min(5.0, 0.28 * impact);
+        const V3 spin_add = cross(V3{0, 0, -0.18}, n_w * (jn / CONE_INERTIA));
+        cone.omega += spin_add;
+        const f64 om_len = length(cone.omega);
+        if (om_len > 35.0) cone.omega = cone.omega * (35.0 / om_len);
+        // Physical reaction impulse on car (tiny ~0.16% of car mass)
+        if (inv_m_car > 0.0) {
+          bodies[i].vel   -= n_w * (jn * inv_m_car);
+          bodies[i].omega -= inv_i_mul(bc[i].m, bodies[i].inv_inertia, cross(ra, n_w * jn));
+        }
+        if (cone.hit < 0.5 || impact > 1.5) {
+          sim_event(i, -3, impact, jn, pc, n_w);
+        }
+        cone.hit = 1.0;
+      }
+      // Push cone clear of car bumper
+      cone.pos += n_w * (pen + 0.01);
+    }
+
+    // 2. Integrate struck/moving cones under gravity, ground bounce/friction, and wall bounce
+    if (cone.hit < 0.5) continue;
+    const f64 v2 = dot(cone.vel, cone.vel), w2 = dot(cone.omega, cone.omega);
+    if (v2 < 1e-4 && w2 < 1e-3) {
+      int ah = -1; f64 gz; V3 gn;
+      if (sim_ground_z(cone.pos.x, cone.pos.y, cone.pos.z + 0.5, ah, gz, gn) && cone.pos.z <= gz + 0.02) {
+        cone.vel = {}; cone.omega = {};
+        continue;
+      }
+    }
+    cone.vel.z -= GRAVITY * h;
+    // Aerodynamic drag on flying hollow cone (Cd*A ~ 0.14 m^2, rho = 1.2)
+    const f64 v_spd = sqrt(v2);
+    if (v_spd > 0.5) {
+      const f64 drag_f = min(0.5, (0.5 * 1.2 * 0.14 / CONE_MASS) * v_spd * h);
+      cone.vel = cone.vel * (1.0 - drag_f);
+    }
+    cone.pos += cone.vel * h;
+    if (w2 > 1e-12) cone.q = unit(turn(cone.omega * h) * cone.q);
+
+    // Ground contact (cone base or side resting radius ~0.14 m when tumbled)
+    int ah = -1; f64 gz; V3 gn;
+    if (sim_ground_z(cone.pos.x, cone.pos.y, cone.pos.z + 1.0, ah, gz, gn)) {
+      const f64 up_z = abs(1.0 - 2.0 * (cone.q.x * cone.q.x + cone.q.y * cone.q.y));
+      const f64 rest_h = mix(0.14, 0.0, up_z);
+      if (cone.pos.z < gz + rest_h) {
+        cone.pos.z = gz + rest_h;
+        const f64 vn = dot(cone.vel, gn);
+        if (vn < 0.0) {
+          const f64 rest = vn < -1.0 ? 0.28 : 0.0;
+          cone.vel -= gn * ((1.0 + rest) * vn);
+        }
+        // Sliding friction & spin damping on ground
+        const V3 vt = cone.vel - gn * dot(cone.vel, gn);
+        const f64 vt_l = length(vt);
+        if (vt_l > 1e-6) {
+          const f64 drop = min(vt_l, 0.65 * GRAVITY * h);
+          cone.vel -= vt * (drop / vt_l);
+        }
+        cone.omega = cone.omega * exp(-6.0 * h);
+      }
+    }
+
+    // Track wall bounce for flying cones
+    const TrackFace *faces[16]; f64 thk = 0.20;
+    const V3 cbmin = cone.pos - V3{0.4, 0.4, 0.4}, cbmax = cone.pos + V3{0.4, 0.4, 0.8};
+    const int nf = sim_query_faces(cbmin, cbmax, faces, 16, thk);
+    for (int fi = 0; fi < nf; fi++) {
+      const TrackFace &f = *faces[fi];
+      const f64 d = dot(cone.pos, f.n) - (f.plane_d + thk);
+      if (d < CONE_RADIUS && d > -thk - 0.5) {
+        const V3 proj = cone.pos - f.n * d;
+        const f64 u = f.u_off - dot(proj, f.u_axis);
+        const f64 v = f.v_off - dot(proj, f.v_axis);
+        const bool quad = (f.flags & 0x08000000u) != 0;
+        if (u >= -0.05 && u <= 1.05 && v >= -0.05 && (quad ? v <= 1.05 : u + v <= 1.05)) {
+          cone.pos += f.n * (CONE_RADIUS - d);
+          const f64 vn = dot(cone.vel, f.n);
+          if (vn < 0.0) cone.vel -= f.n * (1.35 * vn);
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
+void sim_cones_reset() {
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
+  __builtin_memset(cones, 0, sizeof(SimCone) * CONES);
+  *n_ptr = 0;
+}
+
+OUTSIDE(int, sim_cones)(const f64 *xyz, int count) {
+  sim_cones_reset();
+  if (!xyz || count <= 0) return 0;
+  int *n_ptr = nullptr;
+  SimCone *cones = cone_buf(n_ptr);
+  const int n = min(count, CONES);
+  int ah = -1;
+  for (int i = 0; i < n; i++) {
+    f64 x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+    f64 gz; V3 gn;
+    if (sim_ground_z(x, y, z + 1.0, ah, gz, gn)) z = gz;
+    cones[i] = {{x, y, z}, {1, 0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 1.0, 0.0};
+  }
+  *n_ptr = n;
+  return n;
+}
+
+OUTSIDE(SimCone *, sim_cone_states)() {
+  int *n_ptr = nullptr;
+  return cone_buf(n_ptr);
+}
+OUTSIDE(int, sim_cone_count)() {
+  int *n_ptr = nullptr;
+  (void)cone_buf(n_ptr);
+  return *n_ptr;
+}
+
 void sim_contacts(SimBody *bodies, int n, f64 h) {
-  (void)h;
   if (!bodies || n <= 0) return;
   if (n > CARS) n = CARS;
 
@@ -379,6 +571,9 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     bc[i].center_w = bodies[i].pos + out(bc[i].m, c_loc);
     bc[i].radius = length(bc[i].half_ext);
   }
+
+  // Trackside cones (other = -3); zero cost when no cones placed
+  step_cones(bodies, bc, n, h);
 
   Contact *cs = g_cs;
   int nc = 0;
@@ -498,7 +693,10 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     const f64 wl = length(pw[i]);
     if (wl > 1e-12) {
       const V3 w_clamped = wl > 0.06 ? pw[i] * (0.06 / wl) : pw[i];
-      bodies[i].q = unit(turn(w_clamped) * bodies[i].q);
+      const Q dq = turn(w_clamped);
+      // Co-rotate world omega with the positional depenetration so rotational KE (0.5 * ob^T I ob) is strictly invariant
+      bodies[i].omega = out(axes(dq), bodies[i].omega);
+      bodies[i].q = unit(dq * bodies[i].q);
     }
   }
 

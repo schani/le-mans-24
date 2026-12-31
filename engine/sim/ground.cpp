@@ -85,18 +85,20 @@ static SimGround g_ask_ground;
 static SimLine g_ask_line;
 
 // Surface physics properties (indexed by SimSurface enum)
+// wet_drop is the macro-texture wet-asphalt baseline drop (for well-drained rubber);
+// slick viscous-film loss and speed-dependent hydroplaning are applied per-tyre in tyre.cpp.
 struct SurfProps { f64 grip, drag, rough_mult, wet_drop; };
 static constexpr SurfProps SURF[SURFACES] = {
   /* AIR         */ {0.00, 0.000, 0.0, 0.00},
-  /* ROAD        */ {1.00, 0.000, 1.0, 0.38},
-  /* KERB        */ {0.90, 0.004, 1.0, 0.48},
-  /* PIT         */ {0.96, 0.000, 1.0, 0.38},
-  /* PAINT       */ {0.88, 0.000, 0.8, 0.50},
-  /* GRASS       */ {0.45, 0.055, 3.5, 0.30},
-  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.30},
-  /* GRAVEL      */ {0.42, 0.160, 4.5, 0.15},
-  /* DEEP_GRAVEL */ {0.35, 0.240, 5.0, 0.15},
-  /* DIRT        */ {0.48, 0.070, 3.5, 0.30},
+  /* ROAD        */ {1.00, 0.000, 1.0, 0.22},
+  /* KERB        */ {0.90, 0.004, 1.0, 0.44},
+  /* PIT         */ {0.96, 0.000, 1.0, 0.22},
+  /* PAINT       */ {0.88, 0.000, 0.8, 0.48},
+  /* GRASS       */ {0.45, 0.055, 3.5, 0.25},
+  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.25},
+  /* GRAVEL      */ {0.42, 0.160, 4.5, 0.12},
+  /* DEEP_GRAVEL */ {0.35, 0.240, 5.0, 0.12},
+  /* DIRT        */ {0.48, 0.070, 3.5, 0.25},
 };
 
 // 12-wave deterministic ISO 8608 Class A spectrum: n in [0.05, 4.0] cycles/m, Gd(0.1) = 2.5e-6 m^3/cycle, w = 2.0
@@ -707,6 +709,7 @@ extern void sim_driver_track() __attribute__((weak));
 OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int line_length) {
   init_iso_waves();
   g_track = {};
+  sim_cones_reset();
   if (!collision || length <= 0) { if (sim_driver_track) sim_driver_track(); return 1; } // clean flat-ground mode
 
   Reader r{(const uint8_t *)collision, length, 0};
@@ -897,10 +900,8 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
   if (!g_track.loaded) {
     area = 0;
     if (z < -2.0) { out = {}; return false; }
-    f64 hz = 0, gx = 0, gy = 0;
-    if (fine) eval_iso(x, y, 1.0, hz, gx, gy);
     const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-    out = {1.0, hz, unit(V3{-gx, -gy, 1.0}), SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet), 0.0, (f64)ROAD};
+    out = {1.0, 0.0, {0.0, 0.0, 1.0}, SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet), 0.0, (f64)ROAD};
     return true;
   }
 
@@ -914,8 +915,8 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
     if (sim_line(x, y, out.z, seg, sl)) {
       const f64 d = abs(sl.side);
       const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-      // In wet conditions the rubbered groove loses its advantage and becomes slightly slicker than off-line
-      const f64 groove = (0.035 - 0.075 * wet) * exp(-sq(d / 1.6));
+      // In wet conditions the rubbered groove loses its advantage and becomes slicker than off-line
+      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {
         const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
@@ -927,58 +928,110 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
   return true;
 }
 
-// Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams.
+// Fast height+normal-only query for floor/cone contacts (skips ISO roughness, painted lines, and racing-line groove)
+bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal) {
+  if (!g_track.loaded) {
+    area = 0;
+    if (z < -2.0) return false;
+    hz = 0.0; normal = {0, 0, 1};
+    return true;
+  }
+  SimGround out; f64 u, v;
+  if (!query_hm_raw(g_track, x, y, z, area, false, out, u, v)) return false;
+  hz = out.z; normal = out.normal;
+  return true;
+}
+
+// Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams,
+// and takes a single-triangle fast path when all 4 cams lie cleanly inside one smooth road triangle.
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]) {
   init_iso_waves();
   const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
   const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
 
-  f64 iso_z = 0, iso_gx = 0, iso_gy = 0;
-  if (fine) eval_iso(hub.x, hub.y, 1.0, iso_z, iso_gx, iso_gy);
-
   if (!g_track.loaded) {
     if (hub.z < -2.0) { for (int i = 0; i < 4; i++) out[i] = {}; return 0; }
     const f64 grip = SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet);
-    const V3 n = fine ? unit(V3{-iso_gx, -iso_gy, 1.0}) : V3{0, 0, 1};
     for (int i = 0; i < 4; i++) {
       area[i] = 0;
-      const f64 dx = xw.x * ox[i] + yw.x * oy[i], dy = xw.y * ox[i] + yw.y * oy[i];
-      out[i] = {1.0, fine ? (iso_z + iso_gx * dx + iso_gy * dy) : 0.0, n, grip, 0.0, (f64)ROAD};
+      out[i] = {1.0, 0.0, {0.0, 0.0, 1.0}, grip, 0.0, (f64)ROAD};
     }
     return 4;
   }
 
-  // Query 4 cams against heightmap without ISO (kerb ribs evaluated per-cam if surface == KERB)
+  f64 iso_z = 0, iso_gx = 0, iso_gy = 0;
+  if (fine) eval_iso(hub.x, hub.y, 1.0, iso_z, iso_gx, iso_gy);
+
+  f64 dx[4], dy[4], px[4], py[4];
+  for (int i = 0; i < 4; i++) {
+    dx[i] = xw.x * ox[i] + yw.x * oy[i];
+    dy[i] = xw.y * ox[i] + yw.y * oy[i];
+    px[i] = hub.x + dx[i];
+    py[i] = hub.y + dy[i];
+  }
+
+  // Single-triangle fast path (~95% of wheel substeps on road asphalt):
+  // All 4 cams inside cached non-overpass ROAD triangle with no edge paint -> 1 patch eval + 1 unit() instead of 4 + 8!
   int n_hit = 0;
   bool has_road = false;
   f64 z_ref = hub.z;
-  for (int i = 0; i < 4; i++) {
-    const f64 dx = xw.x * ox[i] + yw.x * oy[i], dy = xw.y * ox[i] + yw.y * oy[i];
-    const f64 px = hub.x + dx, py = hub.y + dy;
-    f64 uh, vh;
-    if (!query_hm_raw(g_track, px, py, hub.z, area[i], false, out[i], uh, vh)) continue;
-    n_hit++;
-    z_ref = out[i].z;
-    const int surf = (int)out[i].surface;
-    if (surf == ROAD) has_road = true;
-    if (fine) {
-      f64 gx = -out[i].normal.x / max(0.2, out[i].normal.z);
-      f64 gy = -out[i].normal.y / max(0.2, out[i].normal.z);
-      const f64 rm = SURF[surf].rough_mult;
-      out[i].z += (iso_z + iso_gx * dx + iso_gy * dy) * rm;
-      gx += iso_gx * rm; gy += iso_gy * rm;
-      if (surf == KERB && area[i] >= 0 && area[i] < g_track.n_areas) {
-        const Area &a = g_track.areas[area[i]];
-        const f64 sk = px * a.kerb_tx + py * a.kerb_ty;
-        const f64 k1 = 2.0 * PI / 0.42;
-        const SinCos sc1 = sincos(k1 * sk), sc2 = sincos(2.0 * k1 * sk);
-        const f64 amp = 0.006;
-        out[i].z += amp * (1.0 + sc1.s + 0.28 * sc2.s);
-        const f64 ddz = amp * k1 * (sc1.c + 0.56 * sc2.c) * 0.45;
-        gx += ddz * a.kerb_tx; gy += ddz * a.kerb_ty;
+  const int a0 = area[0];
+  if (a0 >= 0 && a0 < g_track.n_areas) {
+    const Area &a = g_track.areas[a0];
+    if ((a.flags & 0x30000000u) == 0 && a.surface == ROAD && !a.edge_paint) {
+      f64 uc, vc, u_tmp, v_tmp;
+      if (area_contains(a, hub.x, hub.y, uc, vc) &&
+          area_contains(a, px[0], py[0], u_tmp, v_tmp) &&
+          area_contains(a, px[1], py[1], u_tmp, v_tmp) &&
+          area_contains(a, px[2], py[2], u_tmp, v_tmp) &&
+          area_contains(a, px[3], py[3], u_tmp, v_tmp)) {
+        const V3 s = g_track.surfaces[a.surf_idx];
+        f64 hzc = s.x * hub.x + s.y * hub.y + s.z;
+        if (hub.z - hzc >= -g_track.snap_up) {
+          f64 gxc = s.x, gyc = s.y;
+          if (a.patch_idx >= 0) eval_patch(g_track.patches[a.patch_idx], clamp(uc, 0.0, 1.0), clamp(vc, 0.0, 1.0), hzc, gxc, gyc);
+          const f64 gx_tot = gxc + iso_gx, gy_tot = gyc + iso_gy;
+          const V3 n = unit(V3{-gx_tot, -gy_tot, 1.0});
+          const f64 grip = SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet);
+          for (int i = 0; i < 4; i++) {
+            area[i] = a0;
+            const f64 hz = hzc + iso_z + gx_tot * dx[i] + gy_tot * dy[i];
+            out[i] = {1.0, hz, n, grip, 0.0, (f64)ROAD};
+          }
+          n_hit = 4; has_road = true; z_ref = hzc;
+        }
       }
-      out[i].normal = unit(V3{-gx, -gy, 1.0});
+    }
+  }
+
+  // General 4-cam path (seams, kerbs, painted lines, off-road, overpasses)
+  if (n_hit == 0) {
+    for (int i = 0; i < 4; i++) {
+      f64 uh, vh;
+      if (!query_hm_raw(g_track, px[i], py[i], hub.z, area[i], false, out[i], uh, vh)) continue;
+      n_hit++;
+      z_ref = out[i].z;
+      const int surf = (int)out[i].surface;
+      if (surf == ROAD) has_road = true;
+      if (fine) {
+        f64 gx = -out[i].normal.x / max(0.2, out[i].normal.z);
+        f64 gy = -out[i].normal.y / max(0.2, out[i].normal.z);
+        const f64 rm = SURF[surf].rough_mult;
+        out[i].z += (iso_z + iso_gx * dx[i] + iso_gy * dy[i]) * rm;
+        gx += iso_gx * rm; gy += iso_gy * rm;
+        if (surf == KERB && area[i] >= 0 && area[i] < g_track.n_areas) {
+          const Area &a = g_track.areas[area[i]];
+          const f64 sk = px[i] * a.kerb_tx + py[i] * a.kerb_ty;
+          const f64 k1 = 2.0 * PI / 0.42;
+          const SinCos sc1 = sincos(k1 * sk), sc2 = sincos(2.0 * k1 * sk);
+          const f64 amp = 0.006;
+          out[i].z += amp * (1.0 + sc1.s + 0.28 * sc2.s);
+          const f64 ddz = amp * k1 * (sc1.c + 0.56 * sc2.c) * 0.45;
+          gx += ddz * a.kerb_tx; gy += ddz * a.kerb_ty;
+        }
+        out[i].normal = unit(V3{-gx, -gy, 1.0});
+      }
     }
   }
 
@@ -987,7 +1040,7 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
     SimLine sl;
     if (sim_line(hub.x, hub.y, z_ref, line_seg, sl)) {
       const f64 d = abs(sl.side);
-      const f64 groove = (0.035 - 0.075 * wet) * exp(-sq(d / 1.6));
+      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {
         const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;

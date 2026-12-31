@@ -48,6 +48,14 @@ OUTSIDE(void, rig_tyre_init)(f64 r, f64 rim, f64 w, f64 load, f64 grip, f64 stif
 }
 OUTSIDE(void, rig_tyre_set_temp)(f64 ts, f64 tb, f64 tg, f64 p) {
   g_st.T_s = ts; g_st.T_b = tb; g_st.T_g = tg; g_st.pressure = p;
+  for (int z = 0; z < 3; z++) { g_st.T_zone[z] = ts; g_st.T_b_zone[z] = tb; }
+  g_st.cache_valid = 0;
+}
+OUTSIDE(void, rig_tyre_set_p)(f64 p) { g_st.pressure = p; g_st.cache_valid = 0; }
+OUTSIDE(f64, rig_zone)(int k) {
+  if (k >= 0 && k < 3) return g_st.T_zone[k];
+  if (k >= 3 && k < 6) return g_st.T_b_zone[k - 3];
+  return 0;
 }
 OUTSIDE(void, rig_tyre_set_uv)(f64 u, f64 v) { g_st.u = u; g_st.v = v; g_st.prev_rho = 0; }
 OUTSIDE(f64, rig_tyre_rho_for_fz)(f64 target_fz) {
@@ -497,6 +505,63 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     `eq(Ts,Tb,Tg)=[${Ts.toFixed(1)},${Tb.toFixed(1)},${Tg.toFixed(1)}]C pHot=${pHot.toFixed(2)}bar mu(30,92,130)=[${mu30.toFixed(2)},${mu92.toFixed(2)},${mu130.toFixed(2)}] flat=${flatMm.toFixed(2)}mm`);
 }
 
+// ---- TEST 7b: Real 3-zone tread temperatures (camber, inflation pressure, toe) & zone-weighted grip ----
+{
+  const runZone = (camDeg, slipDeg, pForce = 0) => {
+    rig.clear(0);
+    r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 80.0);
+    const rho = r.rig_tyre_rho_for_fz(4000);
+    const g = camDeg * Math.PI / 180, ay = Math.cos(g), az = Math.sin(g);
+    const a = slipDeg * Math.PI / 180, vx = 45 * Math.cos(a), vy = -45 * Math.sin(a);
+    for (let s = 0; s < 90 * 120; s++) {
+      if (pForce > 0) r.rig_tyre_set_p(pForce);
+      r.rig_tyre_eval(0, 0, 0.340 - rho, vx, vy, 0, 0, ay, az, vx / 0.334, 0, 0, 1 / 960, 8);
+      r.rig_tyre_slow(45.0, 350.0);
+    }
+    return {
+      ti: r.rig_zone(0), tm: r.rig_zone(1), to: r.rig_zone(2),
+      bi: r.rig_zone(3), bm: r.rig_zone(4), bo: r.rig_zone(5),
+      mu: r.rig_out(6),
+    };
+  };
+  const zOut = runZone(-3.2, 3.5);
+  const zIn  = runZone(-3.2, -3.5);
+  const raceSpread = 0.5 * ((zOut.ti - zOut.to) + (zIn.ti - zIn.to));
+  const zZero = runZone(0.0, 3.5);
+  const zOver = runZone(0.0, 3.5, 2.5);
+  const zUnder = runZone(0.0, 3.5, 1.5);
+  const zToe0 = runZone(-3.2, 0.0);
+  const zToe5 = runZone(-3.2, 0.5);
+  const overCrown = zOver.tm - 0.5 * (zOver.ti + zOver.to);
+  const underCrown = zUnder.tm - 0.5 * (zUnder.ti + zUnder.to);
+  const ok = raceSpread >= 5.0 && raceSpread <= 15.0 &&
+    (zZero.ti - zZero.to) < -4.0 &&
+    overCrown > 8.0 && zOver.mu < zZero.mu - 0.05 &&
+    underCrown < -6.0 &&
+    zToe5.ti > zToe0.ti + 0.5;
+  check('tyre_3zone_camber_pressure_toe', ok,
+    `raceSpread=${raceSpread.toFixed(1)}C (5..15) zeroCam=${(zZero.ti-zZero.to).toFixed(1)}C overCrown=+${overCrown.toFixed(1)}C underCrown=${underCrown.toFixed(1)}C toeHeat=+${(zToe5.ti-zToe0.ti).toFixed(1)}C`);
+}
+
+// ---- TEST 7c: Wet slick viscous friction & NASA Horne hydroplaning (wet = 0.3, 0.7, 1.0) ----
+{
+  const muWet = (wet, kmh) => {
+    rig.clear(0);
+    rig.weather.wet = wet;
+    r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 92.0);
+    const rho = r.rig_tyre_rho_for_fz(4000), v = kmh / 3.6;
+    r.rig_tyre_eval(0, 0, 0.340 - rho, v, 0, 0, 0, 1, 0, v / 0.335, 0, 0, 1 / 960, 16);
+    return r.rig_out(6);
+  };
+  const m0 = muWet(0.0, 120), m3_120 = muWet(0.3, 120), m7_60 = muWet(0.7, 60), m7_200 = muWet(0.7, 200);
+  const m10_60 = muWet(1.0, 60), m10_200 = muWet(1.0, 200);
+  const ok = m0 > 1.55 && m3_120 > 0.95 && m3_120 < 1.20 &&
+    m7_60 > 0.50 && m7_60 < 0.72 && m7_200 < m7_60 * 0.65 &&
+    m10_60 > 0.32 && m10_60 < 0.52 && m10_200 < 0.22;
+  check('tyre_wet_slick_hydroplaning', ok,
+    `dry=${m0.toFixed(2)} w0.3@120=${m3_120.toFixed(2)} w0.7(60,200)=[${m7_60.toFixed(2)},${m7_200.toFixed(2)}] w1.0(60,200)=[${m10_60.toFixed(2)},${m10_200.toFixed(2)}]`);
+}
+
 // ---- TEST 8: All 10 COLLISIONSCENE + PT2 tracks, smoothing <= 25 mm, Suzuka overpass & wall rays ----
 {
   const tracks = ['BRNO','BUGATTI','CATALUNYA','CATALUNYA_S','DONNINGTON','DONNINGTON_S','LEMANS','SUZUKA','SUZUKA_M','SUZUKA_S'];
@@ -645,6 +710,68 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     v1x > 10 && v0x < 25 && m2_v0 < 15 && m2_v1 === 0 && m2_x1 === 3.9;
   check('contact_energy_stability_all', ok,
     `dE=[${[deWall,deScrape,deCar,de24].map(x=>x.toExponential(1)).join(',')}]J maxVz=${maxVz.toFixed(2)}m/s wallVy=${vyAfter.toFixed(1)} scrapeVx=${vxScrape.toFixed(1)} tbone=[${v0x.toFixed(1)},${v1x.toFixed(1)}] m2v1=${m2_v1}`);
+}
+
+// ---- TEST 10b: Trackside cones (sim_cones, other = -3 events, launch & ground bounce) ----
+{
+  const simCone = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+  simCone.clear(8);
+  const pTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');
+  simCone.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
+  simCone.place(0, 0, 0, 0, 0, 30);
+  const cPtr = simCone.e.sim_room(9 * 8);
+  new Float64Array(simCone.e.memory.buffer, cPtr, 9).set([6, 0, 0, 8, 0.4, 0, 10, -0.4, 0]);
+  const nPlaced = simCone.e.sim_cones(cPtr, 3);
+  let coneEv = 0;
+  for (let s = 0; s < 120; s++) {
+    simCone.step();
+    for (let i = 0; i < simCone.eventCount(); i++) if (simCone.events[i].other === -3) coneEv++;
+  }
+  const stPtr = simCone.e.sim_cone_states();
+  const cm = new Float64Array(simCone.e.memory.buffer, stPtr, 3 * 15);
+  const allHit = cm[14] === 1 && cm[29] === 1 && cm[44] === 1;
+  const maxDist = Math.max(cm[0] - 6, cm[15] - 8, cm[30] - 10);
+  const ok = nPlaced === 3 && simCone.e.sim_cone_count() === 3 && coneEv >= 3 && allHit && maxDist > 5.0 && simCone.cars[0].speed > 27.0;
+  // Verify cone state lives in SimWorld (whole-world save/restore is bit-for-bit identical with flying cones)
+  const snapCone = simCone.save();
+  for (let s = 0; s < 30; s++) simCone.step();
+  const cAfter1 = Float64Array.from(new Float64Array(simCone.e.memory.buffer, stPtr, 3 * 15));
+  simCone.restore(snapCone);
+  for (let s = 0; s < 30; s++) simCone.step();
+  const cAfter2 = Float64Array.from(new Float64Array(simCone.e.memory.buffer, stPtr, 3 * 15));
+  let coneDiff = 0;
+  for (let i = 0; i < cAfter1.length; i++) if (cAfter1[i] !== cAfter2[i]) coneDiff++;
+  check('contact_cones_launch_events', ok && coneDiff === 0,
+    `placed=${nPlaced} events(-3)=${coneEv} allHit=${allHit} maxTravel=${maxDist.toFixed(1)}m carV=${simCone.cars[0].speed.toFixed(1)}m/s saveDiff=${coneDiff}`);
+}
+
+// ---- TEST 10c: 4 tyre compounds (Soft/Hard/Inter/Wet) crossover & auto wet start via sim_car / sim_service ----
+{
+  const simCmp = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+  const pTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');
+  const measureGrip = (wet, cmp, kmh = 120) => {
+    simCmp.clear(8);
+    simCmp.weather.wet = wet;
+    simCmp.weather.tyre_start = 92;
+    simCmp.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
+    if (cmp > 0) simCmp.service(0, -1, cmp);
+    simCmp.place(0, 0, 0, 0, 0, kmh / 3.6);
+    simCmp.step();
+    return simCmp.cars[0].wheel[2].grip;
+  };
+  // Dry (wet=0): Soft(1) > Hard(2) > Inter(3) > Wet(4)
+  const d1 = measureGrip(0.0, 1), d2 = measureGrip(0.0, 2), d3 = measureGrip(0.0, 3), d4 = measureGrip(0.0, 4);
+  // Damp (wet=0.3): Inter(3) > Soft(1)
+  const m1 = measureGrip(0.3, 1), m3 = measureGrip(0.3, 3), mAuto = measureGrip(0.3, 0);
+  // Wet (wet=0.7) & Flooded (wet=1.0 @ 180 km/h): Wet(4) > Inter(3) >> Soft(1)
+  const w1 = measureGrip(0.7, 1), w3 = measureGrip(0.7, 3), w4 = measureGrip(0.7, 4), wAuto = measureGrip(0.7, 0);
+  const f1 = measureGrip(1.0, 1, 180), f3 = measureGrip(1.0, 3, 180), f4 = measureGrip(1.0, 4, 180);
+  const ok = d1 > d2 && d2 > d3 && d3 > d4 &&
+    m3 > m1 && Math.abs(mAuto - m3) < 1e-6 &&
+    w4 > w3 && w3 > w1 && Math.abs(wAuto - w4) < 1e-6 &&
+    f4 > f3 && f3 > f1 * 2.5;
+  check('tyre_4compounds_wet_crossover', ok,
+    `dry=[${[d1,d2,d3,d4].map(x=>x.toFixed(2)).join(',')}] w0.3(S,I,auto)=[${m1.toFixed(2)},${m3.toFixed(2)},${mAuto.toFixed(2)}] w0.7(S,I,W,auto)=[${[w1,w3,w4,wAuto].map(x=>x.toFixed(2)).join(',')}] w1.0@180(S,I,W)=[${[f1,f3,f4].map(x=>x.toFixed(2)).join(',')}]`);
 }
 
 // ---- PART B: FULL INTEGRATED CAR TESTS (Porsche 911 GT2 #64 on Suzuka) ----

@@ -16,6 +16,11 @@ const CarDef *car_def_at(int slot) {
   return (slot >= 0 && slot < CARS && defs[slot].loaded) ? &defs[slot] : nullptr;
 }
 
+SimCone *sim_world_cones(int *&count_ptr) {
+  count_ptr = &world.cone_n;
+  return world.cones;
+}
+
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
   if (world.event_n >= MAX_EVENTS) return;
   SimEvent &e = world.events[world.event_n++];
@@ -36,6 +41,10 @@ OUTSIDE(void, sim_new)(int inner) {
   world.inner = inner > 0 ? inner : INNER;
 }
 
+static int start_tyre_compound() {
+  return sim_weather.wet >= 0.60 ? 4 : (sim_weather.wet >= 0.25 ? 3 : 1);
+}
+
 OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *name, int name_length, f64 trim, f64 fuel) {
   if (slot < 0 || slot >= CARS) return 0;
   sim_weather = world.weather;
@@ -47,6 +56,8 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
   c.fuel = fuel < 0.0 ? defs[slot].spec.fuel_cap : clamp(fuel, 0.0, defs[slot].spec.fuel_cap);
   car_mass_update(defs[slot].spec, c, false);
   car_place(defs[slot], c, 0, 0, 0, 0, 0);
+  const int cmp = start_tyre_compound();
+  for (int i = 0; i < WHEELS; i++) sim_tyre_fit(defs[slot].tyre[i >> 1], c.tyre[i], sim_weather.tyre_start, cmp);
   world.inputs[slot] = {};
   world.inputs[slot].mode = 1;
   world.inputs[slot].gear = c.gear;
@@ -58,7 +69,11 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed) {
   if (slot < 0 || slot >= CARS || !defs[slot].loaded) return;
   sim_weather = world.weather;
+  const int prev_cmp = world.car[slot].tyre[0].compound;
   car_place(defs[slot], world.car[slot], x, y, z, heading, speed);
+  if (prev_cmp >= 1 && prev_cmp <= 4) {
+    for (int i = 0; i < WHEELS; i++) sim_tyre_fit(defs[slot].tyre[i >> 1], world.car[slot].tyre[i], sim_weather.tyre_start, prev_cmp);
+  }
   world.inputs[slot].gear = world.car[slot].gear;
   if (sim_driver_new) sim_driver_new(slot, world.driver[slot]);
   car_export(defs[slot], world.car[slot], world.inputs[slot], world.out_cars[slot]);
@@ -73,9 +88,10 @@ OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres) {
     c.fuel = clamp(fuel, 0.0, def.spec.fuel_cap);
     car_mass_update(def.spec, c, true);
   }
-  if (tyres) {
+  if (tyres > 0) {
+    const int cmp = tyres <= 4 ? tyres : 1;
     for (int i = 0; i < WHEELS; i++) {
-      sim_tyre_new(def.tyre[i >> 1], c.tyre[i], sim_weather.tyre_start);
+      sim_tyre_fit(def.tyre[i >> 1], c.tyre[i], sim_weather.tyre_start, cmp);
     }
   }
   car_export(def, c, world.inputs[slot], world.out_cars[slot]);
