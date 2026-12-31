@@ -5,6 +5,7 @@ export function ducts(parts) {
   for (const { v, t, plain } of parts) {
     if (t || !plain) continue;
     for (let i = 0; i < v.length; i += 33) {
+      if (v[i+6] || v[i+7] || v[i+17] || v[i+18] || v[i+28] || v[i+29]) continue;
       const pts = [0, 11, 22].map(j => [...v.subarray(i+j, i+j+3)]);
       if (pts.some(([x,y]) => x > -1.4 || y > 0.58 || y < 0.035)) continue;
       const [[x,y,z],[a,b,c],[d,e,f]] = pts;
