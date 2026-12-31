@@ -86,7 +86,13 @@ export const PANEL_INK = `
     c = mix(mix(c, NAVY, joint.x), CREAM, joint.y);
     if (uMode.x == 1) {
       float glass = lens(p, dot(uCar[0].xyz, g), t.rgb);
-      c = mix(c, mix(RED, ORANGE, cut(t.r - 0.72)), glass);
+      if (glass > 0.0) {
+        vec3 bulb = tail(p,v,px);
+        vec3 lamp = mix(RED,ORANGE,cut(t.r-0.72));
+        vec3 ruby = mix(mix(NAVY,RED,0.45),RED,smoothstep(0.10,0.22,bulb.x));
+        ruby = mix(ruby,ORANGE,smoothstep(0.69,0.82,bulb.x));
+        c = mix(c,mix(lamp,mix(ruby,CREAM,0.62*bulb.y),bulb.z),glass);
+      }
     }
   }
 `;
@@ -106,6 +112,9 @@ export const LENS_PAINT = `
       float bowl = max(0.0, 1.0 - 4.0 * dot(cell, cell));
       float flutes = cos(L.y * 480.0) * (1.0 - smoothstep(0.002, 0.006, px));
       float ruby = 0.28 + 0.4 * (bowl - 0.38) * near + 0.12 * flutes;
+      vec3 bulb = tail(L,v,px);
+      ruby = mix(ruby,0.05+0.56*bulb.x+0.08*flutes,bulb.z);
+      rearLight = (vec3(0.23,0.005,0.001)*bulb.x*(0.33+uWhole[1].w)+vec3(0.115,0.038,0.025)*bulb.y)*bulb.z*glass;
       alb = mix(alb, vec3(ruby, 0.004, 0.002), glass);
       level = mix(level, 0.1, glass); rough = mix(rough, 0.19, glass); f0 = mix(f0, vec3(0.055), glass);
       bent += uCar[1].xyz * (glass * flutes * 0.18);

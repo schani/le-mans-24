@@ -1,4 +1,4 @@
-import { BOWL, PRINT } from './nose.js';
+import { INK as BOWL, PRINT, TAIL } from './lamps.js';
 import { FENCE, WALLS } from './trackside.js';
 // The race as a printed poster: a few flat inks with hard edges, laid over each other, photographed on film (grain.js). It stands on the new graphics (scene.js) and takes from there the track, the cameras, the sun and its shadows;
 // but no surface is lit as in reality. Each one has two or three inks, and light, shade and its texture only decide which of them is printed. Nothing is reflected, and the sky is a picture of its own.
@@ -68,7 +68,7 @@ void main() {
   o = vec4(lit, PASS == 2 ? a * 0.6 : a); }`; // (the ground keeps more of its ink in the distance, for the road to stay in sight)
 const CAR_FS = F + INK + SHADOW + VOLUME + LAMPS + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex, uNear; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase, uCar[3], uShape[2]; uniform bool uFlat, uBody; layout(location = 0) out vec4 o; // uBody: solid things; cars are marked by alpha 0 then: the strokes of speed.js stay behind them. Kinds: see CAR_FS in shaders.js
-${PANELS}${LENS}${BOWL}
+${PANELS}${LENS}uniform mat4 uWhole;${BOWL}${TAIL}
 void main() {
   vec4 k = uFlat ? fCol : vCol; if (uBase.a > 0.0) k.rgb = uBase.rgb; if (uMode.z == 0) k.a = 1.0; vec4 t = vec4(1.0); if (uMode.x == 1) { t = texture(uTex, vUv); if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
   if (PASS == 1) k.a = clamp((k.a - 0.5) / max(fwidth(k.a), 0.05) + 0.5, 0.0, 1.0); float d = length(vP); vec3 v = -vP / d, l = uSun.xyz; vec4 grain = rough(vUv * 2.0), q = rough((vP.xz + uEye.xz) / 7.0);

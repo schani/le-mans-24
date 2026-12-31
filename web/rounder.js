@@ -1,4 +1,4 @@
-import { lenses, splitter } from './nose.js';
+import { lenses } from './lamps.js'; import { splitter } from './nose.js';
 import { cabin } from './cabin.js';
 import { ducts, diffuser } from './ducts.js';
 import { wing } from './wing.js';
@@ -9,7 +9,7 @@ export const EXACT = [0.0012, 0.0035, 0.012], WORDS = 7; const CELLS = 16, MOST 
 const dot3 = (a, i, b, j) => a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
 export function rounded(parts) {
-  lenses(parts); const rear = ducts(parts); cabin(parts, rear.V, rear.I);
+  const lamps = lenses(parts), rear = ducts(parts); cabin(parts, rear.V, rear.I);
   const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), Nn = new Float64Array(all * 3); let c = 0;
   parts.forEach((p, k) => { p.k = k; }); for (const p of parts) { p.from = c; for (let i = 0; i < p.n; i++, c++) { const o = i * 11, key = Math.round(p.v[o] * 1024) + 4096 + (Math.round(p.v[o + 1] * 1024) + 4096) * 16384 + (Math.round(p.v[o + 2] * 1024) + 4096) * 268435456; let k = place.get(key); if (k === undefined) { place.set(key, k = P.length / 3); P.push(p.v[o], p.v[o + 1], p.v[o + 2]); } at[c] = k; for (let j = 0; j < 3; j++) Nn[c * 3 + j] = p.v[o + 3 + j]; } }
   // edges: which triangles touch them, and whether their normals agree at both ends
@@ -47,7 +47,7 @@ export function rounded(parts) {
   const own = fittings(new Float64Array(parts.filter(p => p.t === 0).flatMap(p => Array.from({ length: p.n * 3 }, (_, i) => p.v[Math.floor(i / 3) * 11 + i % 3])))), first = V.length / 9, extra = [I.length, own.I.length]; for (const x of own.V) V.push(x); for (const i of own.I) I.push(first + i);
   const start = V.length / 9; for (const x of rear.V) V.push(x); for (const i of rear.I) I.push(start+i); extra[1] += rear.I.length;
   const n = V.length / 9, B = new ArrayBuffer(n * WORDS * 4), F = new Float32Array(B), U = new Uint32Array(B); for (let i = 0, o = 0; i < V.length; i += 9, o += WORDS) { F[o] = V[i]; F[o + 1] = V[i + 1]; F[o + 2] = V[i + 2]; F[o + 3] = V[i + 6]; F[o + 4] = V[i + 7]; U[o + 5] = V[i + 8]; const l = Math.hypot(V[i + 3], V[i + 4], V[i + 5]); U[o + 6] = l < 0.1 ? 0 : [3, 4, 5].reduce((s, k, j) => s | (Math.round(V[i + k] / l * 511) & 1023) << j * 10, 1 << 30) >>> 0; }
-  return { data: U, index: n > 65535 ? new Uint32Array(I) : new Uint16Array(I), levels, extra, edges: E, P }; }
+  return { data: U, index: n > 65535 ? new Uint32Array(I) : new Uint16Array(I), levels, extra, lamps, edges: E, P }; }
 // Parts that the original's cars do not have: an antenna and hooks to tow the car away by. Where they go is found by feeling along the body: `T`: its triangles, nine numbers each. Gives corners as in rounded() above and triangles
 export function fittings(T) { const V = [], I = [], n = T.length, hit = (o, k, way, face) => { let best = null; const a = (k + 1) % 3, b = (k + 2) % 3; for (let i = 0; i < n; i += 9) { const x0 = T[i + a] - o[a], y0 = T[i + b] - o[b], x1 = T[i + 3 + a] - o[a], y1 = T[i + 3 + b] - o[b], x2 = T[i + 6 + a] - o[a], y2 = T[i + 6 + b] - o[b], w2 = x0 * y1 - x1 * y0, w0 = x1 * y2 - x2 * y1, w1 = x2 * y0 - x0 * y2, all = w0 + w1 + w2; if (Math.abs(all) < 1e-9 || w0 * all < 0 || w1 * all < 0 || w2 * all < 0) continue; const s = (w0 * T[i + k] + w1 * T[i + 3 + k] + w2 * T[i + 6 + k]) / all; if (best && (s - best.s) * way > 0) continue;
       const u = [T[i + 3] - T[i], T[i + 4] - T[i + 1], T[i + 5] - T[i + 2]], v = [T[i + 6] - T[i], T[i + 7] - T[i + 1], T[i + 8] - T[i + 2]], g = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; best = { s, flat: Math.abs(g[k]) / (Math.hypot(...g) || 1) }; } return best && best.flat > face ? best.s : null; }; // the first surface along axis k, seen from outside, if it faces that way
@@ -61,4 +61,4 @@ export function fittings(T) { const V = [], I = [], n = T.length, hit = (o, k, w
   // hooks at the tail on the right and at the nose on the left, far out: in the middle there are names
   for (const [way, side] of [[-1, 1], [1, -1]]) { let at = null; for (const q of [0.62, 0.68, 0.56, 0.5, 0.44].map(z => z * side)) for (let y = 0.22; y < 0.5 && !at; y += 0.04) { const x = hit([0, y, q], 0, -way, 0.55); if (x !== null && x * way > 1.6 && [[0.05, 0], [-0.05, 0], [0, 0.06], [0, -0.06]].every(([a, b]) => { const n = hit([0, y + a, q + b], 0, -way, 0.4); return n !== null && Math.abs(n - x) < 0.08; })) at = [x, y, q]; } if (!at) continue; const [x, y, q] = at; tube(Array.from({ length: 9 }, (_, i) => { const a = i / 8 * Math.PI; return [x + way * (Math.sin(a) * 0.055 - 0.008), y + 0.034 * Math.cos(a), q]; }), Array(9).fill(0.0085), 0xffc81e10, [0, 0, 1]); }
   return { V, I }; }
-if (globalThis.WorkerGlobalScope && self.name === 'rounder') onmessage = ({ data: { id, parts } }) => { try { const { data, index, levels, extra } = rounded(parts); postMessage({ id, data, index, levels, extra }, [data.buffer, index.buffer]); } catch (e) { console.warn('A car stays as it is: ' + e.message); postMessage({ id }); } };
+if (globalThis.WorkerGlobalScope && self.name === 'rounder') onmessage = ({ data: { id, parts } }) => { try { const { data, index, levels, extra, lamps } = rounded(parts); postMessage({ id, data, index, levels, extra, lamps }, [data.buffer, index.buffer]); } catch (e) { console.warn('A car stays as it is: ' + e.message); postMessage({ id }); } };
