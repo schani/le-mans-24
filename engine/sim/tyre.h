@@ -13,7 +13,7 @@ struct SimTyre {
   f64 pCx1, pDx1, pDx2, pDx3, pEx1, pEx2, pKx1, pKx2, pKx3;
   f64 ppx1, ppx2, ppx3, ppx4;
   // MF 6.1/6.2 lateral
-  f64 pCy1, pDy1, pDy2, pDy3, pEy1, pEy2, pKy1, pKy2, pKy3, pKy4, pKy6, pKy7;
+  f64 pCy1, pDy1, pDy2, pDy3, pEy1, pEy2, pKy1, pKy2, pKy3, pKy4, pKy6, pKy7, pVy3, pVy4;
   f64 ppy1, ppy2, ppy3, ppy4, ppy5;
   // combined slip, aligning & overturning moments, rolling resistance
   f64 rBx1, rBx2, rCx1, rBy1, rBy2, rCy1;

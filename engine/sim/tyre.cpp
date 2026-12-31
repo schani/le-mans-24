@@ -79,28 +79,32 @@ void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
   t.ccy0      = 260000.0 * wr * sqrt(1.0 / max(0.25, rr)) * stiff_s;
   t.sigma_min = 0.08;
 
-  // MF 6.1/6.2 longitudinal (1998 GT2 slick reference; Milliken RCVD / Besselink 2010)
+  // MF 6.1/6.2 longitudinal (1998 GT2 endurance slick; Milliken RCVD Ch. 2; Pacejka 2012; Besselink 2010)
+  // Peak mu_x0 slightly below mu_y0 (~0.975 ratio) with mild radial-slick load sensitivity (n ~ 0.90)
   t.pCx1 = 1.55;
-  t.pDx1 = 1.66 * grip_s;  t.pDx2 = -0.18 * grip_s;  t.pDx3 = 2.0;
+  t.pDx1 = 1.56 * grip_s;  t.pDx2 = -0.15 * grip_s;  t.pDx3 = 2.0;
   t.pEx1 = 0.15;           t.pEx2 = 0.0;
   t.pKx1 = 34.0 * stiff_s; t.pKx2 = 0.0;             t.pKx3 = 0.18;
   t.ppx1 = 0.35; t.ppx2 = 0.0; t.ppx3 = -0.05; t.ppx4 = -0.45;
 
-  // MF 6.1/6.2 lateral
+  // MF 6.1/6.2 lateral (with vertical camber shift SVyg = Fz*(pVy3 + pVy4*dfz)*gamma; Pacejka 2012 §4.3.2)
   t.pCy1 = 1.55;
-  t.pDy1 = 1.62 * grip_s;  t.pDy2 = -0.18 * grip_s;  t.pDy3 = 2.2;
+  t.pDy1 = 1.60 * grip_s;  t.pDy2 = -0.16 * grip_s;  t.pDy3 = 3.2;
   t.pEy1 = -0.05;          t.pEy2 = -0.10;
   t.pKy1 = 27.5 * stiff_s; t.pKy2 = 2.0; t.pKy3 = 0.12; t.pKy4 = 2.0;
-  t.pKy6 = 0.95 * stiff_s; t.pKy7 = -0.15 * stiff_s;
+  t.pKy6 = 1.10 * stiff_s; t.pKy7 = -0.15 * stiff_s;
+  t.pVy3 = 0.90 * grip_s;  t.pVy4 = -0.12 * grip_s;
   t.ppy1 = 0.35; t.ppy2 = 0.20; t.ppy3 = -0.05; t.ppy4 = -0.45; t.ppy5 = 0.20;
 
   // Combined-slip weighting functions, pneumatic trail, overturning & rolling resistance
+  // Rolling resistance Crr(V) follows Michelin 0-deg cap-ply high-speed radial curve & Pacejka MF 6.1 Eq. 4.E70:
+  // ~0.0135 static, 0.0149 @ 100 km/h, 0.0168 @ 200 km/h, 0.0205 @ 300 km/h, 0.0237 @ 350 km/h (V_ref = 300 km/h).
   t.rBx1 = 13.5; t.rBx2 = 9.0; t.rCx1 = 1.02;
   t.rBy1 = 11.5; t.rBy2 = 8.0; t.rCy1 = 1.02;
   t.qDz1 = 0.115; t.qDz2 = -0.02; t.qDz6 = 0.0; t.qDz8 = 0.08;
   t.qBz1 = 11.5;  t.qBz2 = -1.5;  t.qCz1 = 1.25; t.qEz1 = -0.40; t.qpz1 = -0.35;
   t.qsx1 = 0.01;  t.qsx2 = 0.35;
-  t.qsy1 = 0.014; t.qsy3 = 0.002; t.qsy4 = 0.001; t.qsy8 = 0.40;
+  t.qsy1 = 0.0135; t.qsy3 = 0.0040; t.qsy4 = 0.0030; t.qsy8 = 0.40;
 
   // 3-node thermal model scaled by surface area (Kelly & Sharp 2012; Farroni et al. 2014/2020)
   t.A_tread = 2.0 * PI * t.r0 * t.width;
@@ -252,7 +256,8 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 Kya = max(100.0, t.pKy1 * t.fz0 * (1.0 + t.ppy1 * dpi) * max(0.5, 1.0 - t.pKy3 * abs(gamma))
                       * sin(t.pKy4 * atan(fz / max(1.0, t.pKy2 * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
   const f64 Kyg = fz * (t.pKy6 + t.pKy7 * dfz) * (1.0 + t.ppy5 * dpi) * lam_K;
-  const f64 SHy = (Kyg * gamma) / (Kya + 1.0);
+  const f64 SVyg = fz * (t.pVy3 + t.pVy4 * dfz) * gamma * lam_mu;
+  const f64 SHy = (Kyg * gamma - SVyg) / (Kya + 1.0);
 
   // 5. Transient carcass deflection ODE (Bernard & Clover 1995; Pacejka 2012 §7.2.2) — exact exponential step
   const f64 ccx = t.ccx0 * (1.0 + 0.6 * dpi) * lam_K;
@@ -303,7 +308,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz);
   const f64 ay = tan_a + SHy, yy = By * ay, at_yy = atan(yy), zy_mf = yy - Ey * (yy - at_yy);
-  const f64 Fy0 = Dy * sin(Cy * atan(zy_mf));
+  const f64 Fy0 = Dy * sin(Cy * atan(zy_mf)) + SVyg;
 
   const f64 Bxa = t.rBx1 * cos(atan(t.rBx2 * kappa));
   const f64 Gxa = cos(t.rCx1 * atan(Bxa * tan_a));
@@ -331,8 +336,9 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
 
-  const f64 vr = abs(vx) / 30.0;
-  const f64 crr = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * pow(t.p0 / max(0.5, st.pressure), t.qsy8) + drag_g;
+  const f64 vr = abs(vx) / 83.333;      // MF 6.1 high-speed reference velocity (300 km/h)
+  const f64 crr_tyre = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * pow(t.p0 / max(0.5, st.pressure), t.qsy8);
+  const f64 crr = crr_tyre + drag_g;
   const f64 th_rr = tanh(v_rim / 0.15);
   const f64 my = -r_l * fz * crr * th_rr;
   const f64 dmy_dw = -r_l * r_e * fz * crr * (1.0 - th_rr * th_rr) / 0.15;
@@ -366,7 +372,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   // 8. Accumulate heat, wear, dirt, flat-spots and spike-free 120 Hz outputs inside SimTyreState
   const f64 p_fric = abs(fx * v_sx) + abs(fy * vy);
-  const f64 p_hyst = t.qsy1 * fz * abs(vx) + 0.015 * (fx * fx + fy * fy) / max(1e4, kz) * abs(in.spin);
+  const f64 p_hyst = crr_tyre * fz * abs(vx) + 0.015 * (fx * fx + fy * fy) / max(1e4, kz) * abs(in.spin);
   st.acc_p_fric += p_fric * h;
   st.acc_p_hyst += p_hyst * h;
   st.acc_fz     += fz * h;
@@ -417,7 +423,8 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   const f64 G_ba = 0.45 * h_air * t.A_side;
   const f64 a_cp = fz_avg > 1.0 ? (2.0 * t.a_ref * sqrt(clamp(fz_avg / t.fz0, 0.05, 3.0)) * t.width * 0.72) : 0.0;
   const f64 G_sr = t.h_road * a_cp * (st.acc_touch_dt / dt);
-  const f64 Q_fric = 0.72 * p_fric;
+  // Thermal effusivity partition e = sqrt(k*rho*cp): rubber ~719 vs asphalt ~1593 -> eta_r ~ 0.31 enters tread (Farroni et al. 2014)
+  const f64 Q_fric = 0.31 * p_fric;
   const f64 Q_hyst = 0.22 * p_hyst;
   const f64 Q_brk  = t.G_brake * max(0.0, brake_temp - st.T_g);
 
