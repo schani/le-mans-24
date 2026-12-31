@@ -21,11 +21,13 @@ static constexpr int CARS = 24, WHEELS = 4, INNER = 8; static constexpr f64 STEP
 // ---- FOR THE OUTSIDE. Structures between these two lines consist of f64 only (also flags and counters): engine/sim/fields.mjs makes the table of their fields for JavaScript. ----
 struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80; }; // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets)
 struct SimInput { // what a driver does; stays until it is changed
-  f64 mode;       // 0 no car, 1 simulated, 2 led from outside (SimPose; others collide with it)
+  f64 mode;       // 0 no car, 1 simulated, 2 led from outside (SimPose; others collide with it), 3 simulated, with the module's own driver (driver.cpp), who fills in the rest
   f64 throttle, brake, clutch, handbrake; // 0 to 1; clutch 1 pressed
   f64 steer;      // -1 to 1 of the full lock at the steering wheel
   f64 gear;       // wanted: -1, 0, 1 ...; changes when this number changes
   f64 auto_gear, auto_clutch, abs, tc, stability; // helps, 0 off to 1. auto_clutch also lifts and blips when changing by hand
+  f64 speed_limit; // the pit lane's, m/s: the engine is cut above it; 0 none
+  f64 skill, side; // for mode 3: 0 to 1; metres beside his line that he should keep (to the left; formation, overtaking orders), 0 none
 };
 struct SimPose { V3 pos; Q q; V3 vel, omega; }; // the car's zero, in the world (omega too)
 struct SimWheelState {
@@ -42,7 +44,7 @@ struct SimCarState {
   V3 mass_centre;                      // in the car's axes
   f64 mass, speed;                     // speed over ground
   f64 rpm, rpm_max, gear, gears, clutch, throttle, torque, boost, fuel; // clutch 1 closed; throttle: the flap's, after limiter and helps; rpm_max: the limiter's
-  f64 limiter, shifting, abs, tc, stalled;
+  f64 limiter, shifting, abs, tc, stalled, fuel_max; // limiter: cut by revs or pit limit; shifting: +1 while going up (cut), -1 while going down (blip), else 0
   f64 steer_wheel, steer_torque;       // at the steering wheel: rad, N m
   f64 downforce_front, downforce_rear, drag, height_front, height_rear, draught; // draught: 0 clean air to 1
   f64 surface, off_road, hit, scrape;  // off_road: number of wheels on neither road nor kerb; hit: hardest blow of this step (m/s); scrape: speed of sliding along a wall or the ground
@@ -95,6 +97,7 @@ OUTSIDE(void, sim_new)(int inner);                                     // emptie
 OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int line_length);   // *.COLLISIONSCENE and G?PTRACK.PT2 as they are on the disc; 1 if understood
 OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *name, int name_length, f64 trim, f64 fuel); // physics: CARS/VEHICLEPHYSICS/*.TXT; name: the CarModel ("porsche64"), finds the real car's figures; trim 0 little air resistance (Le Mans) to 1 most downforce; fuel kg, below 0: full
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed); // on its wheels, at rest in itself, rolling at this speed in the fitting gear
+OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the pits: this much fuel in the tank (kg, below 0: as it is), 1: new tyres
 OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSIDE(SimPose *, sim_poses)(); OUTSIDE(SimCarState *, sim_cars)(); OUTSIDE(SimEvent *, sim_events)(); OUTSIDE(int, sim_event_count)(); // since the last step
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
