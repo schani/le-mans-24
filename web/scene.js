@@ -223,7 +223,7 @@ export class Scene extends Renderer {
   behind(list, eye, seen) { const { ball, glassD: D, glassK: K } = this.track, ex = eye[0], ey = eye[1], ez = eye[2]; let m = 0; for (let i = 0, L = list.length; i < L; i++) { const k = list[i], q = k << 2, bx = ball[q], by = ball[q + 1], bz = ball[q + 2]; if (!seen(bx, by, bz, ball[q + 3])) continue; const dx = bx - ex, dy = by - ey, dz = bz - ez, d = dx * dx + dy * dy + dz * dz; let j = m++; while (j > 0 && D[j - 1] < d) { D[j] = D[j - 1]; K[j] = K[j - 1]; j--; } D[j] = d; K[j] = k; } return K.subarray(0, m); }
   // ---- the game's polygon stream
   // which records belong to the scene, and to which part of it. Corners and triangles go to the graphics card
-  sort(pic) { const { gl } = this, { recs: R, zs, n } = pic, solid = [], stickers = [], glass = [], hills = []; let q = 0; this.over ??= new Uint8Array(4096); this.pic = pic; for (let t = 0; t < 5; t++) for (let k = 0; k < n[t]; k++, q += 12) { const kind = R[q + 10], table = kind & 0x1fffff, count = R[q + 5]; if (!table || kind >>> 21 & 7 || t === 1 || t === 3 || !count) continue; let c = KIND.get(table); if (c === -1) continue; const geo = kind >>> 24, add = (R[q + 2] >>> 26 & 7) === 1; if (c === undefined) c = add ? 6 : t === 2 ? 5 : 4; if (add) c = 6; if (R[q + 2] >>> 26 === 0o22) c = 9; const r = { q, c, t, car: c < 2 }; if (table === HILLS) { hills.push(r); continue; }
+  sort(pic) { const { recs: R, zs, n } = pic, solid = [], stickers = [], glass = [], hills = [], printed = !!this.printed; let q = 0; this.over ??= new Uint8Array(4096); this.pic = pic; for (let t = 0; t < 5; t++) for (let k = 0; k < n[t]; k++, q += 12) { const kind = R[q + 10], table = kind & 0x1fffff, count = R[q + 5]; if (!table || kind >>> 21 & 7 || t === 1 || t === 3 || !count) continue; let c = KIND.get(table); if (c === -1 || (printed && c === 8)) continue; const geo = kind >>> 24, add = (R[q + 2] >>> 26 & 7) === 1; if (c === undefined) c = add ? 6 : t === 2 ? 5 : 4; if (add) c = 6; if (R[q + 2] >>> 26 === 0o22) c = 9; const r = { q, c, t, car: c < 2 }; if (table === HILLS) { hills.push(r); continue; }
       if (c === 0) { if (t === 2) { r.c = 3; glass.push(r); } else if (t === 4) stickers.push(r); else { if (geo === 1) r.c = 1; solid.push(r); } } else if (t === 2) glass.push(r); else solid.push(r); }
     glass.sort((a, b) => zs[a.q + 8] - zs[b.q + 8] || a.q - b.q); this.lists3 = { solid, stickers, glass, hills }; }
   // compacts and uploads only the stream vertices and indices that stream() or cast() will actually draw
@@ -239,12 +239,50 @@ export class Scene extends Renderer {
     gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.vb); const vbBytes = nv * 32; if (vbBytes > slot.vc) { slot.vc = Math.max(65536, 1 << (32 - Math.clz32(vbBytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.vc, gl.STREAM_DRAW); } gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 8);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.ib); const ibBytes = ni * 4; if (ibBytes > slot.ic) { slot.ic = Math.max(32768, 1 << (32 - Math.clz32(ibBytes - 1))); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, slot.ic, gl.STREAM_DRAW); } gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, Ib, 0, ni); gl.bindVertexArray(null); }
   mixing(c, tsp) { return c === 9 ? 0o11 : c === 6 ? 0o31 : tsp >>> 26; } // how a see-through part is laid over the picture
-  stream(list) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let last = {}, p, u; for (const { q, c, t, skip, body, own, at } of list) { if (skip) continue; const R = own ?? pic.recs, pcw = R[q], isp = R[q + 1], tsp = R[q + 2], tcw = R[q + 3], tex = pcw >>> 3 & 1, cu = isp >>> 27 & 3, geo = R[q + 10] >>> 24, base = geo === 1 || geo === 3 || geo === 4 ? R[q + 9] : 0, holes = t === 4 && c !== 0;
-      if (last.h !== holes) { p = holes ? this.p.carHoles : this.p.car; u = p.u; gl.useProgram(p.p); last = { h: holes, body: null }; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
-      if (last.cu !== cu) { last.cu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } } if (tex && !(c < 5 && this.textures.car(tsp, tcw))) this.texture(tsp, tcw); if (last.c !== c) gl.uniform1i(u.uKind, last.c = c); if (this.wheels && c < 2 && last.id !== R[q + 11]) this.wheels.body(u, last.id = R[q + 11]);
-      gl.uniform4i(u.uMode, c === 0 && t === 0 ? 0 : tex, tsp >>> 6 & 3, tsp >>> 20 & 1, tsp >>> 19 & 1); gl.uniform1i(u.uFlat, pcw >>> 1 & 1 ^ 1); gl.uniform4f(u.uBase, (base >>> 16 & 255) / 255, (base >>> 8 & 255) / 255, (base & 255) / 255, base ? 1 : 0); if (t === 2) { const b = this.mixing(c, tsp); if (last.b !== b) { last.b = b; gl.blendFunc(this.src[b >> 3], this.dst[b & 7]); } }
-      if (last.body !== body?.place) { gl.uniformMatrix4fv(u.uWhole, false, (last.body = body?.place) ?? NOWHERE); gl.bindVertexArray(body ? body.m.vao : this.cvao); }
-      if (body) this.shape.draw(body); else gl.drawElements(gl.TRIANGLES, R[q + 5], gl.UNSIGNED_INT, at * 4); this.stats.draws++; } gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(gl.CULL_FACE); }
+  stream(list, filter = 0) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
+    let rStart = 0, rCount = 0, rBody = null;
+    const flush = () => { if (!rCount) return; if (rBody) { const m = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, m.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * m.wide); } else gl.drawElements(gl.TRIANGLES, rCount, gl.UNSIGNED_INT, rStart * 4); this.stats.draws++; rCount = 0; };
+    for (let i = 0, L = list.length; i < L; i++) { const rec = list[i]; if (rec.skip) continue; const t = rec.t, c = rec.c; if (filter === 1 && t === 4 && c !== 0) continue; if (filter === 2 && (t !== 4 || c === 0)) continue;
+      const q = rec.q, body = rec.body, R = rec.own ?? pic.recs, pcw = R[q], isp = R[q + 1], tsp = R[q + 2], tcw = R[q + 3], tex = pcw >>> 3 & 1, cu = isp >>> 27 & 3, geo = R[q + 10] >>> 24, base = geo === 1 || geo === 3 || geo === 4 ? R[q + 9] : 0, holes = t === 4 && c !== 0 ? 1 : 0;
+      const m0 = c === 0 && t === 0 ? 0 : tex, m1 = tsp >>> 6 & 3, m2 = tsp >>> 20 & 1, m3 = tsp >>> 19 & 1, mode = m0 | m1 << 1 | m2 << 3 | m3 << 4, flat = pcw >>> 1 & 1 ^ 1;
+      const tp = tsp & 0x7e03f, isCar = c < 5 ? 1 : 0, id = this.wheels && c < 2 ? R[q + 11] : lid, blend = t === 2 ? this.mixing(c, tsp) : lb, bp = body ? body.place : NOWHERE;
+      const needTex = tex && (ltcw !== tcw || ltsp !== tp || lcar !== isCar);
+      const sameState = lh === holes && lcu === cu && !needTex && lc === c && lid === id && lmode === mode && lflat === flat && lbase === base && lb === blend && lbody === bp;
+      if (body) {
+        const m = body.m, rng = body.k < 0 ? m.extra : m.levels[body.level][body.k], first = rng[0], count = rng[1];
+        if (!count) continue;
+        if (sameState && rCount && rBody && rStart + rCount === first) { rCount += count; continue; }
+        flush();
+        if (lh !== holes) { p = holes ? this.p.carHoles : this.p.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
+        if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
+        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (!(c < 5 && this.textures.car(tsp, tcw))) this.texture(tsp, tcw); }
+        if (lc !== c) gl.uniform1i(u.uKind, lc = c);
+        if (this.wheels && c < 2 && lid !== id) this.wheels.body(u, lid = id);
+        if (lmode !== mode) { lmode = mode; gl.uniform4i(u.uMode, m0, m1, m2, m3); }
+        if (lflat !== flat) gl.uniform1i(u.uFlat, lflat = flat);
+        if (lbase !== base) { lbase = base; gl.uniform4f(u.uBase, (base >>> 16 & 255) / 255, (base >>> 8 & 255) / 255, (base & 255) / 255, base ? 1 : 0); }
+        if (t === 2 && lb !== blend) { lb = blend; gl.blendFunc(this.src[blend >> 3], this.dst[blend & 7]); }
+        if (lbody !== bp) { gl.uniformMatrix4fv(u.uWhole, false, lbody = bp); gl.bindVertexArray(m.vao); }
+        rBody = body; rStart = first; rCount = count;
+      } else {
+        const count = R[q + 5], at = rec.at;
+        if (!count) continue;
+        if (sameState && rCount && !rBody && rStart + rCount === at) { rCount += count; continue; }
+        flush();
+        if (lh !== holes) { p = holes ? this.p.carHoles : this.p.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
+        if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
+        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (!(c < 5 && this.textures.car(tsp, tcw))) this.texture(tsp, tcw); }
+        if (lc !== c) gl.uniform1i(u.uKind, lc = c);
+        if (this.wheels && c < 2 && lid !== id) this.wheels.body(u, lid = id);
+        if (lmode !== mode) { lmode = mode; gl.uniform4i(u.uMode, m0, m1, m2, m3); }
+        if (lflat !== flat) gl.uniform1i(u.uFlat, lflat = flat);
+        if (lbase !== base) { lbase = base; gl.uniform4f(u.uBase, (base >>> 16 & 255) / 255, (base >>> 8 & 255) / 255, (base & 255) / 255, base ? 1 : 0); }
+        if (t === 2 && lb !== blend) { lb = blend; gl.blendFunc(this.src[blend >> 3], this.dst[blend & 7]); }
+        if (lbody !== NOWHERE) { gl.uniformMatrix4fv(u.uWhole, false, lbody = NOWHERE); gl.bindVertexArray(this.cvao); }
+        rBody = null; rStart = at; rCount = count;
+      }
+    }
+    flush(); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(gl.CULL_FACE); }
   cast(p, coarse = 0) { const { gl, pic } = this, list = this.lists3.solid, L = list.length;
     // opaque parts first (uHoles = 0): all unrounded ones in one draw call, and contiguous rounded parts per car merged
     let pl = undefined, hasHoles = false;
