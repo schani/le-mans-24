@@ -16,7 +16,7 @@ export function wing(T, corner, I) {
       if (!p || Math.abs(p[0] - last[0]) > 0.035 || Math.abs(p[1] - last[1]) > 0.022) break;
       if (side < 0) row.unshift(p); else row.push(p); last = p; } }
   if (row[0][2] > -0.56 || row.at(-1)[2] < 0.56) return;
-  const profile = [[0.018,-0.009], [0.018,0.002], [0.003,0.003], [0.002,0.019], [-0.003,0.019], [-0.004,-0.009]], colours = [0xff22252a,0xff36393c,0xff17191c,0xff81858a,0xff25272b,0xff141516];
+  const profile = [[0.018,-0.009], [0.018,0.002], [0.003,0.003], [0.002,0.010], [-0.003,0.010], [-0.004,-0.009]], colours = [0xff22252a,0xff36393c,0xff17191c,0xff81858a,0xff25272b,0xff141516];
   let last;
   for (let i = 0; i < row.length; i++) { const [x,y,z] = row[i], a = row[i-1], b = row[i+1];
     if (a && b && Math.abs(a[0]+b[0]-2*x) + Math.abs(a[1]+b[1]-2*y) < 0.0002) continue;
