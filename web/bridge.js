@@ -193,7 +193,8 @@ export function injectSim(e, f32, u32, off) {
 
     const maxSteer = rf(pd + 0x74);
     const w0Steer = f32[b + 26 + 7], w1Steer = f32[b + 26 + 15 + 7];
-    wf(cp + 0x08, maxSteer > 1e-4 ? clamp((w0Steer + w1Steer) / maxSteer, -1.2, 1.2) : 0);
+    // Dreamcast carPhysics+0x08 is + right (fn_8c03b078 negates Z axis via 0x8c1d3f40); sim.h steer is + left
+    wf(cp + 0x08, maxSteer > 1e-4 ? clamp(-(w0Steer + w1Steer) / maxSteer, -1.2, 1.2) : 0);
     wf(cp + 0x1c, 0);
     const thr = f32[b + 19], brk = f32[b + 20];
     wf(cp + 0x0c, thr); wf(cp + 0x10, brk); wf(cp + 0x470, thr); wf(cp + 0x474, brk);
