@@ -16,8 +16,22 @@ export function wear(T, X, I, lines, trees) { const n = X.length / 8, buf = new 
       let d = 1e9, side = 0, s = 0, j0 = at; for (const j of [(at - 1 + m) % m, at]) { const p = P[j], q = P[(j + 1) % m], dx = q[0] - p[0], dz = q[2] - p[2], l = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (z - p[2]) * dz) / l)), ox = x - p[0] - dx * t, oz = z - p[2] - dz * t, o = Math.hypot(ox, oz); if (o < d) { d = o; const w = way[j], u = way[(j + 1) % m], wx = w[0] + (u[0] - w[0]) * t, wz = w[1] + (u[1] - w[1]) * t; side = Math.sign(oz * wx - ox * wz) || 1; s = far[j] + Math.sqrt(l) * t; j0 = j; } }
       if (first === null) first = s; s += all * Math.round((first - s) / all); let wood = 0; if (c === 1) near(W, x, z, 2, a => { if (Math.hypot(a[0] - x, a[2] - z) < 26) wood++; }); f[v * 3] = side * d; f[v * 3 + 1] = s * scale; b.set([C.brake[j0] * 255, C.corner[j0] * 255, Math.min(1, wood / 9) * 255, d < 26 ? 255 : 0].map(Math.round), v * 12 + 8); } });
   return { data: buf, all }; }
+// The starting straights, in metres. First box in each column (x,z), spacing, number of rows and slope in plan. The two French tracks share their grid.
+const france = [17.8, -4.5, 11.7, 3.75, 23.4, 8, 0], england = [1.5, -2.8, -1.6, 3.15, 20.8, 8, 0.008], spain = [-6, -13, -14, -7, 20, 10, 0.0167], japan = [-6, -5, -11, 3.3, 24, 9, 0.008];
+const grids = { 6160: france, 1849: france, 1983: [29, -4.8, 22.5, 2.94, 20.8, 6, 0], 1621: england, 1614: england, 2589: spain, 2141: spain, 1561: japan, 936: japan };
+export function grid(gl, p, n) { if (!p.u.uGrid) return; gl.useProgram(p.p); gl.uniform4fv(p.u.uGrid, [...(grids[n] ?? [0, 0, 0, 0, 1, 0, 0]), 0]); }
 // the same for both looks. at: metres to the side and along; k: braking, cornering; px: size of a point across and along, metres
 export const WEAR = `float cover(float a, float h, float px) { return clamp((h - a) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * h / px + 0.15); }
+// Open boxes, a short yellow reference for the front axle, and the start of two tyre marks. Paint belongs to the asphalt itself, also on a slope.
+uniform vec4 uGrid[2];
+vec3 boxes(vec2 p, float d) {
+  vec4 row = uGrid[0], pitch = uGrid[1]; p.y -= p.x * pitch.z;
+  vec2 a = p - (p.y < (row.y + row.w) * 0.5 ? row.xy : row.zw), px = max(fwidth(p), vec2(0.001));
+  float i = floor(-a.x / pitch.x + 0.5); if (i < 0.0 || i >= pitch.y || abs(a.y) > 2.0 || d > 95.0) return vec3(0);
+  float x = a.x + i * pitch.x, y = abs(a.y), front = cover(abs(x - 2.75), 0.075, px.x) * cover(y, 1.41, px.y);
+  float side = cover(abs(y - 1.35), 0.06, px.y) * cover(abs(x - 0.1), 2.65, px.x), tick = cover(abs(x - 1.42), 0.075, px.x) * cover(abs(y - 1.5), 0.24, px.y);
+  float rubber = cover(abs(y - 0.79), 0.15, px.y) * smoothstep(-1.55, -1.05, x) * (1.0 - smoothstep(0.0, 6.0, x));
+  return vec3(max(side, front), tick, rubber) * (1.0 - smoothstep(48.0, 95.0, d)); }
 // marks of locked wheels: three layers of pieces of the road, in each a pair of marks, at random places, as often as cars brake there
 float skids(vec2 at, vec2 k, vec2 px) { if (max(k.x, k.y * 0.45) <= 1e-4) return 0.0; float sum = 0.0; for (int i = 0; i < 4; i++) { float L = 47.0 + 19.0 * float(i), q = at.y / L + 0.37 * float(i), c = floor(q), t = q - c, a = hash12(vec2(c, 3.7 + 11.0 * float(i))), b = hash12(vec2(c + 57.0, 1.3 + 7.0 * float(i))), e = hash12(vec2(c + 113.0, 5.1 + 5.0 * float(i))), from = 0.04 + 0.4 * b, to = min(from + 0.18 + 0.45 * a, 0.97), much = smoothstep(e * 0.8, e * 0.8 + 0.25, max(k.x, k.y * 0.45)); if (much <= 0.0) continue;
     float x = (a - 0.5) * 3.6 + (t - from) * (b - 0.5) * 4.0 * (0.4 + k.y), on = smoothstep(from, from + 0.06, t) * (1.0 - smoothstep(to - 0.02, to, t)); float u = abs(abs(at.x - x) - 0.77), w = 0.075 + 0.065 * b, line = floor((u + 1.0) * 55.0), fine = 1.0 - smoothstep(0.008, 0.02, px.x); if (u < w + 2.0 * px.x) sum = max(sum, much * on * (0.35 + 0.65 * e) * cover(u, w, px.x) * mix(0.85, 0.55 + 0.45 * hash12(vec2(line, c)) + 0.2 * smoothstep(0.4, 0.9, u / w), fine) * (0.75 + 0.35 * sin(at.y * (0.5 + a) + e * 40.0) * sin(at.y * 0.23))); } return min(sum, 1.0); }
