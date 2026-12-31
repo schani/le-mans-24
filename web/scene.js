@@ -152,7 +152,7 @@ export class Scene extends Renderer {
     // `turn`: at 120 pictures a second clouds (1), light of the sky (3) and reflections (0 and 2) take turns
     const { gl, control } = this; this.readRegs(pic.regs); this.size(); this.tint(s[N.DAY]); this.measure(); const cam = this.camera(s), { M, eye } = cam, cars = this.cars(s, U, cam), T = this.track; this.time = pic.time ?? (this.time ?? 0) + 1 / 120; this.count = (this.count ?? -1) + 1; const turn = this.time - (this.before ?? 0) < 0.012 && this.mirrored && this.clouds.next >= 0 ? this.count & 3 : -1; this.before = this.time; this.dome = this.clouds.step(this.time); this.marks.step(pic.wheels, this.time); this.textures.arrive(); this.begin();
     // the light: the sun, or at night the moon
-    const { L, light, night, byMoon, lit, sun, power } = this.lightOf(s);
+    const { L, light, night, byMoon, lit, sun, power } = this.lightOf(s); if (night > 0) this.surround.needLamps();
     const air = { y: sun[1] < -0.06 ? Math.max(sun[1], -0.3) : sun[1], power, night }, cascades = this.fit(cam, L), eye0 = this.lastEye; this.constants(pic, cam, cars, L, light, night, byMoon, cascades);
     // the first picture of a race: the clouds need the light of the sky, so the sky is made once without them
     if (this.skyAt === null || this.clouds.next < 0) { if (this.clouds.next < 0) this.clouds.clear(); this.skyAt = null; this.sky(air); this.skyAt = null; this.lastEye = eye0; this.constants(pic, cam, cars, L, light, night, byMoon, cascades); }
