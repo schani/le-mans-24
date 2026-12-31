@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { nodeDisc, root } from '../engine/node.mjs';
 import { openData } from '../web/models.js';
 import { openSim } from '../web/sim.js';
+import { Hands } from '../web/bridge.js';
 
 const wasmPath = process.argv[2] ?? `${root}/build/sim.wasm`;
 const wasmBytes = fs.readFileSync(wasmPath);
@@ -353,7 +354,7 @@ let suz10;
   let t1Hits = 0, carHits = 0, overtakes = 0, maxDraught = 0;
   let prevOrder = null;
   const straightSides = [];
-  for (let t = 0; t < 185 * 120; t++) {
+  for (let t = 0; t < 235 * 120; t++) {
     sim.step();
     for (let k = 0; k < sim.eventCount(); k++) {
       const ev = sim.events[k];
@@ -388,12 +389,12 @@ let suz10;
       }
       prevOrder = order;
     }
-    if (fin >= 23) break;
+    if (fin >= 24) break;
   }
   const finCount = laps.filter(x => x >= 1).length;
   const meanS = straightSides.reduce((a, b) => a + b, 0) / Math.max(1, straightSides.length);
   const stdS = Math.sqrt(straightSides.reduce((a, b) => a + (b - meanS) ** 2, 0) / Math.max(1, straightSides.length));
-  check('10. 24-car Suzuka race (1 lap)', finCount >= 22 && t1Hits <= 4 && carHits <= 18 && overtakes >= 10 && maxDraught > 0.3,
+  check('10. 24-car Suzuka race (1 lap)', finCount === 24 && t1Hits <= 4 && carHits <= 18 && overtakes >= 10 && maxDraught > 0.3,
     `finished=${finCount}/24, T1hits=${t1Hits}, carHits=${carHits}, overtakes=${overtakes}, draught=${maxDraught.toFixed(2)}, spread=${stdS.toFixed(2)}m`);
 }
 
@@ -442,6 +443,73 @@ let suz10;
 
   check('11. Save/restore + 23-AI cost', diff === 0 && drvMs <= 0.15,
     `saveRestoreDiff=${diff}, 23-AI-delta=${drvMs.toFixed(4)} ms/step (<=0.15), total24=${ms3.toFixed(3)} ms`);
+}
+
+// 12. Standing start from green light (solo skill 1.0/0.8/0.6, 5 car classes vs player Hands, and 8-car grid)
+{
+  const runLaunch = async (cars, playerIdx, skill = 0.8, secs = 12) => {
+    const sim = await fresh();
+    sim.track(suzuka.col, suzuka.lin);
+    const P0 = startFromPt2(sim, suzuka.lin);
+    const fx = Math.cos(P0.heading), fy = Math.sin(P0.heading);
+    const out = cars.map(() => ({}));
+    for (let k = 0; k < cars.length; k++) {
+      sim.car(k, await loadPhys(cars[k]), cars[k], { trim: 1.0, fuel: 25 });
+      const d = -9 * k, side = k % 2 ? 2.6 : -2.6;
+      const q = snapLine(sim.line(P0.x + fx * d, P0.y + fy * d, P0.z));
+      const g = sim.ground(q.x - Math.sin(q.heading) * side, q.y + Math.cos(q.heading) * side, q.z + 1);
+      sim.place(k, q.x - Math.sin(q.heading) * side, q.y + Math.cos(q.heading) * side, g.z, q.heading, 0);
+    }
+    const hands = new Hands();
+    let hits = 0;
+    for (let n = 0; n < 120 * (secs + 2); n++) {
+      const go = n >= 240;
+      for (let k = 0; k < cars.length; k++) {
+        const i = sim.inputs[k];
+        if (!go) {
+          i.mode = 1; i.throttle = k === playerIdx ? 1 : 0.2; i.brake = 1; i.handbrake = 1; i.steer = 0; i.gear = 0; i.auto_gear = 0; i.auto_clutch = 1;
+        } else if (k === playerIdx) {
+          hands.step({ steer: 0, throttle: 1, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, device: 2 }, sim.cars[k], i, { manual: false, aids: 'auto', maxSteer: 0.45 });
+        } else {
+          i.mode = 3; i.skill = skill;
+        }
+      }
+      sim.step();
+      if (go) {
+        for (let k = 0; k < sim.eventCount(); k++) if (sim.events[k].other >= 0) hits++;
+        const t = (n - 239) / 120;
+        for (let k = 0; k < cars.length; k++) {
+          const v = sim.cars[k].speed * 3.6;
+          if (v >= 100 && !out[k].t100) out[k].t100 = t;
+        }
+      }
+    }
+    return { out, hits };
+  };
+
+  const p10 = (await runLaunch(['porsche64'], -1, 1.0)).out[0].t100;
+  const p08 = (await runLaunch(['porsche64'], -1, 0.8)).out[0].t100;
+  const p06 = (await runLaunch(['porsche64'], -1, 0.6)).out[0].t100;
+
+  const classes = ['porsche64', 'toyota28', 'viper51', 'bmw15', 'bigtruck'];
+  let maxGap = -99;
+  const classSummary = [];
+  for (const m of classes) {
+    const pl = (await runLaunch([m], 0, 1.0)).out[0].t100;
+    const ai = m === 'porsche64' ? p10 : (await runLaunch([m], -1, 1.0)).out[0].t100;
+    const gap = ai - pl;
+    if (gap > maxGap) maxGap = gap;
+    classSummary.push(`${m}:${ai.toFixed(2)}/${pl.toFixed(2)}`);
+  }
+
+  const gridCars = ['porsche64', 'viper51', 'porsche70', 'porsche64', 'porsche64', 'porsche64', 'porsche64', 'porsche64'];
+  const gridRes = await runLaunch(gridCars, -1, 0.8, 10);
+  const gridTimes = gridRes.out.map(r => r.t100);
+  const worstGridLoss = Math.max(...gridTimes.map((t, k) => (k === 1 ? 0 : t - p08)));
+
+  const ok = p10 <= 3.7 && p08 <= 3.9 && p06 <= 4.2 && maxGap <= 0.40 && worstGridLoss <= 0.60 && gridRes.hits === 0;
+  check('12. Standing start (solo + grid)', ok,
+    `p64(1.0/0.8/0.6)=${p10.toFixed(2)}/${p08.toFixed(2)}/${p06.toFixed(2)}s, maxGapVsHands=${maxGap >= 0 ? '+' : ''}${maxGap.toFixed(2)}s (<=0.40), gridLoss=+${worstGridLoss.toFixed(2)}s (<=0.60), gridHits=${gridRes.hits} [${classSummary.join(' ')}]`);
 }
 
 if (fails > 0) {
