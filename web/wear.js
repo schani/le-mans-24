@@ -27,10 +27,11 @@ export function wear(T, X, I, lines, trees) { const n = X.length / 8, buf = new 
       if (T.course.is[k]) margins(x, y, z, way[j0], v);
       if (first === null) first = s; s += all * Math.round((first - s) / all); let wood = 0; if (c === 1) near(W, x, z, 2, a => { if (Math.hypot(a[0] - x, a[2] - z) < 26) wood++; }); f[v * 4] = side * d; f[v * 4 + 1] = s * scale; b.set([C.brake[j0] * 255, C.corner[j0] * 255, Math.min(1, wood / 9) * 255, d < 26 ? 255 : 0].map(Math.round), v * 16 + 8); } });
   return { data: buf, all }; }
-// The starting straights, in metres. First box in each column (x,z), spacing, number of rows and slope in plan. The two French tracks share their grid.
-const france = [17.8, -4.5, 11.7, 3.75, 23.4, 8, 0], england = [1.5, -2.8, -1.6, 3.15, 20.8, 8, 0.008], spain = [-6, -13, -14, -7, 20, 10, 0.0167], japan = [-6, -5, -11, 3.3, 24, 9, 0.008];
-const grids = { 6160: france, 1849: france, 1983: [29, -4.8, 22.5, 2.94, 20.8, 6, 0], 1621: england, 1614: england, 2589: spain, 2141: spain, 1561: japan, 936: japan };
-export function grid(gl, p, n) { if (!p.u.uGrid) return; gl.useProgram(p.p); gl.uniform4fv(p.u.uGrid, [...(grids[n] ?? [0, 0, 0, 0, 1, 0, 0]), 0]); }
+// First pair of grid boxes (x,z), pitch, rows, slope in plan, and the last pair. At the back the cars stand closer together. The French tracks share a straight.
+const france = [17.8, -4.5, 11.7, 3.75, 23.4, 9, 0, 0, -161.1, -2.1, -163.6, 2.87], england = [1.5, -2.8, -1.6, 3.15, 20.8, 8, 0.008, 0, -149.1, -4.57, -152.7, 1.9],
+  spain = [-6, -13, -14, -7, 20, 10, 0.0167, 0, -186, -16.1, -194, -10.24], japan = [-6, -5, -11, 3.3, 23.8, 8, 0.008, 0, -161.1, -2.1, -163.5, 2.86];
+const grids = { 6160: france, 1849: france, 1983: [29, -4.8, 22.5, 2.94, 20.8, 6, 0, 0, -75.1, -4.8, -81.8, 4.29], 1621: england, 1614: england, 2589: spain, 2141: spain, 1561: japan, 936: japan };
+export function grid(gl, p, n) { if (!p.u.uGrid) return; gl.useProgram(p.p); gl.uniform4fv(p.u.uGrid, grids[n] ?? new Float32Array(12)); }
 // the same for both looks. at: metres to the side and along; k: braking, cornering; px: size of a point across and along, metres
 export const WEAR = `float cover(float a, float h, float px) { return clamp((h - a) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * h / px + 0.15); }
 // Two pulls of the paver along the edges. A ragged tar joint with a worn shoulder and a slight change of aggregate across it.
@@ -40,12 +41,14 @@ vec2 joint(vec2 bank, float d, float grain, float blot) {
   float seam = cover(abs(x), 0.017, px) * (0.84 + grain * 0.6) + cover(abs(x), 0.078, px) * (0.24 + blot * 0.32);
   return vec2(seam, (1.0 - smoothstep(-0.035, 0.035, x)) * smoothstep(0.0, 1.0, x + 3.65)) * fade; }
 // Open boxes, a short yellow reference for the front axle, and the start of two tyre marks. Paint belongs to the asphalt itself, also on a slope.
-uniform vec4 uGrid[2];
+uniform vec4 uGrid[3];
 vec3 boxes(vec2 p, float d) {
-  vec4 row = uGrid[0], pitch = uGrid[1]; p.y -= p.x * pitch.z;
-  vec2 a = p - (p.y < (row.y + row.w) * 0.5 ? row.xy : row.zw), px = max(fwidth(p), vec2(0.001));
-  float i = floor(-a.x / pitch.x + 0.5); if (i < 0.0 || i >= pitch.y || abs(a.y) > 2.0 || d > 95.0) return vec3(0);
-  float x = a.x + i * pitch.x, y = abs(a.y), front = cover(abs(x - 2.75), 0.075, px.x) * cover(y, 1.41, px.y);
+  vec4 row = uGrid[0], pitch = uGrid[1], last = uGrid[2]; vec2 px = max(fwidth(p), vec2(0.001));
+  if (pitch.y == 0.0 || p.x > 40.0 || p.x < -205.0 || abs(p.y) > 20.0 || d > 95.0) return vec3(0);
+  bool left = p.y - p.x * pitch.z < (row.y + row.w) * 0.5; vec2 first = left ? row.xy : row.zw, tail = left ? last.xy : last.zw;
+  float i = clamp(floor((first.x - p.x) / pitch.x + 0.5), 0.0, pitch.y - 2.0);
+  vec2 a = first - vec2(1.0, pitch.z) * (pitch.x * i); if (abs(p.x - tail.x) < abs(p.x - a.x)) a = tail;
+  float x = p.x - a.x, y = abs(p.y - a.y - x * pitch.z), front = cover(abs(x - 2.75), 0.075, px.x) * cover(y, 1.41, px.y);
   float side = cover(abs(y - 1.35), 0.06, px.y) * cover(abs(x - 0.1), 2.65, px.x), tick = cover(abs(x - 1.42), 0.075, px.x) * cover(abs(y - 1.5), 0.24, px.y);
   float rubber = cover(abs(y - 0.79), 0.15, px.y) * smoothstep(-1.55, -1.05, x) * (1.0 - smoothstep(0.0, 6.0, x));
   return vec3(max(side, front), tick, rubber) * (1.0 - smoothstep(48.0, 95.0, d)); }
