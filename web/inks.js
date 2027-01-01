@@ -32,3 +32,17 @@ vec3 over(vec3 c) { return c * SHADE + DARK * 0.16; }
 vec3 nearest(vec3 c) { const vec3 I[12] = vec3[12](NAVY, PURPLE, MAROON, RED, ORANGE, MUSTARD, CREAM, TAN, BLUE, TEAL, GREEN, SAND), T[12] = vec3[12](vec3(0.06), vec3(0.36, 0.1, 0.42), vec3(0.42, 0.08, 0.1), vec3(0.85, 0.1, 0.1), vec3(0.95, 0.45, 0.1), vec3(0.95, 0.8, 0.15), vec3(0.97), vec3(0.6), vec3(0.1, 0.18, 0.55), vec3(0.4, 0.7, 0.8), vec3(0.15, 0.42, 0.18), vec3(0.85, 0.78, 0.62));
   vec3 s = vec3(0.0); float w = 0.0, m = dot(c, vec3(0.3, 0.55, 0.15)); for (int i = 0; i < 12; i++) { float n = dot(T[i], vec3(0.3, 0.55, 0.15)); vec3 d = (c - m) - (T[i] - n); float k = exp(-60.0 * (dot(d, d) * 2.2 + (m - n) * (m - n))); s += I[i] * k; w += k; } return s / max(w, 1e-20); }
 `;
+
+// Pull the last band of daylight down towards the horizon. Use the
+// circuit's own sunset and shadow inks. Keep EDGE and the road untouched.
+export function evening(base, low) {
+  if (!low) return base;
+  const out = base.slice(), mix = (a, b, k) => {
+    const i = NAMES.indexOf(a) * 3, j = NAMES.indexOf(b) * 3;
+    for (let c = 0; c < 3; c++) out[i + c] += (base[j + c] - out[i + c]) * k * low;
+  };
+  mix('SKY0', 'SOL', 0.42); mix('SKY1', 'NIGHT0', 0.75); mix('SKY2', 'NIGHT1', 0.65);
+  mix('CLOUD', 'SKY0', 0.8); mix('WALL', 'SKY0', 0.65); mix('FIELD', 'FIELDB', 0.36);
+  mix('LEAF', 'LEAFB', 0.48); mix('SOIL', 'SOILC', 0.28); mix('FAR', 'NIGHT1', 0.55);
+  return out;
+}
