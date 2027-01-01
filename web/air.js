@@ -1,35 +1,43 @@
 // Water carried by the air. Only a wet race needs these programs, or the extra target.
-import { HEAD, FRAME, COMMON, SCREEN } from './glsl.js';
+import { HEAD, FRAME, COMMON, SCREEN, SHADOW } from './glsl.js';
 import { TONE, FINAL_FS, SKY_FS, BACK_VS, BACK_FS, ENV_FS, MIRROR_SKY_FS } from './shaders.js';
 import { VOLUME } from './surround.js';
 import { depth } from './weather.js';
 import { curve } from './wear.js';
 const F = HEAD + FRAME + COMMON, QUAD = 'vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; }\n';
-const SPRAY = F + QUAD + `
+const SPRAY = F + SHADOW + QUAD + `
 layout(location=0) in vec4 aAt; layout(location=1) in vec4 aSize; layout(location=2) in vec4 aFlow;
 out vec2 v; flat out vec4 mist, detail;
 void main() {
   vec3 p = aAt.xyz - uEye.xyz, e = mat3(uView) * p; v = corner();
   vec2 r = v * aSize.xy;
+  r.y += r.x*aFlow.w;
+  r.x *= 1.0+abs(aFlow.z);
   gl_Position = vec4((e.xy + r) * uProj.xy, 0.0, e.z);
   vec3 c = (uSky.rgb * 0.56 + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x;
   for (int i = 0; i < int(uLamps.x); i++) {
     vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
-    float beam = smoothstep(0.85, 0.99, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
-    c += min(vec3(1.4), uLamp[i*3+2].rgb * (0.023 * beam * uMisc.x / (6.0 + m)));
+    float beam = smoothstep(0.937, 0.997, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
+    c += min(vec3(1.4), uLamp[i*3+2].rgb * (0.054 * beam * uMisc.x / (6.0 + m)));
   }
-  c += vec3(1.0,0.034,0.009) * aSize.w * (0.26 + 1.3 * uHaze.w);
-  mist = vec4(squeeze(c), aSize.z * smoothstep(0.25, 1.9, e.z));
+  float opacity = aSize.z;
+  if (aSize.w < 0.0) {
+    opacity *= sunlight(p,vec3(0,1,0))*smoothstep(0.0,0.045,uSun.y)*(1.0-uSun.w);
+    c += uSunCol.rgb*uMisc.x*0.23;
+  } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.92 + 2.0 * uHaze.w);
+  mist = vec4(squeeze(c), opacity * smoothstep(0.65, 2.7, e.z));
   detail = vec4(aFlow.xy, e.z, 1.0 / aAt.w);
 }`;
 const CLOUD = F + `
 in vec2 v; flat in vec4 mist, detail; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
 void main() {
   float z = uProj.z / max(1e-7, NEAR(texture(uNear, gl_FragCoord.xy * uPixel)).r);
-  float soft = clamp(0.45 + (z - detail.z) * detail.w, 0.0, 1.0);
-  float n = texture(uNoise, v * 0.21 + detail.xy).r;
-  float a = max(0.0, 1.0 - dot(v,v));
-  o = vec4(mist.rgb * (0.94 + 0.105 * n), mist.a * a * a * soft * (0.26 + 1.48 * n));
+  float soft = smoothstep(-0.28,0.55,(z-detail.z)*detail.w);
+  float n = texture(uNoise,v*0.26+detail.xy).r;
+  float eddy = texture(uNoise,v*0.72-detail.yx*0.64).r;
+  float density = 0.68*n+0.32*eddy;
+  float a = clamp(0.85-dot(v,v)+(density-0.5)*0.79,0.0,1.0);
+  o = vec4(mist.rgb*(0.81+0.32*density+0.08*a), min(0.94,mist.a*a*soft*(0.16+1.5*density)));
 }`;
 // Leave some contrast on the near road even inside several overlapping wakes.
 const THROUGH = `uniform sampler2D uSpray;
@@ -75,7 +83,7 @@ export class Air {
     // per-draw uniforms until the first strike, but needs its samplers now.
     s.finishPrograms();
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -109,20 +117,35 @@ export class Air {
     for (let i = r === n ? 0 : -r; i < r; i++) { const j = (b+i+n)%n, p = P[j], d = (p[0]-x)**2+(p[2]-z)**2; if (d < best) { best = d; k = j; } }
     c.index = best < 400 ? k : null; const p = P[k], v = way[k]; return (z-p[2])*v[0]-(x-p[0])*v[1];
   }
-  puff(x,y,z,w,h,a,red,seed,age) {
+  puff(x,y,z,w,h,a,red,seed,age,stretch=0,tilt=0) {
     const i = this.n, f = this.data; if (i >= f.length || a < 0.003) return;
     f[i] = x; f[i+1] = y; f[i+2] = z; f[i+3] = 1.6*w; f[i+4] = w; f[i+5] = h; f[i+6] = a; f[i+7] = red;
-    f[i+8] = seed+age*0.07; f[i+9] = seed*1.53-age*0.14; this.n += 12;
+    f[i+8] = seed+age*0.07; f[i+9] = seed*1.53-age*0.14; f[i+10]=stretch; f[i+11]=tilt; this.n += 12;
+  }
+  // Wisps follow the sunny patches on the driven strip, even in a still
+  // with no wheel records. Keep their centres fixed as the camera turns.
+  steam(cam, wx, t) {
+    const strength = wx.film*sat(1-wx.rain*4)*sat((0.86-wx.cloud)*3);
+    if (!this.line || strength < 0.025) return;
+    const {P,way} = this.line, [x,,z]=cam.eye, c=this.nearest ??= {};
+    this.lane(c,x,z); if (c.index==null) return;
+    for (let k=-34;k<=34;k++) {
+      const j=(c.index+k+P.length)%P.length, p=P[j], dir=way[j], d=Math.hypot(p[0]-x,p[2]-z);
+      if (d>115 || (p[0]-x)*cam.ahead[0]+(p[2]-z)*cam.ahead[2]<0) continue;
+      const age=(t*0.26+j*0.618)%1, side=3.2*Math.sin(73*j), h=age*age;
+      this.puff(p[0]-dir[1]*side+h*wx.wind[0],p[1]+0.08+h*0.95,p[2]+dir[0]*side+h*wx.wind[1],
+        2.3+age,0.44+age*0.85,0.31*strength*Math.sin(age*Math.PI)*sat((115-d)/36)*sat((d-6)/14),-1,j%23,age);
+    }
   }
   wakes(W, cam, player) {
     const s = this.s, t = s.time, dt = t-this.time, wx = s.wx, [ex,ey,ez] = cam.eye, [wx0,wz] = wx.wind;
-    if (this.track !== s.track || dt < 0 || dt > 0.35) { this.trails = []; this.track = s.track; this.line = s.track.lineAir && curve(s.track.lineAir); }
+    if (this.track !== s.track || dt < 0 || dt > 0.35) { this.nearest=null; this.trails = []; this.track = s.track; this.line = s.track.lineAir && curve(s.track.lineAir); }
     const step = Math.max(0,Math.min(0.1,dt));
     for (let i=0;i<3;i++) {
       this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?14:26);
       this.motion[i] += ((s.lastEye?.v?.[i] ?? 0)-this.motion[i])*(s.leapt?1:1-Math.exp(-step*23));
     }
-    this.dt=step; this.time = t; this.n = this.hit = 0; if (!W) return;
+    this.dt=step; this.time = t; this.n = this.hit = 0; this.steam(cam,wx,t); if (!W) return;
     const U = new Uint32Array(W.buffer,W.byteOffset,W.length);
     for (let j = 0, q = 4; j < U[0] && q+24 <= W.length; j++, q+=24) {
       const ax = W[q+18], ay = W[q+20], az = -W[q+19], x = (W[q]+W[q+4]+W[q+8]+W[q+12])*0.25, y = (W[q+2]+W[q+6]+W[q+10]+W[q+14])*0.25, z = -(W[q+1]+W[q+5]+W[q+9]+W[q+13])*0.25;
@@ -132,6 +155,7 @@ export class Air {
       if (dt > 0) c.v += (Math.min(105,d/dt)-c.v) * (1-Math.exp(-dt*12));
       const far = Math.hypot(x-ex,z-ez), speed = sat((c.v-3)/42), own = Math.hypot(x-player[0],z-player[2]) < 2.4;
       const chase = own && !cam.inside ? sat((ax*cam.ahead[0]+az*cam.ahead[2])*2) : 0;
+      const sideView = -(ax*cam.right[0]+az*cam.right[2]);
       let water = 0;
       if (far < 260 && speed > 0) for (let k=0;k<4;k++) {
         const l=q+4*k, g=U[l+3]>>>28; if (!g) continue;
@@ -139,23 +163,32 @@ export class Air {
         const wet = depth(wx,X,Z,this.lane(c,X,Z)), a = speed * Math.min(1.4, Math.sqrt(wet)) * Math.min(1.4,width/0.32) * (g<=2 ? 1 : 0.25) * sat((260-far)/70);
         water += a*0.25;
         if (far > 110) continue;
-        for (let m=0;m<6;m++) {
-          const b = 0.24*1.75**m, r = width*0.65+b*0.32, out = side*b*(rear ? 0.22 : 0.31);
-          this.puff(X-ax*b-az*out,Y-ay*b+b*0.14,Z-az*b+ax*out,r,r*0.69,a*(rear?0.51:0.3)*sat((110-far)/40)*(1-chase*0.72),rear ? sat(1-Math.abs(b-1.1))*0.6 : 0,j*2+k*0.37+m*0.13,t*2);
+        for (let m=0;m<(rear?8:5);m++) {
+          const b = 0.21*1.68**m, r = width*0.66+b*0.24, out = side*b*(rear ? 0.21 : 0.32);
+          const fan = a*(rear?0.74:0.26)*sat((110-far)/40)*(1-chase*0.51)*(1-b*0.085);
+          this.puff(X-ax*b-az*out,Y-ay*b+0.04+b*0.112,Z-az*b+ax*out,r,r*0.69,fan,
+            rear ? sat(1-Math.abs(b-1.1))*0.86 : 0,j*2+k*0.37+m*0.13,t*2,sideView*1.33,sideView*0.24);
         }
       }
       const bx=x-ax*2.25, by=y-ay*2.25, bz=z-az*2.25;
       if (water > 0) {
-        for (let m=0;m<5;m++) { const b=0.38*1.9**m; this.puff(bx-ax*b,by-ay*b+0.49+b*0.19*speed,bz-az*b,1.08+b*0.23,0.66+b*0.26,water*0.38*(1-chase*0.94),0.25/(1+b),j+m*0.27,t); }
+        // The centre stream lifts off behind the wing. Bend it into the
+        // crosswind only as it loses speed, before the detached wake takes over.
+        for (let m=0;m<9;m++) {
+          const b=0.34*1.61**m, u=b/(4+b), lift=speed*u, drift=b*b*0.00067;
+          const a=water*(0.56-0.31*u)*(1-chase*0.985);
+          this.puff(bx-ax*b+wx0*drift,by-ay*b+0.32+2.04*lift,bz-az*b+wz*drift,
+            0.87+b*0.146,0.51+lift*0.87+b*0.058,a,0.48/(1+b*b),j+m*0.27,t*1.6,sideView*1.31,sideView*(0.46-0.48*u));
+        }
         const p = c.path.at(-1); if (!p || Math.hypot(bx-p.x,bz-p.z)>2.2) c.path.push({ x:bx,y:by,z:bz,t,water,speed });
       }
       while (c.path.length && t-c.path[0].t > 2.6) c.path.shift();
       for (const p of c.path) {
-        const age=t-p.t, drift=age*age/(age+0.85), X=p.x+wx0*drift*0.6, Z=p.z+wz*drift*0.6, r=2.1+age*2.2;
-        const a=p.water*sat(age*9)*(1-age/2.6)**2, dist=Math.hypot(X-ex,Z-ez);
+        const age=t-p.t, drift=age*age/(age+0.85), X=p.x+wx0*drift*0.6, Z=p.z+wz*drift*0.6, r=1.95+age*1.58;
+        const a=p.water*sat((age-0.08)*4)*(1-age/2.6)**2, dist=Math.hypot(X-ex,Z-ez);
         if (!own) this.hit=Math.max(this.hit,a*sat(1-dist/r));
         if (dist>210 || (X-ex)*cam.ahead[0]+(Z-ez)*cam.ahead[2]<-r) continue;
-        this.puff(X,p.y+0.75+p.speed*(0.5+age*0.65),Z,r,r*0.81,a*0.49*sat((210-dist)/60)*(1-chase*0.95),0,j+p.t%17,age);
+        this.puff(X,p.y+0.75+p.speed*(0.5+age*0.65),Z,r,r*0.63,a*0.19*sat((210-dist)/60)*(1-chase*0.99),0,j+p.t%17,age);
       }
     }
   }
