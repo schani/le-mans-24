@@ -137,16 +137,20 @@ void main() {
   }
   o = vec4(sum*0.25,1.0);
 }`;
-export function surface(s) {
+export function surface(s, defer = false) {
   if (s.printed) return;
   if (s.weather.dry && !s.water) return;
-  const w = s.water ??= new Water(s), { gl } = s;
+  const w = s.water ??= new Water(s, defer), { gl } = s;
+  if (s.weather.dry) {
+    if (!w.dry.solid) { const d = s.dryPrograms(); w.dry = { solid: d.solid, car: d.car, carHoles: d.carHoles }; }
+    for (const entry of w.parts) if (!entry[1]) entry[1] = entry[0].dry();
+  }
   Object.assign(s.p, s.weather.dry ? w.dry : w.wet);
   for (const [part, dry, wet] of w.parts) part.p = s.weather.dry ? dry : wet;
-  if (s.track?.panes) { grid(gl, s.p.solid, s.track.E.length); gl.useProgram(s.p.solid.p); gl.uniform4fv(s.p.solid.u.uPane, s.track.panes); }
+  if (!defer && s.track?.panes) { s.finishPrograms(); grid(gl, s.p.solid, s.track.E.length); gl.useProgram(s.p.solid.p); gl.uniform4fv(s.p.solid.u.uPane, s.track.panes); }
 }
 class Water {
-  constructor(s) {
+  constructor(s, defer = false) {
     const { gl, p } = this.s = s, T = gl.TEXTURE_2D;
     this.parts = [s.grass, s.wheels, s.things].map(part => [part, part.p, part.wet()]);
     this.dry = { solid: p.solid, car: p.car, carHoles: p.carHoles };
@@ -159,7 +163,7 @@ class Water {
     this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30, uInverted: 29 });
     this.wakes = new Wakes(s);
     this.blur = s.program(SCREEN, SMEAR);
-    s.finishPrograms();
+    if (!defer) s.finishPrograms();
     this.tile = s.make(T, gl.R8, SIDE, SIDE);
     gl.texSubImage2D(T, 0, 0, 0, SIDE, SIDE, gl.RED, gl.UNSIGNED_BYTE, hollows());
     for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT);
