@@ -15,16 +15,23 @@ void main() {
   r.x *= 1.0+abs(aFlow.z);
   gl_Position = vec4((e.xy + r) * uProj.xy, 0.0, e.z);
   vec3 c = (uSky.rgb * 0.56 + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x;
+  // Scattered headlamp light loses energy on its way into the spray and
+  // again on the way back. Compress the sum, not each overlapping lamp.
+  vec3 scatter = vec3(0);
   for (int i = 0; i < int(uLamps.x); i++) {
     vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
     float beam = smoothstep(0.937, 0.997, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
-    c += min(vec3(1.4), uLamp[i*3+2].rgb * (0.054 * beam * uMisc.x / (6.0 + m)));
+    float distanceToLamp = sqrt(m);
+    float loss = exp(-0.046*(distanceToLamp+length(p)));
+    scatter += uLamp[i*3+2].rgb*(0.0026*beam*uMisc.x*loss/(14.0+m));
   }
-  float opacity = aSize.z;
+  c += scatter/(1.0+3.8*lum(scatter));
+  float nearPath = 1.0-smoothstep(34.0,68.0,e.z);
+  float opacity = aSize.z*(1.0-0.36*nearPath*uHaze.w);
   if (aSize.w < 0.0) {
     opacity *= sunlight(p,vec3(0,1,0))*smoothstep(0.0,0.045,uSun.y)*(1.0-uSun.w);
     c += uSunCol.rgb*uMisc.x*0.23;
-  } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.19 + 1.6 * uHaze.w);
+  } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.19 + 0.84 * uHaze.w);
   mist = vec4(squeeze(c), opacity * smoothstep(0.65, 2.7, e.z));
   detail = vec4(aFlow.xy, e.z, 1.0 / aAt.w);
 }`;
@@ -43,7 +50,7 @@ void main() {
 const THROUGH = `uniform sampler2D uSpray;
 vec4 veil(vec2 u) {
   vec4 s = texture(uSpray,u);
-  return s * (1.0 - s.a*s.a*(0.076 + 0.16*(1.0-smoothstep(0.16,0.55,u.y))));
+  return s * (1.0 - s.a*s.a*(0.095 + 0.17*uHaze.w + 0.14*(1.0-smoothstep(0.16,0.55,u.y))));
 }
 `;
 const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+'uniform sampler2D uWater, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veil(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb) + texture(uWater, uv).rgb * (1.0 - s.a);')
@@ -349,7 +356,7 @@ void main() {
   if (uHaze.w>0.01) for (int i=0;i<int(uLamps.x);i++) {
     vec3 d=p-uLamp[i*3].xyz;
     float beam=smoothstep(0.94,0.998,dot(normalize(d),uLamp[i*3+1].xyz));
-    lamp+=beam*lum(uLamp[i*3+2].rgb)*uMisc.x*0.028/(4.0+dot(d,d));
+    lamp+=beam*lum(uLamp[i*3+2].rgb)*uMisc.x*0.009*exp(-0.045*length(d))/(8.0+dot(d,d));
   }
   k *= smoothstep(0.08,0.51,open)*uRain.x;
   info = vec4(e.z,k,life,clamp(lamp,0.0,1.0));
