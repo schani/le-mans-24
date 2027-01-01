@@ -45,6 +45,7 @@ struct AxleSpec {
   f64 damp_sb, damp_fb, damp_sr, damp_fr; // N s/m at shaft
   f64 damp_kb, damp_kr;                // knee speed [m/s] at shaft
   f64 arb_k;                           // wheel-rate roll stiffness [N/m]
+  f64 comp_camber_fy, comp_toe_fy, comp_toe_fx; // link compliance [rad/N] under lateral Fy and braking -Fx
 };
 
 struct CarSpec {
@@ -56,6 +57,7 @@ struct CarSpec {
   V3  fuel_pos;          // fuel cell position in car's zero frame [m]
   V3  box_min, box_max;  // disc collision box in car's zero frame [m]
   f64 static_load[2];    // nominal static sprung load per corner at design fuel [N]
+  f64 chassis_kt;        // body torsional stiffness [N m/rad]
   AxleSpec axle[2];      // 0 front, 1 rear
 
   // Steering
@@ -113,6 +115,8 @@ struct CarState {
   f64 travel[WHEELS], travel_speed[WHEELS];
   f64 spin[WHEELS], turned[WHEELS];
   f64 steer[WHEELS], camber[WHEELS];
+  f64 comp_fx[WHEELS], comp_fy[WHEELS]; // filtered tyre forces for link compliance [N]
+  f64 chassis_twist;     // front-relative-to-rear body torsional twist [rad]
   f64 steer_avg, steer_vel, steer_wheel, steer_torque;
 
   f64 engine_omega, boost, clutch_engage;
@@ -172,6 +176,7 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
 void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int step_count);
 void car_step_forces(const CarDef &def, CarState &c, const SimInput &in, f64 h);
 void car_step_pos(const CarDef &def, CarState &c, f64 h);
+void car_slow(const CarSpec &s, CarState &c, f64 dt);
 void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBody &b);
 void car_from_body(const CarSpec &s, CarState &c, const SimInput &in, const SimBody &b);
 void car_export(const CarDef &def, CarState &c, const SimInput &in, SimCarState &out);

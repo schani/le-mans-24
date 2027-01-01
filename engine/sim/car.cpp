@@ -338,6 +338,11 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
     f64 gam = ax.camber0 + ax.camber1 * z + ax.camber2 * z * z;
     f64 toe = ax.toe0 + ax.toe1 * z;
+    if (sim_weather.style == 0.0) {
+      // Elasto-kinematic link compliance (filtered tyre forces prevent high-frequency feedback)
+      gam += clamp(-side * ax.comp_camber_fy * c.comp_fy[i], -0.035, 0.035);
+      toe += clamp(-side * ax.comp_toe_fy * c.comp_fy[i] + ax.comp_toe_fx * (-c.comp_fx[i]), -0.015, 0.015);
+    }
     f64 st_cmd = (i == 0) ? steer_fl : (i == 1) ? steer_fr : 0.0;
     f64 delta = st_cmd - side * toe;
     c.steer[i] = delta;
@@ -393,11 +398,24 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   V3 dH_rot = (H_rot1 - H_rot0) * (1.0 / h);
   V3 H_rot_mid = (H_rot0 + H_rot1) * 0.5;
 
-  // 4. Suspension elastic + ARB + geometric link forces + locally implicit damper
+  // 4. Suspension elastic + ARB + body torsional compliance (Milliken Ch. 18 / Sampo 2011) + geometric link forces + locally implicit damper
+  f64 z_tw[WHEELS] = {};
+  if (sim_weather.style == 0.0 && s.chassis_kt > 0.0) {
+    f64 tf = s.axle[0].track, tr = s.axle[1].track;
+    f64 k_phi_f = sq(tf) * (0.5 * s.axle[0].spring_k * sq(mr_w[0]) + s.axle[0].arb_k);
+    f64 k_phi_r = sq(tr) * (0.5 * s.axle[1].spring_k * sq(mr_w[2]) + s.axle[1].arb_k);
+    f64 m_tw0 = 0.5 * (k_phi_f * ((c.travel[0] - c.travel[1]) / max(tf, 0.2))
+                     - k_phi_r * ((c.travel[2] - c.travel[3]) / max(tr, 0.2)));
+    c.chassis_twist = clamp(m_tw0 / (s.chassis_kt + 0.25 * (k_phi_f + k_phi_r)), -0.05, 0.05);
+    f64 tw_f = 0.25 * tf * c.chassis_twist;
+    f64 tw_r = 0.25 * tr * c.chassis_twist;
+    z_tw[0] = -tw_f; z_tw[1] = +tw_f;
+    z_tw[2] = +tw_r; z_tw[3] = -tw_r;
+  }
   f64 f_arb[WHEELS];
-  f_arb[0] =  s.axle[0].arb_k * (c.travel[0] - c.travel[1]);
+  f_arb[0] =  s.axle[0].arb_k * ((c.travel[0] + z_tw[0]) - (c.travel[1] + z_tw[1]));
   f_arb[1] = -f_arb[0];
-  f_arb[2] =  s.axle[1].arb_k * (c.travel[2] - c.travel[3]);
+  f_arb[2] =  s.axle[1].arb_k * ((c.travel[2] + z_tw[2]) - (c.travel[3] + z_tw[3]));
   f_arb[3] = -f_arb[2];
 
   V3 fb_tyre[WHEELS];
@@ -412,7 +430,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     int a = i >> 1;
     const AxleSpec &ax = s.axle[a];
     f64 side = (i & 1) ? -1.0 : 1.0;
-    f64 z = c.travel[i];
+    f64 z = c.travel[i] + z_tw[i];
     f64 dz = c.travel_speed[i];
     f64 mr = mr_w[i];
 
@@ -624,6 +642,18 @@ void car_step_pos(const CarDef &def, CarState &c, f64 h) {
     if (c.travel[i] < lo) { c.travel[i] = lo; if (c.travel_speed[i] < 0) c.travel_speed[i] = 0; }
     if (c.travel[i] > hi) { c.travel[i] = hi; if (c.travel_speed[i] > 0) c.travel_speed[i] = 0; }
     c.turned[i] += c.spin[i] * h;
+  }
+}
+
+void car_slow(const CarSpec &s, CarState &c, f64 dt) {
+  (void)s;
+  if (sim_weather.style > 0.0) return;
+  M3 m = axes(c.q);
+  f64 alpha = dt / (0.025 + 0.5 * dt);
+  for (int i = 0; i < WHEELS; i++) {
+    V3 fb = in(m, c.wout[i].force);
+    c.comp_fx[i] += (fb.x - c.comp_fx[i]) * alpha;
+    c.comp_fy[i] += (fb.y - c.comp_fy[i]) * alpha;
   }
 }
 

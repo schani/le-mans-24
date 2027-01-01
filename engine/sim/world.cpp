@@ -216,6 +216,7 @@ OUTSIDE(void, sim_step)() {
       for (int w = 0; w < WHEELS; w++) {
         sim_tyre_slow(defs[i].tyre[w >> 1], c.tyre[w], spd, c.brake_temp[w]);
       }
+      car_slow(defs[i].spec, c, STEP);
       drive_slow(defs[i].spec, c, STEP);
     }
 

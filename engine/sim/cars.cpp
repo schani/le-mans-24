@@ -263,6 +263,13 @@ static void init_common_gt(CarSpec &s) {
   r.spring_k = 180e3; r.spring_k2 = 0; r.arb_k = 28e3;
   f.damp_sb = 9800; f.damp_fb = 4200; f.damp_sr = 14000; f.damp_fr = 5800; f.damp_kb = 0.05; f.damp_kr = 0.05;
   r.damp_sb = 12200; r.damp_fb = 5200; r.damp_sr = 17500; r.damp_fr = 7200; r.damp_kb = 0.05; r.damp_kr = 0.05;
+  if (sim_weather.style == 0.0) {
+    // Caged steel GT chassis (~18,000 N m/deg = 1.03e6 N m/rad) & race monoball double-wishbone/strut compliance
+    constexpr f64 D2R_KN = (PI / 180.0) * 1e-3;
+    s.chassis_kt = 1.03e6;
+    f.comp_camber_fy = 0.055 * D2R_KN; f.comp_toe_fy = -0.010 * D2R_KN; f.comp_toe_fx = -0.010 * D2R_KN;
+    r.comp_camber_fy = 0.050 * D2R_KN; r.comp_toe_fy = +0.015 * D2R_KN; r.comp_toe_fx = +0.012 * D2R_KN;
+  }
 }
 
 static void init_common_proto(CarSpec &s, bool carbon_brakes) {
@@ -316,6 +323,15 @@ static void init_common_proto(CarSpec &s, bool carbon_brakes) {
   f.arb_k = 55e3; r.arb_k = 45e3;
   f.damp_sb = 16000; f.damp_fb = 6500; f.damp_sr = 22000; f.damp_fr = 9000; f.damp_kb = 0.04; f.damp_kr = 0.04;
   r.damp_sb = 18000; r.damp_fb = 7200; r.damp_sr = 25000; r.damp_fr = 10000; r.damp_kb = 0.04; r.damp_kr = 0.04;
+  if (sim_weather.style == 0.0) {
+    // Carbon monocoque (~38,000 N m/deg = 2.18e6 N m/rad), billet wishbone compliance, Ohlins/Sachs digressive valving
+    constexpr f64 D2R_KN = (PI / 180.0) * 1e-3;
+    s.chassis_kt = 2.18e6;
+    f.comp_camber_fy = 0.030 * D2R_KN; f.comp_toe_fy = -0.006 * D2R_KN; f.comp_toe_fx = -0.006 * D2R_KN;
+    r.comp_camber_fy = 0.030 * D2R_KN; r.comp_toe_fy = +0.008 * D2R_KN; r.comp_toe_fx = +0.006 * D2R_KN;
+    f.damp_sb = 16800; f.damp_fb = 6000; f.damp_sr = 23000; f.damp_fr = 8200; f.damp_kb = 0.036; f.damp_kr = 0.036;
+    r.damp_sb = 18800; r.damp_fb = 6800; r.damp_sr = 26000; r.damp_fr = 9400; r.damp_kb = 0.036; r.damp_kr = 0.036;
+  }
 }
 
 static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 trim) {
@@ -353,6 +369,15 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
   s.axle[0].arb_k = 24e3;
   s.axle[1].arb_k = 40e3;
   s.axle[1].toe0 = 0.14 * (PI / 180.0);
+  if (sim_weather.style == 0.0) {
+    // 993 GT2 caged unibody (~20,000 N m/deg), monoball strut front + LSA Weissach rear toe-in under braking/Fy, Bilstein dampers
+    constexpr f64 D2R_KN = (PI / 180.0) * 1e-3;
+    s.chassis_kt = 1.15e6;
+    s.axle[0].comp_camber_fy = 0.065 * D2R_KN; s.axle[0].comp_toe_fy = -0.010 * D2R_KN; s.axle[0].comp_toe_fx = -0.012 * D2R_KN;
+    s.axle[1].comp_camber_fy = 0.048 * D2R_KN; s.axle[1].comp_toe_fy = +0.022 * D2R_KN; s.axle[1].comp_toe_fx = +0.020 * D2R_KN;
+    s.axle[0].damp_sb = 9600;  s.axle[0].damp_fb = 4000; s.axle[0].damp_sr = 13800; s.axle[0].damp_fr = 5600; s.axle[0].damp_kb = 0.052; s.axle[0].damp_kr = 0.050;
+    s.axle[1].damp_sb = 12600; s.axle[1].damp_fb = 5000; s.axle[1].damp_sr = 18200; s.axle[1].damp_fr = 7200; s.axle[1].damp_kb = 0.048; s.axle[1].damp_kr = 0.045;
+  }
   s.diff_power_lock = 0.40;
   s.diff_coast_lock = 0.45;
   s.eng_fric[0] = 28.0; s.eng_fric[1] = 0.095; s.eng_fric[2] = 1.1e-4;
@@ -422,6 +447,12 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
   s.axle[0].spring_k = 185e3; s.axle[1].spring_k = 175e3;
   s.axle[0].arb_k = 42e3; s.axle[1].arb_k = 28e3;
   s.brake_bias = 0.62;
+  if (sim_weather.style == 0.0) {
+    // Viper GTS-R tubular/steel caged frame (~16,000 N m/deg) & front-heavy V10 Penske/Koni damping
+    s.chassis_kt = 0.92e6;
+    s.axle[0].damp_sb = 12400; s.axle[0].damp_fb = 5000; s.axle[0].damp_sr = 17200; s.axle[0].damp_fr = 6800; s.axle[0].damp_kb = 0.045; s.axle[0].damp_kr = 0.045;
+    s.axle[1].damp_sb = 11200; s.axle[1].damp_fb = 4600; s.axle[1].damp_sr = 15800; s.axle[1].damp_fr = 6200; s.axle[1].damp_kb = 0.050; s.axle[1].damp_kr = 0.050;
+  }
 }
 
 static void setup_gt2_v8(CarSpec &s, bool corvette, f64 trim) {
@@ -446,6 +477,11 @@ static void setup_gt2_v8(CarSpec &s, bool corvette, f64 trim) {
   s.final_drive = 3.23;
   s.shift_up_rpm = 6200; s.shift_down_rpm = 3700;
   s.brake_bias = 0.61;
+  if (sim_weather.style == 0.0) {
+    s.chassis_kt = 0.95e6;
+    s.axle[0].damp_sb = 11200; s.axle[0].damp_fb = 4500; s.axle[0].damp_sr = 15500; s.axle[0].damp_fr = 6200;
+    s.axle[1].damp_sb = 10800; s.axle[1].damp_fb = 4400; s.axle[1].damp_sr = 15200; s.axle[1].damp_fr = 6000;
+  }
 }
 
 static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 cg_x, f64 peak_kw, f64 peak_trq, f64 rpm_red, f64 rpm_peak_p, bool turbo, f64 area, f64 vmax_lm, f64 cl_lm, f64 cl_sz, f64 cd_lm, f64 cd_sz, int n_gears, f64 trim) {
@@ -497,7 +533,13 @@ static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64
 
 static void setup_group_c(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 peak_kw, f64 peak_trq, f64 rpm_red, f64 rpm_peak_p, bool turbo, f64 vmax_lm, f64 cl_lm, f64 cl_sz, f64 cd_lm, f64 cd_sz, int n_gears, f64 trim) {
   init_common_proto(s, false); // Group C 1984-93 steel/early carbon; XJR-9/C9/LC2 ran iron or early carbon
-  if (sim_weather.style == 0.0) s.aero_stall_depth = 0.30; // deep venturi tunnels of Group C stall harder at extreme compression
+  if (sim_weather.style == 0.0) {
+    s.aero_stall_depth = 0.30; // deep venturi tunnels of Group C stall harder at extreme compression
+    // 1984-93 Group C monocoque (~30,000 N m/deg) & firmer fast-bump Bilstein/Koni era valving
+    s.chassis_kt = 1.72e6;
+    s.axle[0].damp_sb = 15500; s.axle[0].damp_fb = 7800; s.axle[0].damp_sr = 21000; s.axle[0].damp_fr = 10500; s.axle[0].damp_kb = 0.055; s.axle[0].damp_kr = 0.055;
+    s.axle[1].damp_sb = 17500; s.axle[1].damp_fb = 8800; s.axle[1].damp_sr = 23500; s.axle[1].damp_fr = 11800; s.axle[1].damp_kb = 0.055; s.axle[1].damp_kr = 0.055;
+  }
   s.shift_type = SHIFT_H_MANUAL;
   s.shift_cut_time = 0.14;
   s.shift_engage_time = 0.05;
@@ -580,6 +622,12 @@ static void setup_gokart(CarSpec &s) {
 
   s.brake_max_torque = 900.0; s.brake_bias = 0.45; s.handbrake_torque = 450.0;
   s.rotor_cap[0] = 600; s.rotor_cap[1] = 800; s.rotor_area[0] = 0.06; s.rotor_area[1] = 0.08;
+  if (sim_weather.style == 0.0) {
+    // Tubular steel kart frame (~1,800 N m/deg): frame torsion IS the roll suspension
+    s.chassis_kt = 1.05e5;
+    s.axle[0].comp_camber_fy = s.axle[0].comp_toe_fy = s.axle[0].comp_toe_fx = 0.0;
+    s.axle[1].comp_camber_fy = s.axle[1].comp_toe_fy = s.axle[1].comp_toe_fx = 0.0;
+  }
 
   for (int a = 0; a < 2; a++) {
     AxleSpec &ax = s.axle[a];
