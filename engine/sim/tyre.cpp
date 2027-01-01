@@ -352,25 +352,37 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
   // Refresh slow-state transcendental cache only when T, P, wear or compound changes (once per 1/120 s step instead of 8x)
   if (!st.cache_valid || st.cache_tz[0] != st.T_zone[0] || st.cache_tz[1] != st.T_zone[1] ||
       st.cache_tz[2] != st.T_zone[2] || st.cache_tb != st.T_b || st.cache_p != st.pressure || st.cache_wear != st.wear) {
-    for (int z = 0; z < 3; z++) {
-      const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
-      const f64 wT = Tz < cp.t_opt ? cp.w_cold : cp.w_hot;
-      st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - cp.t_opt) / wT));
-      st.cache_tz[z] = st.T_zone[z];
-    }
     if constexpr (!Arcade) {
-      st.cache_lam_k = 0.72 + 0.48 * exp(-max(0.0, st.T_b - 25.0) / 110.0);
-    } else {
-      st.cache_lam_k = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
-    }
-    st.cache_rr_p = pow(t.p0 / max(0.5, st.pressure), t.qsy8);
-    if constexpr (!Arcade) {
+      f64 earg[4];
+      for (int z = 0; z < 3; z++) {
+        const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
+        const f64 wT = Tz < cp.t_opt ? cp.w_cold : cp.w_hot;
+        earg[z] = -sq((Tz - cp.t_opt) / wT);
+        st.cache_tz[z] = st.T_zone[z];
+      }
+      earg[3] = -max(0.0, st.T_b - 25.0) / 110.0;
+      const v128_t e01 = exp_x2_fast(wasm_f64x2_make(earg[0], earg[1]));
+      const v128_t e23 = exp_x2_fast(wasm_f64x2_make(earg[2], earg[3]));
+      const f64 span = 1.0 - t.mu_floor;
+      st.cache_lam_z[0] = t.mu_floor + span * wasm_f64x2_extract_lane(e01, 0);
+      st.cache_lam_z[1] = t.mu_floor + span * wasm_f64x2_extract_lane(e01, 1);
+      st.cache_lam_z[2] = t.mu_floor + span * wasm_f64x2_extract_lane(e23, 0);
+      st.cache_lam_k    = 0.72 + 0.48 * wasm_f64x2_extract_lane(e23, 1);
+      st.cache_rr_p     = exp_fast(t.qsy8 * log(t.p0 / max(0.5, st.pressure)));
       const f64 w = st.wear;
-      const f64 scrub = (w > 0.0 && w < 0.30) ? (0.012 * (w / 0.03) * exp(1.0 - w / 0.03)) : 0.0;
+      const f64 scrub = (w > 0.0 && w < 0.30) ? (0.012 * (w / 0.03) * exp_fast(1.0 - w / 0.03)) : 0.0;
       const f64 fade  = 0.14 * w * (0.45 + 0.55 * w);
       const f64 cliff = 1.15 * max(0.0, w - 0.78);
       st.cache_lam_wear = max(0.58, 1.0 + scrub - fade - cliff);
     } else {
+      for (int z = 0; z < 3; z++) {
+        const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
+        const f64 wT = Tz < cp.t_opt ? cp.w_cold : cp.w_hot;
+        st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - cp.t_opt) / wT));
+        st.cache_tz[z] = st.T_zone[z];
+      }
+      st.cache_lam_k = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
+      st.cache_rr_p = pow(t.p0 / max(0.5, st.pressure), t.qsy8);
       st.cache_lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
     }
     st.cache_tb    = st.T_b;
@@ -703,7 +715,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // (Farroni et al. 2014; Kelly & Sharp 2012), preserving the ~84 C equilibrium at 32 C road / 24 C air
   // while doubling sensitivity to cold (6 C) and hot (54 C) asphalt.
   const f64 h_air_base = sim_weather.style == 0.0
-    ? (4.5 + 0.68 * pow(max(0.0, v_avg), 0.8))
+    ? (4.5 + 0.68 * (v_avg > 0.0 ? exp_fast(0.8 * log(v_avg)) : 0.0))
     : (6.5 + 1.15 * pow(max(0.0, v_avg), 0.8));
   const f64 h_air = h_air_base + (sim_weather.film > 0 ? 95.0 * min(1.6, st.water) : 25.0 * wet);
   const f64 G_sa = h_air * t.A_tread;
@@ -831,8 +843,9 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   const f64 dirt_before = st.dirt;
   st.dirt = clamp(st.dirt + st.acc_dirt, 0.0, 1.0);
   f64 dirt_scrubbed = 0.0;
-  if (st.acc_dirt <= 0.0 && st.acc_touch_dt > 0.0) {
-    const f64 dirt_after = st.dirt * exp(-v_avg * st.acc_touch_dt / 45.0);
+  if (st.dirt > 0.0 && st.acc_dirt <= 0.0 && st.acc_touch_dt > 0.0) {
+    const f64 dec = sim_weather.style == 0.0 ? exp_fast(-v_avg * st.acc_touch_dt / 45.0) : exp(-v_avg * st.acc_touch_dt / 45.0);
+    const f64 dirt_after = st.dirt * dec;
     dirt_scrubbed = max(0.0, st.dirt - dirt_after);
     st.dirt = dirt_after;
   }
@@ -842,7 +855,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   if (sim_weather.style == 0.0 && st.acc_touch_dt > 0.0) {
     if (st.pickup > 0.0) {
       const f64 slip_boost = 0.50 + 2.20 * smooth(0.25, 2.2, st.show_slip_speed) + 0.45 * smooth(30.0, 70.0, v_avg);
-      st.pickup *= exp(-v_avg * st.acc_touch_dt * slip_boost / 240.0);
+      st.pickup *= exp_fast(-v_avg * st.acc_touch_dt * slip_boost / 240.0);
       if (st.pickup < 1e-5) st.pickup = 0.0;
     }
     if (st.road_valid && st.road_marbles > 0.04 && st.acc_road_dt > 0.0) {

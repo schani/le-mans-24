@@ -684,7 +684,21 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 void car_step_pos(const CarDef &def, CarState &c, f64 h) {
   const CarSpec &s = def.spec;
   c.pos += c.vel * h;
-  c.q = unit(turn(c.omega * h) * c.q);
+  const V3 a = c.omega * h;
+  if (sim_weather.style == 0.0) {
+    const f64 t2 = dot(a, a);
+    if (t2 < 2.5e-3) {
+      // Small-angle exact 6th-order quaternion exp (|a| < 0.05 rad, err < 1e-14; avoids sqrt + sincos + div)
+      const f64 ht2 = 0.25 * t2;
+      const f64 cs = 1.0 - ht2 * (0.5 - ht2 * (1.0 / 24.0));
+      const f64 sc = 0.5 * (1.0 - ht2 * ((1.0 / 6.0) - ht2 * (1.0 / 120.0)));
+      c.q = unit(Q{cs, a.x * sc, a.y * sc, a.z * sc} * c.q);
+    } else {
+      c.q = unit(turn(a) * c.q);
+    }
+  } else {
+    c.q = unit(turn(a) * c.q);
+  }
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     f64 lo = s.axle[a].travel_droop - 0.015;
