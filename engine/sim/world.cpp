@@ -92,6 +92,7 @@ OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres) {
   const CarDef &def = defs[slot];
   if (fuel >= 0.0) {
     c.fuel = clamp(fuel, 0.0, def.spec.fuel_cap);
+    c.slosh_x = c.slosh_y = c.slosh_vx = c.slosh_vy = 0.0;
     car_mass_update(def.spec, c, true);
   }
   if (tyres > 0) {

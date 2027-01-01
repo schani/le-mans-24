@@ -20,9 +20,16 @@ void car_mass_update(const CarSpec &s, CarState &c, bool shift_pose) {
   f64 m_tot = m_dry_tot + m_fuel;
   f64 m_s = m_s0 + m_fuel;
 
-  // Dry+driver total CG -> shift by fuel mass
+  // Dry+driver total CG -> shift by fuel mass (with baffled FT3 fuel slosh in realistic mode)
+  V3 fpos = s.fuel_pos;
+  if (sim_weather.style == 0.0 && m_fuel > 0.1 && s.fuel_cap > 0.5) {
+    f64 fill = clamp(m_fuel / s.fuel_cap, 0.0, 1.0);
+    f64 f_slosh = 0.38 * 4.0 * fill * (1.0 - fill); // peaks at 38% convective mass at half tank, 0 at empty/full
+    fpos.x += f_slosh * c.slosh_x;
+    fpos.y += f_slosh * c.slosh_y;
+  }
   V3 cm0 = {s.cg_x, 0.0, s.cg_z};
-  V3 cm_new = (cm0 * m_dry_tot + s.fuel_pos * m_fuel) * (1.0 / m_tot);
+  V3 cm_new = (cm0 * m_dry_tot + fpos * m_fuel) * (1.0 / m_tot);
   if (shift_pose) {
     M3 m = axes(c.q);
     V3 dcm_w = out(m, cm_new - c.cm);
@@ -34,7 +41,7 @@ void car_mass_update(const CarSpec &s, CarState &c, bool shift_pose) {
   c.sprung_mass = m_s;
 
   // Sprung inertia with fuel parallel-axis shift
-  V3 df = s.fuel_pos - cm_new;
+  V3 df = fpos - cm_new;
   V3 d0 = cm0 - cm_new;
   f64 ixx_s = s.inertia_sprung.x + m_fuel * (sq(df.y) + sq(df.z)) + m_s0 * (sq(d0.y) + sq(d0.z));
   f64 iyy_s = s.inertia_sprung.y + m_fuel * (sq(df.x) + sq(df.z)) + m_s0 * (sq(d0.x) + sq(d0.z));
@@ -646,7 +653,6 @@ void car_step_pos(const CarDef &def, CarState &c, f64 h) {
 }
 
 void car_slow(const CarSpec &s, CarState &c, f64 dt) {
-  (void)s;
   if (sim_weather.style > 0.0) return;
   M3 m = axes(c.q);
   f64 alpha = dt / (0.025 + 0.5 * dt);
@@ -654,6 +660,27 @@ void car_slow(const CarSpec &s, CarState &c, f64 dt) {
     V3 fb = in(m, c.wout[i].force);
     c.comp_fx[i] += (fb.x - c.comp_fx[i]) * alpha;
     c.comp_fy[i] += (fb.y - c.comp_fy[i]) * alpha;
+  }
+
+  // Baffled FIA FT3 fuel-cell slosh (Abramson / Dodge damped oscillator: wn=8 rad/s, zeta=0.40)
+  f64 fill = (s.fuel_cap > 0.5) ? clamp(c.fuel / s.fuel_cap, 0.0, 1.0) : 0.0;
+  f64 lim_x = 0.24 * (1.0 - fill), lim_y = 0.32 * (1.0 - fill);
+  if (fill > 0.01 && fill < 0.99) {
+    V3 g_b = in(m, {0.0, 0.0, -GRAVITY});
+    f64 fx_drv = clamp(g_b.x - c.accel_cg.x, -30.0, 30.0);
+    f64 fy_drv = clamp(g_b.y - c.accel_cg.y, -30.0, 30.0);
+    constexpr f64 wn2 = 64.0, c2 = 6.4;
+    f64 den = 1.0 + dt * c2 + dt * dt * wn2;
+    c.slosh_vx = (c.slosh_vx + dt * (fx_drv - wn2 * c.slosh_x)) / den;
+    c.slosh_vy = (c.slosh_vy + dt * (fy_drv - wn2 * c.slosh_y)) / den;
+    c.slosh_x += dt * c.slosh_vx;
+    c.slosh_y += dt * c.slosh_vy;
+    if (c.slosh_x > lim_x) { c.slosh_x = lim_x; if (c.slosh_vx > 0) c.slosh_vx = 0; }
+    else if (c.slosh_x < -lim_x) { c.slosh_x = -lim_x; if (c.slosh_vx < 0) c.slosh_vx = 0; }
+    if (c.slosh_y > lim_y) { c.slosh_y = lim_y; if (c.slosh_vy > 0) c.slosh_vy = 0; }
+    else if (c.slosh_y < -lim_y) { c.slosh_y = -lim_y; if (c.slosh_vy < 0) c.slosh_vy = 0; }
+  } else {
+    c.slosh_x = c.slosh_y = c.slosh_vx = c.slosh_vy = 0.0;
   }
 }
 

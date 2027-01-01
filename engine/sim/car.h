@@ -109,6 +109,7 @@ struct CarState {
   Q  q;                  // car -> world
   V3 cm;                 // CG from car's zero in car frame
   f64 fuel, mass, sprung_mass;
+  f64 slosh_x, slosh_y, slosh_vx, slosh_vy; // baffled fuel-cell slosh offset & velocity in car frame [m, m/s]
   V3 inv_inertia_sprung; // (1/Ixx_s, 1/Iyy_s, 1/Izz_tot) for chassis dynamics
   V3 inv_inertia_body;   // (1/Ixx_tot, 1/Iyy_tot, 1/Izz_tot) for SimBody contacts
 
