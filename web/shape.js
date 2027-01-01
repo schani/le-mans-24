@@ -4,7 +4,7 @@ import { N } from './world.js'; import { WORDS } from './rounder.js';
 const FAR = 60, UPTO = [9, 28, 1e9], KEEP = 64, TWO = 2; // metres up to which cars are rounded; up to which distance each level of exactness (rounder.js) is used; most models; most of them at work at once
 const KINDS = ['solid', 'stickers', 'glass'], LIKE = 0.45, sort = (R, q, t) => R[q + 3] * 32768 + R[q + 5] * 8 + t; // share of a cut car's parts that a model must have in just the same way; a part's picture, number of corners and kind as one number
 export class Shape {
-  constructor(s) { this.s = s; this.clear(); if (globalThis.Worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; } }
+  constructor(s) { this.s = s; this._by = new Map(); this._replaced = new Set(); this._cut = new Set(); this._carPool = []; this._near = []; this._places = []; this._bodies = []; this._extras = []; this._wholeRecs = []; this.clear(); if (globalThis.Worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; } }
   clear() { const { gl } = this.s; clearTimeout(this.idle); this.worker?.terminate(); this.worker = null; for (const m of this.models?.values() ?? []) if (m.vao) { gl.deleteVertexArray(m.vao); m.buffers.forEach(b => gl.deleteBuffer(b)); } this.models = new Map(); this.last = new Map(); this.waiting = new Map(); this.count = 0; }
   // hands a model to the worker
   ask(m, parts) { const id = this.id = (this.id ?? 0) + 1; this.waiting.set(id, m); clearTimeout(this.idle); if (!this.worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; } this.worker.postMessage({ id, parts }, parts.map(p => p.v.buffer)); }
@@ -28,11 +28,85 @@ export class Shape {
   }
   // Last row of the placement matrix carries steering, light switch and lamp mould.
   // finds the bodies among the parts of the picture; those whose model is ready get `body`: what to draw in their place
-  find(pic, lists, cars) { const { recs: R } = pic, by = new Map(); const replaced = new Set(); this.shown = 0; this.count++; if (this.broken) return; for (const c of cars) if (c.d < FAR) by.set(c.id, { c, parts: [] }); if (!by.size) return; for (const k of KINDS) for (const r of lists[k]) if (r.car && !r.skip) { r.list = k; by.get(R[r.q + 11])?.parts.push(r); }
-    const near = [...by.values()].filter(x => x.parts.length).sort((a, b) => a.c.d - b.c.d); let asked = 0; for (const { c, parts } of near) { parts.sort((a, b) => a.q - b.q); let h = parts.length, h2 = 7; for (const { q, t } of parts) { h = Math.imul(h ^ R[q + 5] + t * 65536, 0x01000193) ^ R[q + 3]; h2 = Math.imul(h2 + R[q + 5], 0x5bd1e995) ^ R[q + 2] >>> 3; } const key = (h >>> 0) * 2097152 + (h2 >>> 0) % 2097152; let m = this.models.get(key), whole = false;
-      if (!m) { m = this.whole(R, c, parts); if (m) whole = true; else if (!asked && this.waiting.size < TWO && (this.models.size < KEEP || this.forget())) { const v = this.take(pic, c, parts); if (v) { const head = v[0].head = this.helmet(pic,c,lists.solid); m = { head, parts: parts.map(({ q, c, t, list }) => ({ c, t, list, own: R.slice(q, q + 12) })), has: new Set(parts.map(({ q, t }) => sort(R, q, t))) }; this.models.set(key, m); this.ask(m, v); asked = 1; } } }
-      if (!m?.vao) continue; m.seen = this.count; const level = UPTO.findIndex(l => c.d < l), place = [...c.ahead, c.steer ?? 0, ...c.up, this.s.lights, ...c.right, m.lamps, ...c.at, 1 + (c.braking ?? 0)]; if (whole) { const cut = new Set(parts); for (const k of KINDS) lists[k] = lists[k].filter(r => !cut.has(r)); m.parts.forEach(({ c: kind, t, list, own }, k) => { if (own[11] !== c.id) { own = own.slice(); own[11] = c.id; } lists[list].push({ q: 0, c: kind, t, car: true, own, body: { m, place, level, k } }); }); } else { this.keep(c.id, m); parts.forEach((r, k) => { r.body = { m, place, level, k }; }); } if (m.extra[1] && level < 2) { if (m.head) replaced.add(m.head.id); const own = new Uint32Array(12); own[0] = 2; own[5] = m.extra[1]; own[11] = c.id; lists.solid.push({ q: 0, c: 0, t: 0, own, body: { m, place, level, k: -1 } }); } this.shown++; }
-    if (replaced.size) for (const k of KINDS) for (const r of lists[k]) if (r.c===2 && replaced.has(R[r.q+11])) r.skip=true;
+  find(pic, lists, cars) {
+    const { recs: R } = pic, by = this._by, replaced = this._replaced;
+    by.clear(); replaced.clear(); this.shown = 0; this.count++;
+    if (this.broken) return;
+    let cn = 0;
+    for (let i = 0, L = cars.length; i < L; i++) {
+      const c = cars[i]; if (c.d >= FAR) continue;
+      let e = this._carPool[cn]; if (!e) this._carPool[cn] = e = { c: null, parts: [] };
+      e.c = c; e.parts.length = 0; by.set(c.id, e); cn++;
+    }
+    if (!cn) return;
+    for (let ki = 0; ki < 3; ki++) {
+      const k = KINDS[ki], list = lists[k];
+      for (let i = 0, L = list.length; i < L; i++) {
+        const r = list[i]; if (r.car && !r.skip) { r.list = k; const e = by.get(R[r.q + 11]); if (e) e.parts.push(r); }
+      }
+    }
+    const near = this._near; near.length = 0;
+    for (let i = 0; i < cn; i++) { const e = this._carPool[i]; if (e.parts.length) near.push(e); }
+    near.sort((a, b) => a.c.d - b.c.d);
+    let asked = 0, pn = 0, bn = 0, en = 0, wn = 0;
+    const bodyOf = (m, place, level, k) => {
+      let b = this._bodies[bn]; if (!b) this._bodies[bn] = b = { m: null, place: null, level: 0, k: 0 };
+      bn++; b.m = m; b.place = place; b.level = level; b.k = k; return b;
+    };
+    const lights = this.s.lights;
+    for (let ni = 0, nL = near.length; ni < nL; ni++) {
+      const { c, parts } = near[ni];
+      parts.sort((a, b) => a.q - b.q);
+      let h = parts.length, h2 = 7;
+      for (let i = 0, pL = parts.length; i < pL; i++) {
+        const { q, t } = parts[i];
+        h = Math.imul(h ^ R[q + 5] + t * 65536, 0x01000193) ^ R[q + 3];
+        h2 = Math.imul(h2 + R[q + 5], 0x5bd1e995) ^ R[q + 2] >>> 3;
+      }
+      const key = (h >>> 0) * 2097152 + (h2 >>> 0) % 2097152;
+      let m = this.models.get(key), whole = false;
+      if (!m) { m = this.whole(R, c, parts); if (m) whole = true; else if (!asked && this.waiting.size < TWO && (this.models.size < KEEP || this.forget())) { const v = this.take(pic, c, parts); if (v) { const head = v[0].head = this.helmet(pic, c, lists.solid); m = { head, parts: parts.map(({ q, c, t, list }) => ({ c, t, list, own: R.slice(q, q + 12) })), has: new Set(parts.map(({ q, t }) => sort(R, q, t))) }; this.models.set(key, m); this.ask(m, v); asked = 1; } } }
+      if (!m?.vao) continue;
+      m.seen = this.count;
+      const level = c.d < UPTO[0] ? 0 : c.d < UPTO[1] ? 1 : 2;
+      let place = this._places[pn]; if (!place) this._places[pn] = place = new Float32Array(16); pn++;
+      const ah = c.ahead, up = c.up, rt = c.right, at = c.at;
+      place[0] = ah[0]; place[1] = ah[1]; place[2] = ah[2]; place[3] = c.steer ?? 0;
+      place[4] = up[0]; place[5] = up[1]; place[6] = up[2]; place[7] = lights;
+      place[8] = rt[0]; place[9] = rt[1]; place[10] = rt[2]; place[11] = m.lamps;
+      place[12] = at[0]; place[13] = at[1]; place[14] = at[2]; place[15] = 1 + (c.braking ?? 0);
+      if (whole) {
+        const cut = this._cut; cut.clear();
+        for (let i = 0, pL = parts.length; i < pL; i++) cut.add(parts[i]);
+        for (let ki = 0; ki < 3; ki++) {
+          const list = lists[KINDS[ki]]; let out = 0;
+          for (let i = 0, L = list.length; i < L; i++) if (!cut.has(list[i])) list[out++] = list[i];
+          list.length = out;
+        }
+        const mp = m.parts;
+        for (let k = 0, mL = mp.length; k < mL; k++) {
+          const p = mp[k]; let own = p.own;
+          if (own[11] !== c.id) { own = own.slice(); own[11] = c.id; }
+          let wr = this._wholeRecs[wn]; if (!wr) this._wholeRecs[wn] = wr = { q: 0, c: 0, t: 0, car: true, skip: false, own: null, body: null };
+          wn++; wr.c = p.c; wr.t = p.t; wr.skip = false; wr.own = own; wr.body = bodyOf(m, place, level, k);
+          lists[p.list].push(wr);
+        }
+      } else {
+        this.keep(c.id, m);
+        for (let k = 0, pL = parts.length; k < pL; k++) parts[k].body = bodyOf(m, place, level, k);
+      }
+      if (m.extra[1] && level < 2) {
+        if (m.head) replaced.add(m.head.id);
+        let ex = this._extras[en]; if (!ex) { const own = new Uint32Array(12); own[0] = 2; this._extras[en] = ex = { q: 0, c: 0, t: 0, own, body: null }; }
+        en++; ex.own[5] = m.extra[1]; ex.own[11] = c.id; ex.body = bodyOf(m, place, level, -1);
+        lists.solid.push(ex);
+      }
+      this.shown++;
+    }
+    if (replaced.size) for (let ki = 0; ki < 3; ki++) {
+      const list = lists[KINDS[ki]];
+      for (let i = 0, L = list.length; i < L; i++) { const r = list[i]; if (r.c === 2 && replaced.has(R[r.q + 11])) r.skip = true; }
+    }
   }
   // remembers the models that a car was last drawn with: they differ in exactness, and in whether the lamps are lit
   keep(id, m) { let l = this.last.get(id); if (!l) this.last.set(id, l = new Set()); l.delete(m); l.add(m); if (l.size > 4) l.delete(l.values().next().value); }
