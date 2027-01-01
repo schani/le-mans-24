@@ -242,7 +242,13 @@ export class Scene extends Renderer {
     for (const c of cars) if (!c.own) { const at = c.at.map((x, i) => x + eye[i]); let l = L.get(c.id); if (!l) L.set(c.id, l = { level: +cut, v: [0, 0, 0] }); else if (dt) l.v = at.map((x, i) => (x - l.at[i]) / dt); l.at = at; l.c = c; l.seen = true; }
     for (const [id, l] of L) { l.level = Math.min(1, l.level + (l.seen ? dt : -dt) * 2); if (l.level <= 0 && !l.seen) L.delete(id); else if (!l.seen) { l.at = l.at.map((x, i) => x + l.v[i] * dt); const at = l.at.map((x, i) => x - eye[i]); l.c = { ...l.c, at, d: Math.hypot(...at) }; } l.seen = false; } return [...L.values()].sort((a, b) => a.c.d - b.c.d).map(l => [l.c, l.level]); }
   headlights(cars, cam) { const out = [], P = (c, x, y, z) => c.at.map((p, i) => p + c.ahead[i] * x + c.up[i] * y + c.right[i] * z), white = [1900, 1750, 1450], beam = (c, z, k = 1, kind = 1) => out.push({ at: P(c, 2.2, 0.35, z), to: norm(c.ahead.map((a, i) => a - c.up[i] * 0.035)), range: 170, beam: kind, colour: white.map(x => x * k) }), own = cars.find(c => c.own) ?? (cam.inside ? { at: [0, 1, 2].map(i => -0.5 * cam.up[i]), ahead: cam.ahead, up: cam.up, right: cam.right } : null); // (inside: seen from the driver's seat; the car itself is not in the picture then)
-    if (own) { beam(own, -0.6, 0.6); beam(own, 0.6, 0.6); } for (const [c, k] of this.others(cars, cam)) if (c.d < 130 && out.length < 6) beam(c, 0, k * 0.7, 1.25); for (const c of cars) if (c.d < 60 && out.length < 8) out.push({ at: P(c, -1.9, 0.6, 0), to: norm(c.ahead.map((a, i) => -a - c.up[i] * 0.3)), range: 9, beam: 2, colour: [0.5, 0.024, 0.011] }); return out; }
+    // The bulbs themselves burn on every car. Only the nearest beams
+    // and the nearest red pool need a pass over every surface.
+    const mans = this.track.E.length === 6160;
+    if (own) { beam(own, -0.6, 0.6); beam(own, 0.6, 0.6); }
+    for (const [c, k] of this.others(cars, cam)) if (c.d < 130 && out.length < (mans ? 6 : 4)) beam(c, 0, k * 0.7, 1.25);
+    if (this.printed) return out;
+    for (const c of cars) if (c.d < 60 && out.length < (mans ? 8 : 5)) out.push({ at: P(c, -1.9, 0.6, 0), to: norm(c.ahead.map((a, i) => -a - c.up[i] * 0.3)), range: 9, beam: 2, colour: [0.5, 0.024, 0.011] }); return out; }
   exposure(light, L, night) { const s = this.average ?? [1, 1, 1], e = light.map((x, i) => x * Math.max(0.12, L[1]) / Math.PI + s[i]), l = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]; this.lit = l; return 1.55 / (l ** 0.86 * 3 ** 0.14 + 0.045); }
   // sky average, ground bounce and exposure computed on the GPU without reading back to JS
   sense() { const { gl } = this; if (!this.lightBuf) { this.lightBuf = gl.createBuffer(); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, this.lightBuf); gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 32, gl.DYNAMIC_COPY); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null); }
