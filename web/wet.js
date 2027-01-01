@@ -45,14 +45,16 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   // Blur over the angular footprint of a cone whose tip is at the road.
   // The distant reflected scene spreads over more of the cone than a kerb.
   float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
-  // A small spread across the streak softens even a vertical wall edge.
-  const vec3 spread = vec3(0.33,-0.67,1.0);
-  vec3 soft = textureLod(uSmear,p,0.0).rgb * 5.0;
-  for (int i=1; i<=3; i++) {
-    vec2 offset = vec2(0.009*spread[i-1],0.024*float(i))*blur;
-    soft += (textureLod(uSmear,p+offset,0.0).rgb + textureLod(uSmear,p-offset,0.0).rgb)*(4.0-float(i));
+  // Fold outer taps into bilinear pairs; deep pools fit within one smear texel.
+  vec3 hitCol;
+  if (blur < 0.12) {
+    hitCol = textureLod(uSmear, p, 0.0).rgb;
+  } else {
+    vec2 o1 = vec2(0.003, 0.024) * blur, o2 = vec2(-0.001, 0.056) * blur;
+    hitCol = (textureLod(uSmear, p, 0.0).rgb * 5.0
+      + (textureLod(uSmear, p + o1, 0.0).rgb + textureLod(uSmear, p - o1, 0.0).rgb) * 3.0
+      + (textureLod(uSmear, p + o2, 0.0).rgb + textureLod(uSmear, p - o2, 0.0).rgb) * 3.0) * (1.0 / 17.0);
   }
-  vec3 hitCol = soft * (1.0 / 17.0);
   if (pool > 0.001) {
     vec3 detail = min(unsqueeze(textureLod(uPicture, p, 0.0).rgb), 8.0);
     hitCol = mix(hitCol, detail, pool * (0.72 - 0.31 * t));
@@ -67,12 +69,11 @@ vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
   vec2 u = uv + vec2(0.0, (wave*0.021 + grain*mix(0.018,0.003,pool)) * (1.0-smoothstep(8.0,40.0,dist)));
   u.y = 0.86*u.y + 0.14;
   vec2 stepUV = vec2(0.0, mix(0.014,0.002,pool) * clamp(10.0/dist,0.25,1.0));
-  vec4 core = textureLod(uInverted,u,0.0), blur = core*4.0;
-  for (int i=1; i<=3; i++) {
-    float k = float(i);
-    blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(4.0-k);
-  }
-  vec4 car = mix(blur*0.0625,core,0.13+0.66*pool);
+  vec4 core = textureLod(uInverted,u,0.0);
+  vec4 blur = (core*4.0
+    + (textureLod(uInverted,u+stepUV*1.4,0.0) + textureLod(uInverted,u-stepUV*1.4,0.0))*5.0
+    + (textureLod(uInverted,u+stepUV*3.0,0.0) + textureLod(uInverted,u-stepUV*3.0,0.0))) * 0.0625;
+  vec4 car = mix(blur,core,0.13+0.66*pool);
   return vec4(car.rgb*car.rgb*4.0,car.a);
 }
 void main() {
