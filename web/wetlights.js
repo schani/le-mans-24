@@ -9,7 +9,7 @@ layout(location=1) in vec4 aAxis;  // plane normal, half width
 layout(location=2) in vec4 aTint;  // exposed radiance, radius of direct glare
 uniform sampler2D uNear;
 uniform bool uDirect;
-out vec2 v; flat out vec3 tint;
+out vec2 v; flat out vec3 tint; flat out float top;
 void main() {
   v = vec2(gl_VertexID&1,gl_VertexID>>1)*2.0-1.0;
   vec3 lamp = mat3(uView)*aLight.xyz;
@@ -22,17 +22,19 @@ void main() {
   tint = aTint.rgb * visibility;
   vec3 p = uDirect ? lamp : image;
   float width = aAxis.w + 0.008*z;
-  vec2 size = uDirect ? vec2(aTint.w+0.009*z) : vec2(width,1.3+0.105*z+1.25*aLight.w);
+  vec2 size = uDirect ? vec2(aTint.w+0.009*z) : vec2(width,1.3+0.075*z+1.25*aLight.w);
+  // Do not drag a streak behind the car, past the point below its lamps.
+  top = max(1.0,size.y/(1.25*aLight.w+0.019*z));
   gl_Position = vec4((p.xy+v*size)*uProj.xy,0,p.z);
 }`;
 const FS = F + `
-in vec2 v; flat in vec3 tint; uniform bool uDirect; out vec4 o;
+in vec2 v; flat in vec3 tint; flat in float top; uniform bool uDirect; out vec4 o;
 void main() {
   float r = dot(v,v), f;
   if (uDirect) f = 5.0*exp(-r*95.0)+0.39*exp(-r*6.5);
   else {
-    float y = abs(v.y);
-    float x = v.x/(0.54+0.42*y);
+    float y = min(1.0,max(-v.y,v.y*top));
+    float x = v.x/(0.66+0.52*y);
     f = (0.33*exp(-x*x*4.5)+0.67*exp(-x*x*18.0)) * (1.0-y)*(1.0-y);
   }
   o = vec4(f*tint,0);
@@ -68,10 +70,10 @@ export class Columns {
         const y = l ? l[1]*0.001 : head ? 0.42 : 0.55;
         const x = head ? Math.min(2.05, (fr?.shape[1]??2.2)-0.12) : (fr?.shape[0]??-2.13)+0.055;
         const floor = fr ? -fr.m[7]-dot(c.at,c.up) : 0;
-        const power = lights*Math.min(1,(155-c.d)/30,(facing-0.22)*2.4) * (head ? 1.35+night*1.8 : 0.32+night*0.28+1.8*(c.braking??0));
+        const power = lights*Math.min(1,(155-c.d)/30,(facing-0.22)*2.4) * (head ? 0.62+night*1.45 : 0.08+night*0.24+1.4*(c.braking??0));
         for (const sign of [-1,1]) {
           const at = c.at.map((a,i)=>a+x*c.ahead[i]+(y+floor)*c.up[i]+sign*z*c.right[i]);
-          data.set([...at,y,...c.up,head?0.62:0.49,power,power*(head?0.9:0.036),power*(head?0.67:0.008),0.54],12*n++);
+          data.set([...at,y,...c.up,head?0.69:0.54,power,power*(head?0.9:0.036),power*(head?0.67:0.008),0.54],12*n++);
         }
       }
       if (head) this.front = n;
