@@ -60,3 +60,25 @@ for (const [kind, other] of [['wall', -1], ['car', 1], ['cone', -3], ['head-on',
   assert.ok(hit && (kind === 'head-on' ? min < 10 : min > 45), kind + ' minimum speed ' + min);
   console.log('OK', kind, min.toFixed(1), 'm/s');
 }
+
+// Grass at Suzuka and Donington also appears in the wall mesh, facing down.
+// Catch the launch itself, before the car lands upside down and needs a rescue.
+for (const [track, x, y, z, heading, speed] of [
+  ['suzuka', 206, -161.5, -3.6, -2.71, 40],
+  ['donnington', -195, -389.5, 63.45, 0, 40],
+  ['donnington', -195, -389, 63.45, 0, 12],
+]) {
+  const tr = await data.track('tracks/' + track, track);
+  for (const style of [0, 1]) {
+    sim.clear(8); sim.weather.style = style; sim.track(tr.collision, tr.line);
+    sim.car(0, bundle.car('porsche64').physics, 'porsche64', { trim: 1 });
+    sim.place(0, x, y, z, heading, speed);
+    Object.assign(sim.inputs[0], { throttle: 1, auto_clutch: 1, auto_gear: 1 });
+    const c = sim.cars[0]; let rise = 0, min = Infinity;
+    for (let k = 0; k < (speed === 12 ? 180 : 100); k++) {
+      sim.step(); rise = Math.max(rise, c.vel[2]); min = Math.min(min, c.speed);
+    }
+    assert.ok(rise < 2 && min > 0.85 * speed, track + ' minimum speed ' + min + ', vertical speed ' + rise);
+    console.log('OK', track, style, 'min', min.toFixed(1), 'm/s, up', rise.toFixed(1), 'm/s');
+  }
+}
