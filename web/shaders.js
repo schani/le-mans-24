@@ -48,6 +48,9 @@ void main() {
   float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); } 
   vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
   vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0; if (cl == 2) alb *= turf(t.rgb);
+#ifdef WET
+  float film = uRain.y, stripeWet = 0.0;
+#endif
   if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
     vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
     int side = int(vR.x) & 7, code = int(vR.x) >> 5; bool v2 = (int(vR.x) & 8) != 0; float x = v2 ? uv.y : uv.x, lat = side == 0 ? 3.0 + 3.0 * big.b : (side == 1 || side == 3 ? x : 1.0 - x) * vR.y; vec2 way = vec2(lat, (v2 ? vUv.x : vUv.y) * vR.z); vec2 strip = joint(vBank, d, st.w - 0.5, wear.b - 0.5);
@@ -59,6 +62,10 @@ void main() {
     float known = smoothstep(0.5, 0.8, vWorn.w), moved = length(mv); float line = side == 0 ? 0.35 : smoothstep(0.8, 2.6, lat) * (1.0 - 0.65 * known), rubber = line * smoothstep(0.35, 0.75, streaks * 0.8 + 0.25 * big.b), tar = max(wear.r * 0.6 * (1.0 - laid), seam * 0.35) * (1.0 - smoothstep(25.0, 90.0, d));
     vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber - box.z * (0.24 + 0.42 * streaks); grey *= 1.0 - 0.18 * laid - 0.39 * strip.x + 0.095 * strip.y; grey *= 1.0 - 0.62 * tar; float dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b); grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, marks * (0.8 + 0.25 * st.z), paint);
     rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
+#ifdef WET
+    film *= 1.0 - uRain.w * (0.35 + 0.65 * known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x))));
+    stripeWet = paint; b *= 1.0 - 0.72 * film;
+#endif
     n = normalize(n - vec3(b.x, 0.0, b.y)); ao = mix(1.0, clamp(st.w * 1.6, 0.55, 1.0), near * 0.7);
     if (known > 0.0) { // what the race cars leave: rubber on their line, black marks where they brake, crumbs beside the line, and leaves
       vec2 px = fwidth(vLine); float run = textureLod(uDetail, vec3(vLine * vec2(0.23, 1.0 / 270.0) + 0.3, 4), max(far - 2.0, 0.0)).b * 0.65 + textureLod(uDetail, vec3(vLine * vec2(0.9, 4.0 / 270.0), 4), max(far - 1.0, 0.0)).g * 0.35, worn = known * groove(vLine, vWorn.xy, run), black = known * (abs(vLine.x) < 5.0 ? skids(vLine, vWorn.xy, px) : 0.0);
@@ -89,6 +96,12 @@ void main() {
   Pane W; bool room = PASS < 2 && (flags & 64) != 0 && window(vUv, dFdx(vUv), dFdy(vUv), vP, dFdx(vP), dFdy(vP), g, uSun.xyz, flags, int(vR.x), int(vR.y), vR.z, uHaze.w, W); if (room) { float solid = W.is * (1.0 - W.glass), glass = W.is * W.glass; lit *= 1.0 - W.is; alb = mix(alb, W.alb, W.is) * (1.0 - glass); n = normalize(mix(n, W.n, W.is)); rough = mix(mix(rough, 0.55, W.is), 0.03, glass); f0 = mix(f0, vec3(0.055), glass); ao = mix(ao, 1.0, W.is); } // (see rooms.js)
   float pane = 0.0; if (cl == 10 && !room && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L); pane = clamp(pane, 0.0, 1.0); vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
+#ifdef WET
+  film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
+  if (cl == 1) { alb *= mix(1.0 - 0.64 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
+  else if (cl == 2) { alb *= mix(vec3(1), vec3(0.45, 0.61, 0.49), film); rough *= 1.0 - 0.45 * film; }
+  else if (cl != 6 && !room) { alb *= 1.0 - (cl == 3 ? 0.58 : 0.27) * film; rough *= 1.0 - 0.48 * film; }
+#endif
   if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
     if (vR.x > 0.5) alb *= 0.75;
     vec3 r = normalize(vec3(n.x, 0.35, n.z) + vec3(0, 0.4, 0)); float s = vR.x > 0.5 ? 0.15 : sunlight(vP + l * 7.0, vec3(0, 1, 0)), front = clamp(dot(r, l) * 0.6 + 0.4, 0.0, 1.0), back = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 1.2 + 0.25;
