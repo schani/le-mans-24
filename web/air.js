@@ -63,8 +63,11 @@ export class Air {
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
     gl.bindVertexArray(null);
+    // Forecast changes after Scene.prepare(). In particular the sky has no
+    // per-draw uniforms until the first strike, but needs its samplers now.
+    s.finishPrograms();
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wipe=this.wall=0; }
+  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wipe=this.wall=0; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
