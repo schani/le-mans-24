@@ -635,9 +635,10 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     // Visual prior sees rain, wet film, and standing pools on the road ahead
     f64 vis_target = max(wet_now, max(0.58 * clamp(sim_weather.film, 0.0, 1.0), 0.58 * clamp(sim_weather.pools, 0.0, 1.0)));
     st.wet_vis = (st.tick <= 2) ? vis_target : mix(st.wet_vis, vis_target, dt * 0.65);
-    f64 mu_vis = 1.0 - 0.16 * smooth(0.0, 0.30, st.wet_vis) - 0.28 * st.wet_vis;
+    f64 mu_vis = 1.0 - 0.16 * smooth(0.0, 0.30, st.wet_vis) - 0.30 * st.wet_vis
+               - 0.05 * clamp(sim_weather.pools, 0.0, 1.0) * smooth(0.35, 0.85, st.wet_vis);
     if (st.wet_vis > 0.15) mu_vis *= (1.0 + 0.03 * (st.trait_rain - 0.5) * st.wet_vis);
-    mu_vis = clamp(mu_vis, 0.44, 1.02);
+    mu_vis = clamp(mu_vis, 0.46, 1.02);
 
     if (st.tick <= 2) {
       st.grip_raw = mu_vis;
@@ -891,21 +892,68 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       race_spread += clamp(line_pref, -safeR, safeL);
     }
     if (wet_now > 0) race_spread *= 1 - 0.55 * wet_now;
-    if (sim_weather.pools > 0.4 && straight_w > 0 && v > 18) {
-      // Look a second down the straight. Traffic and grid orders below
-      // always take precedence over this small change of line.
-      if ((st.tick & 7) == 0) {
-        const int ahead = (st.seg + int(v * g_trk.n / g_trk.length_race)) % g_trk.n;
-        const auto &p = g_trk.p[ahead];
-        auto water = [&](f64 d) { return sim_depth(p.rx + p.nx*d, -p.ry - p.ny*d, p.d_opt + d); };
-        f64 here = water(race_spread), shift = 0;
-        if (here > 2.0) {
-          f64 l = water(race_spread + 1), r = water(race_spread - 1);
-          if (min(l, r) + 0.5 < here) shift = l < r ? 1 : -1;
+    if (!realistic) {
+      if (sim_weather.pools > 0.4 && straight_w > 0 && v > 18) {
+        // Look a second down the straight. Traffic and grid orders below
+        // always take precedence over this small change of line.
+        if ((st.tick & 7) == 0) {
+          const int ahead = (st.seg + int(v * g_trk.n / g_trk.length_race)) % g_trk.n;
+          const auto &p = g_trk.p[ahead];
+          auto water = [&](f64 d) { return sim_depth(p.rx + p.nx*d, -p.ry - p.ny*d, p.d_opt + d); };
+          f64 here = water(race_spread), shift = 0;
+          if (here > 2.0) {
+            f64 l = water(race_spread + 1), r = water(race_spread - 1);
+            if (min(l, r) + 0.5 < here) shift = l < r ? 1 : -1;
+          }
+          st.water_side = mix(st.water_side, shift, 0.28);
         }
-        st.water_side = mix(st.water_side, shift, 0.28);
+        race_spread += st.water_side * straight_w;
       }
-      race_spread += st.water_side * straight_w;
+    } else {
+      // Realistic wet-line search: in rain/pools, search off the slick rubbered groove and around puddles
+      // on straights, braking zones, AND corners (amortised every 16 ticks, staggered by slot).
+      const f64 wet_search = smooth(0.28, 0.58, max(wet_now, 0.85 * clamp(sim_weather.pools, 0.0, 1.0)));
+      if (wet_search > 0.05 && v > 14.0) {
+        if (((st.tick + slot) & 15) == 0) {
+          const f64 d_scan = clamp(v * 0.85, 18.0, 52.0);
+          const int ahead = (st.seg + (int)(d_scan * g_trk.n / max(1.0, g_trk.length_race))) % g_trk.n;
+          const auto &p = g_trk.p[ahead];
+          const f64 wLimL = min(max(0.0, p.clrL - half_w - 0.85), max(0.0, p.wallL - half_w - 1.10));
+          const f64 wLimR = min(max(0.0, p.clrR - half_w - 0.85), max(0.0, p.wallR - half_w - 1.10));
+          const f64 max_shift = mix(2.25, 1.35, smooth(0.008, 0.025, abs(p.kappa)));
+          f64 cands[3] = { 0.0, min(wLimL, max_shift), -min(wLimR, max_shift) };
+          f64 best_d = 0.0, best_sc = -1e9;
+          for (int ci = 0; ci < 3; ci++) {
+            f64 d = cands[ci];
+            if (ci > 0 && abs(d) < 0.65) continue;
+            f64 wx = p.rx + p.nx * d, wy = p.ry + p.ny * d, d_disc = p.d_opt + d;
+            f64 w_mm = sim_depth(wx, -wy, d_disc);
+            f64 rub_pen = 0.0, marb_pen = 0.0;
+            SimRoad *rd = sim_ask_road(wx, wy, p.rz);
+            if (rd && rd->found > 0.5) {
+              w_mm = max(w_mm, rd->water);
+              rub_pen = rd->rubber * wet_now * 0.095;
+              marb_pen = rd->marbles * 0.065 + rd->dirt * 0.10;
+            } else {
+              f64 ad = abs(d_disc);
+              rub_pen = max(0.0, 0.090 * wet_now - 0.035) / (1.0 + 0.39 * ad * ad);
+              if (ad > 3.2) marb_pen = min(0.08, 0.015 * (ad - 3.2));
+            }
+            f64 water_pen = 0.024 * w_mm + 0.075 * max(0.0, w_mm - 1.8);
+            f64 geo_pen = 0.006 * abs(d);
+            // In corners, slight preference for outside of wet rubbered apex if grip/water is comparable
+            if (abs(p.kappa) > 0.005 && d * p.kappa < 0.0) geo_pen *= 0.55;
+            f64 sc = -(rub_pen + marb_pen + water_pen + geo_pen);
+            if (sc > best_sc) { best_sc = sc; best_d = d; }
+          }
+          f64 rain_skill = mix(0.35, 1.0, st.trait_rain) * wet_search;
+          st.water_side = mix(st.water_side, best_d * rain_skill, 0.24);
+        }
+        f64 safeWL = max(0.0, passLimL - 0.45), safeWR = max(0.0, passLimR - 0.45);
+        race_spread += clamp(st.water_side, -safeWR, safeWL);
+      } else if (abs(st.water_side) > 1e-4) {
+        st.water_side *= (1.0 - dt * 0.8);
+      }
     }
     desired_side = clamp(wander + race_spread, -passLimR, passLimL);
 
@@ -1010,7 +1058,8 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if ((overlap_L || overlap_R) && (ay_now_est > 0.45 * ay_avail_est || abs(kappa_now) > 0.010) && v > 20.0) {
       f64 tx_c, ty_c, k_c_tmp, vp_c;
       sample_race_line(rs + 10.0, st.seg, tx_c, ty_c, k_c_tmp, vp_c, cp);
-      v_traffic = min(v_traffic, vp_c * 0.94);
+      f64 sbs_scale = realistic ? (sqrt(clamp(st.grip_est, 0.16, 1.04)) * (0.94 - 0.05 * wet_now)) : 0.94;
+      v_traffic = min(v_traffic, vp_c * sbs_scale);
     }
 
     if (blocker_k >= 0) {
@@ -1050,8 +1099,8 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         f64 pass_gap = bl.eff_w + (slow_obstacle ? 1.55 : 1.05);
         f64 candL = bl.oc_n + pass_gap;
         f64 candR = bl.oc_n - pass_gap;
-        f64 limL_use = slow_obstacle ? (passLimL + kerbL + 0.70) : passLimL;
-        f64 limR_use = slow_obstacle ? (passLimR + kerbR + 0.70) : passLimR;
+        f64 limL_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimL + kerbL + 0.70) : passLimL;
+        f64 limR_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimR + kerbR + 0.70) : passLimR;
         bool okL = !overlap_L && (candL <= limL_use);
         bool okR = !overlap_R && (candR >= -limR_use);
 
@@ -1096,7 +1145,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (clampR <= clampL) desired_side = clamp(desired_side, clampR, clampL);
     else desired_side = clamp(0.5 * (clampL + clampR), -passLimR, passLimL);
 
-    if (wet_now > 0.25 && !emergency_evade) desired_side = clamp(desired_side, -passLimR, passLimL);
+    if (wet_now > 0.25 && (!emergency_evade || realistic)) desired_side = clamp(desired_side, -passLimR, passLimL);
 
     // Safe rejoin after off-road excursion or spin: stay near the road edge until fast oncoming traffic passes!
     if ((c.off_road >= 1.0 || (v < 15.0 && st.launch_timer > 6.0 && abs(ey) > 1.8)) && n_rivals > 0) {
@@ -1113,7 +1162,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
 
     // Universal collision-avoidance braking check across ALL cars ahead (never blindsided by a 2nd car!)
-    f64 a_safe_base = max(4.0, 0.72 * cp.mu_brk * st.grip_est * st.brk_eff_est * G_ACC);
+    f64 a_safe_base = realistic
+      ? max(2.2, 0.66 * cp.mu_brk * st.grip_est * st.brk_eff_est * G_ACC * (1.0 - 0.16 * wet_now))
+      : max(4.0, 0.72 * cp.mu_brk * st.grip_est * st.brk_eff_est * G_ACC);
     for (int k = 0; k < n_near; k++) {
       const NearCar &nk = near[k];
       if (nk.s_loc <= 0.5 * my_len || nk.s_loc > 155.0) continue;
@@ -1137,7 +1188,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         bool launch_accel = (st.launch_timer < 6.0 && nk.ax > -1.5 && abs(kappa_now) < 0.004 && nk.speed > 1.0);
         f64 t1_extra = (!launch_accel && st.launch_timer < 16.0) ? 3.2 : 0.0;
         f64 d_buf = launch_accel ? (1.5 + 0.12 * v) : (2.4 + 0.20 * v + t1_extra);
-        if (!launch_accel) d_buf += 0.16 * wet_now * v;
+        if (!launch_accel) d_buf += (realistic ? 0.25 : 0.16) * wet_now * v;
         f64 gap = max(0.0, nk.s_loc - 0.5 * (my_len + nk.o_len) - d_buf);
         f64 v_allow = sqrt(max(0.0, v_ahead_eff * v_ahead_eff + 2.0 * a_safe_base * gap));
         if (wet_now > 0.25 && !launch_accel && in_cur_lane) {
@@ -1245,7 +1296,8 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   // Exact geometric front-slip cap: alpha_f = delta_wheel - beta - a*r/vx -> keep |alpha_f| <= peak window
   if (!catching && vx > 5.0) {
     f64 base_w = beta + (0.5 * f.wheelbase) * c.omega_own.z / vx;
-    f64 max_a = (c.off_road >= 2.5) ? 0.28 : (realistic && understeering ? 0.19 : 0.24);
+    f64 max_a = (c.off_road >= 2.5) ? 0.28 : (realistic ? mix(0.24, 0.155, wet_now) : 0.24);
+    if (realistic && understeering && c.off_road < 1.5) max_a = min(max_a, mix(0.19, 0.140, wet_now));
     if (realistic && c.off_road < 1.5) max_a = min(max_a, 0.24 - 0.045 * max(cold_lvl, st.tyre_manage));
     f64 lo = (base_w - max_a) / lock_rad;
     f64 hi = (base_w + max_a) / lock_rad;
@@ -1308,7 +1360,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
   if (realistic && st.gust_feel > 0.02) a_brk_eff *= (1.0 - 0.08 * st.gust_feel * smooth(35.0, 62.0, v));
-  if (wet_now > 0) a_brk_eff *= 1 - 0.07 * smooth(0.0, 0.3, wet_now) - 0.08 * wet_now;
+  if (wet_now > 0) a_brk_eff *= 1 - 0.07 * smooth(0.0, 0.3, wet_now) - 0.08 * wet_now - (realistic ? 0.09 * wet_now * crowd : 0.0);
   f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * aero_use * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
   f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);
   f64 a_dec_look = 0.0;
@@ -1456,6 +1508,14 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (beta_abs > 0.075) {
       f64 trim = clamp((beta_abs - 0.075) * 5.0, 0.0, 0.80);
       u_thr = max(min(u_thr, 0.14), u_thr * (1.0 - trim));
+    }
+    // Lift gently on front washout/understeer so weight transfers back onto front tyres (huge help in rain!)
+    if (realistic && c.off_road < 1.5 && abs(kappa_now) > 0.004) {
+      f64 sa_f_now = max(abs(c.wheel[0].slip_angle), abs(c.wheel[1].slip_angle));
+      f64 sa_lim = mix(0.185, 0.125, wet_now);
+      if (sa_f_now > sa_lim && beta_abs < 0.065) {
+        u_thr *= max(0.0, 1.0 - (sa_f_now - sa_lim) * 8.0);
+      }
     }
   }
 
