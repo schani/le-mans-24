@@ -112,11 +112,11 @@ function grow(kind, form) { const r = dice(kind * 100 + form + 7), W = HALF[kind
 export class Wood {
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 });
     // the forms, all in one buffer
-    this.forms = []; const all = [], tri = []; for (let k = 0; k < KINDS; k++) for (let j = 0; j < FORMS; j++) { const g = grow(k, j), base = all.length; for (const c of g.corners) all.push(c); this.forms.push({ idx: this.forms.length, kind: k, first: tri.length, wood: g.wood, twigs: g.twigs, left: g.left, size: g.size, count: g.index.length, W: g.W, reach: g.reach, small: g.small }); for (const i of g.index) tri.push(base + i); }
+    this.forms = []; const all = [], tri = []; for (let k = 0; k < KINDS; k++) for (let j = 0; j < FORMS; j++) { const g = grow(k, j), base = all.length; for (const c of g.corners) all.push(c); this.forms.push({ idx: this.forms.length, kind: k, first: tri.length, wood: g.wood, twigs: g.twigs, left: g.left, size: g.size, invSize1: 1 / (g.size - 1), count: g.index.length, W: g.W, reach: g.reach, rw: g.reach / g.W, small: g.small, s0: g.small[0], s1: g.small[1] }); for (const i of g.index) tri.push(base + i); }
     this.groups = []; for (let f = 0; f < this.forms.length; f++) for (let l = 0; l < 10; l++) this.groups.push({ form: this.forms[f], level: l, n: 0, most: 0, at: 0, a: new Float32Array(64) }); this._near = []; this.active = [];
     const B = 44, data = new ArrayBuffer(all.length * B), F = new Float32Array(data), I8 = new Int8Array(data), U8 = new Uint8Array(data), U16 = new Uint16Array(data); all.forEach((c, i) => { const o = i * B; F.set([...c.at, ...c.off], o / 4); I8.set(c.n.map(x => Math.round(x * 127)), o + 24); U8[o + 27] = 0; I8[o + 27] = Math.round(clamp(c.light) * 127); F.set([c.u, c.v], o / 4 + 7); U16.set([c.k, c.layer], o / 2 + 18); I8.set((c.soft ?? [...c.n, clamp(c.light)]).map(x => Math.round(x * 127)), o + 40); });
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(tri), gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, 64, gl.STREAM_DRAW); for (const k of [5, 6]) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, 0); gl.bindVertexArray(null); this.room = 0; this.trees = [];
-    this.farAt = gl.createBuffer(); this.farVao = gl.createVertexArray(); gl.bindVertexArray(this.farVao); gl.bindBuffer(gl.ARRAY_BUFFER, this.farAt); for (const k of [0, 1]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); }
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(tri), gl.STATIC_DRAW); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); this._placeRing = Array.from({ length: 16 }, () => ({ buf: gl.createBuffer(), cap: 0 })); this._placeSlot = 0; gl.bindVertexArray(null); this.room = 0; this.trees = [];
+    this._farRing = Array.from({ length: 16 }, () => { const vao = gl.createVertexArray(), buf = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); for (let k = 0; k < 2; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, k * 16); gl.vertexAttribDivisor(k, 1); } return { vao, buf, cap: 0 }; }); this._farSlot = 0; gl.bindVertexArray(null); }
   bake() { const { s } = this, { gl } = s, T = gl.TEXTURE_2D_ARRAY, p = this.leafP, f = gl.createFramebuffer();
     // the twigs
     this.leaf = s.textures.array(512, 6, gl.RGBA8); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT); if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2); gl.bindFramebuffer(gl.FRAMEBUFFER, f); s.plain(); gl.viewport(0, 0, 512, 512); gl.useProgram(p.p); for (let k = 0; k < 6; k++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, 0, k); gl.uniform1i(p.u.uLayer, k); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.bindTexture(T, this.leaf); gl.generateMipmap(T);
@@ -171,8 +171,20 @@ export class Wood {
     // trees made of several panels: those with the bark (left part of the picture) say where they stand
     { const stems = []; for (const { kinds, T3 } of parts) { const u = T3.map(v => v[3] - Math.floor(Math.min(...T3.map(q => q[3])))); if (Math.max(...u) > 0.3) continue; const y = Math.min(...T3.map(v => v[1])), x = T3.reduce((s, v) => s + v[0], 0) / 3, z = T3.reduce((s, v) => s + v[2], 0) / 3, o = stems.find(o => Math.hypot(o.x - x, o.z - z) < 1.6); if (o) { if (y < o.y) { o.y = y; o.x = x; o.z = z; } } else stems.push({ kinds, x, y, z, h: 0, w: [] }); }
       for (const { T3 } of parts) for (const v of T3) { let best = null, d = 11; for (const o of stems) { const q = Math.hypot(o.x - v[0], o.z - v[2]); if (q < d) { d = q; best = o; } } if (best) { best.h = Math.max(best.h, v[1] - best.y); best.w.push(d); } } for (const o of stems) if (o.h > 2) { o.w.sort((a, b) => a - b); tree(o.kinds[0][0], o.x, o.y - 0.1, o.z, o.h, clamp(o.w[Math.floor(o.w.length * 0.9)] ?? 2, o.h * 0.22, o.h * 0.55), true); } }
-    // in squares, for quick selection
-    const SQ = 48, squares = new Map(); for (const t of out) { const k = Math.floor(t.at[0] / SQ) + ',' + Math.floor(t.at[2] / SQ); if (!squares.has(k)) squares.set(k, []); squares.get(k).push(t); } this.squares = [...squares.values()].map(list => { const lo = [0, 1, 2].map(j => Math.min(...list.map(t => t.at[j]))), hi = [0, 1, 2].map(j => Math.max(...list.map(t => t.at[j] + (j === 1 ? t.is[0] : 0)))), m = lo.map((x, j) => (x + hi[j]) / 2); return { list, m, r: Math.hypot(...hi.map((x, j) => x - lo[j])) / 2 + 5 }; }); this.trees = out; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
+    // in squares, for quick selection (packed into flat typed arrays per square for fast culling)
+    const SQ = 48, squares = new Map(); for (const t of out) { const k = Math.floor(t.at[0] / SQ) + ',' + Math.floor(t.at[2] / SQ); if (!squares.has(k)) squares.set(k, []); squares.get(k).push(t); }
+    this.squares = [...squares.values()].map(list => {
+      const lo = [0, 1, 2].map(j => Math.min(...list.map(t => t.at[j]))), hi = [0, 1, 2].map(j => Math.max(...list.map(t => t.at[j] + (j === 1 ? t.is[0] : 0)))), m = lo.map((x, j) => (x + hi[j]) / 2);
+      const n = list.length, f = new Float64Array(n * 10), form = new Uint8Array(n), side = new Int32Array(n), away = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = list[i], o = i * 10, h = t.is[0], w = t.is[1];
+        f[o] = t.at[0]; f[o + 1] = t.at[1]; f[o + 2] = t.at[2]; f[o + 3] = t.at[3];
+        f[o + 4] = h; f[o + 5] = w; f[o + 6] = t.is[2]; f[o + 7] = t.is[3];
+        f[o + 8] = t.at[1] + h * 0.5; f[o + 9] = h * 0.5 + w;
+        form[i] = t.form;
+      }
+      return { n, f, form, side, away, mx: m[0], my: m[1], mz: m[2], r: Math.hypot(...hi.map((x, j) => x - lo[j])) / 2 + 5, d: 0 };
+    }); this.trees = out; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
   // draws the trees that `inside` accepts. share, size: fewer but larger twigs, for shadows. far: metres. how: 0 twigs close by and pictures from afar, 1 twigs only, 2 pictures only. toward: where the panels look, else at the viewer
   draw(p, eye, inside, { share = 1, size = 1, far = 1e9, how = 0, toward = null, light = null } = {}) {
     const { gl } = this.s, trees = this.trees; if (!trees.length) return;
@@ -183,7 +195,7 @@ export class Wood {
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
     const squares = this.squares;
     for (let i = 0, L = squares.length; i < L; i++) {
-      const q = squares[i], m = q.m, mx = m[0], my = m[1], mz = m[2], qr = q.r;
+      const q = squares[i], mx = q.mx, my = q.my, mz = q.mz, qr = q.r;
       const d = Math.sqrt((mx - ex) * (mx - ex) + (my - ey) * (my - ey) + (mz - ez) * (mz - ez));
       if (d - qr > far) continue;
       if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
@@ -192,39 +204,65 @@ export class Wood {
       q.d = d; near.push(q);
     }
     near.sort((a, b) => a.d - b.d);
-    const far2 = far * far, style = this.s.style, under0 = this.under[0], swap0 = SWAP[0], swap1 = SWAP[1], forms = this.forms, K_SIDE = 2 * Math.PI / SIDES;
+    const far2 = far * far, style = this.s.style, under0 = this.under[0], swap0 = SWAP[0], swap1 = SWAP[1], forms = this.forms, K_SIDE = 2 * Math.PI / SIDES, invK = 1 / K_SIDE;
     for (let si = 0, sl = near.length; si < sl; si++) {
-      const list = near[si].list;
-      for (let ti = 0, tl = list.length; ti < tl; ti++) {
-        const t = list[ti], tat = t.at, tis = t.is, x = tat[0], y = tat[1], z = tat[2], h = tis[0], w = tis[1];
+      const sq = near[si], sf = sq.f, sform = sq.form, sside = sq.side, saway = sq.away, tl = sq.n;
+      for (let ti = 0, to = 0; ti < tl; ti++, to += 10) {
+        const x = sf[to], y = sf[to + 1], z = sf[to + 2];
         const dx = x - ex, dy = y - ey, dz = z - ez, d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > far2) continue;
-        const cy = y + h * 0.5, rad = h * 0.5 + w;
+        const cy = sf[to + 8], rad = sf[to + 9];
         if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -rad || a > fd + rad) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > rad * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > rad * sy) continue; }
         else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + rad) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + rad) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - rad) continue; }
         else if (!inside(x, cy, z, rad)) continue;
-        const d = Math.sqrt(d2), f = forms[t.form];
-        if (how === 0) { const isAway = d > swap1; if (isAway) { const a = Math.atan2(ez - z, ex - x); if (!t.away) t.side = Math.round((tat[3] + a) / K_SIDE); tat[3] = t.side * K_SIDE - a; } t.away = isAway; } // (turned so that the viewer looks at one of the sides that were taken)
-        if (how === 2 || how === 0 && d > under0) {
-          const o = away++ * 8, qq = how || style || d > swap0 ? 1 : clamp((Math.max(1, d / NEAR) ** 0.55 - 1) / (f.size - 1));
-          F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = tat[3]; F[o + 4] = h * (f.small[0] + (1 - f.small[0]) * qq); F[o + 5] = w * f.reach / f.W * (f.small[1] + (1 - f.small[1]) * qq); F[o + 6] = f.layer + tis[2] * 0.99; F[o + 7] = tis[3];
-          if (how === 2 || d > swap1) continue;
+        const fi = sform[ti], f = forms[fi], h = sf[to + 4], w = sf[to + 5];
+        if (how === 2) {
+          const o = away++ * 8;
+          F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = sf[to + 3]; F[o + 4] = h; F[o + 5] = w * f.rw; F[o + 6] = f.layer + sf[to + 6] * 0.99; F[o + 7] = sf[to + 7];
+          continue;
         }
-        const n = Math.min(f.twigs, Math.ceil(Math.max(LEAST, f.twigs * share * Math.min(1, (NEAR / Math.max(d, 1)) ** 1.25)) * 1.06)), level = Math.min(9, Math.floor(Math.log2(f.twigs / n) * 2 + 0.001)), g = G[t.form * 10 + level];
+        const d = Math.sqrt(d2);
+        let rot = sf[to + 3];
+        if (how === 0) {
+          const isAway = d > swap1 ? 1 : 0;
+          if (isAway) { const a = Math.atan2(ez - z, ex - x); if (!saway[ti]) sside[ti] = Math.round((rot + a) * invK); rot = sf[to + 3] = sside[ti] * K_SIDE - a; }
+          saway[ti] = isAway;
+        } // (turned so that the viewer looks at one of the sides that were taken)
+        if (how === 0 && d > under0) {
+          const o = away++ * 8;
+          let qq = 1;
+          if (!style && d <= swap0) { const r = d > NEAR ? d / NEAR : 1; qq = clamp((r ** 0.55 - 1) * f.invSize1); }
+          F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = rot; F[o + 4] = h * (f.s0 + (1 - f.s0) * qq); F[o + 5] = w * f.rw * (f.s1 + (1 - f.s1) * qq); F[o + 6] = f.layer + sf[to + 6] * 0.99; F[o + 7] = sf[to + 7];
+          if (d > swap1) continue;
+        }
+        let ratio = 1;
+        if (d > NEAR) { const q = NEAR / d; ratio = q * Math.sqrt(Math.sqrt(q)); }
+        const n = Math.min(f.twigs, Math.ceil(Math.max(LEAST, f.twigs * share * ratio) * 1.06)), level = Math.min(9, Math.floor(Math.log2(f.twigs / n) * 2 + 0.001)), g = G[fi * 10 + level];
         if (!g.n) { g.most = n; active.push(g); } else if (n > g.most) g.most = n;
         const o = g.n++ * 8; if (o + 8 > g.a.length) { const na = new Float32Array(g.a.length * 2); na.set(g.a); g.a = na; }
-        const a = g.a; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = tat[3]; a[o + 4] = h; a[o + 5] = w; a[o + 6] = tis[2]; a[o + 7] = tis[3]; all++;
+        const a = g.a; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = rot; a[o + 4] = h; a[o + 5] = w; a[o + 6] = sf[to + 6]; a[o + 7] = sf[to + 7]; all++;
       }
     }
     this.count = all; this.away = away; gl.disable(gl.CULL_FACE);
     if (all) {
       if (this.room < all) { this.room = Math.ceil(all * 1.5); this.data = new Float32Array(this.room * 8); }
       active.sort((a, b) => a.level - b.level);
-      let at = 0; for (let i = 0, L = active.length; i < L; i++) { const g = active[i]; this.data.set(g.a.subarray(0, g.n * 8), at * 8); g.at = at; at += g.n; }
-      gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, all * 8), gl.STREAM_DRAW); gl.useProgram(p.p); if (light) gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform2f(p.u.uSwap, how === 0 ? swap0 : 1e8, how === 0 ? swap1 : 2e8); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.leaf); if (p.u.uFaces) { gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.faces); } gl.activeTexture(gl.TEXTURE0);
-      for (let i = 0, L = active.length; i < L; i++) { const g = active[i], f = g.form; if (p.u.uForm) gl.uniform2f(p.u.uForm, f.layer, f.reach / f.W); if (p.u.uGreen) { gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]); } gl.uniform4f(p.u.uTwigs, f.twigs, LEAST, share, size); gl.uniform1f(p.u.uHalf, f.W); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, g.at * 32); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, g.at * 32 + 16); gl.drawElementsInstanced(gl.TRIANGLES, f.wood + g.most * 6, gl.UNSIGNED_INT, f.first * 4, g.n); g.n = 0; this.s.stats.draws++; }
+      const data = this.data;
+      let at = 0; for (let i = 0, L = active.length; i < L; i++) { const g = active[i], ga = g.a, gn = g.n * 8; g.at = at; for (let k = 0, d0 = at * 8; k < gn; k++) data[d0 + k] = ga[k]; at += g.n; }
+      const slot = this._placeRing[this._placeSlot = (this._placeSlot + 1) & 15], bytes = all * 32;
+      gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.buf);
+      if (bytes > slot.cap) { slot.cap = Math.max(4096, 1 << (32 - Math.clz32(bytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.cap, gl.STREAM_DRAW); }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, all * 8);
+      gl.useProgram(p.p); if (light) gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform2f(p.u.uSwap, how === 0 ? swap0 : 1e8, how === 0 ? swap1 : 2e8); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.leaf); if (p.u.uFaces) { gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.faces); } gl.activeTexture(gl.TEXTURE0);
+      for (let i = 0, L = active.length; i < L; i++) { const g = active[i], f = g.form; if (p.u.uForm) gl.uniform2f(p.u.uForm, f.layer, f.rw); if (p.u.uGreen) { gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]); } gl.uniform4f(p.u.uTwigs, f.twigs, LEAST, share, size); gl.uniform1f(p.u.uHalf, f.W); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, g.at * 32); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, g.at * 32 + 16); gl.drawElementsInstanced(gl.TRIANGLES, f.wood + g.most * 6, gl.UNSIGNED_INT, f.first * 4, g.n); g.n = 0; this.s.stats.draws++; }
     }
-    if (away) { const q = p.far; gl.bindVertexArray(this.farVao); gl.bindBuffer(gl.ARRAY_BUFFER, this.farAt); gl.bufferData(gl.ARRAY_BUFFER, F.subarray(0, away * 8), gl.STREAM_DRAW); gl.useProgram(q.p); if (q.u.uSwap) gl.uniform2f(q.u.uSwap, under0, this.under[1]); if (light) gl.uniformMatrix4fv(q.u.uLight, false, light); if (toward) { const l = Math.hypot(toward[0], toward[2]) || 1; gl.uniform4f(q.u.uToward, toward[0] / l, toward[2] / l, 0, 1); } gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.faces); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.sides); gl.activeTexture(gl.TEXTURE0); gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, away); this.s.stats.draws++; }
+    if (away) {
+      const q = p.far, slot = this._farRing[this._farSlot = (this._farSlot + 1) & 15], bytes = away * 32;
+      gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.buf);
+      if (bytes > slot.cap) { slot.cap = Math.max(8192, 1 << (32 - Math.clz32(bytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.cap, gl.STREAM_DRAW); }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, F, 0, away * 8);
+      gl.useProgram(q.p); if (q.u.uSwap) gl.uniform2f(q.u.uSwap, under0, this.under[1]); if (light) gl.uniformMatrix4fv(q.u.uLight, false, light); if (toward) { const l = Math.hypot(toward[0], toward[2]) || 1; gl.uniform4f(q.u.uToward, toward[0] / l, toward[2] / l, 0, 1); } gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.faces); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.sides); gl.activeTexture(gl.TEXTURE0); gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, away); this.s.stats.draws++;
+    }
     gl.bindVertexArray(null);
   }
 }
