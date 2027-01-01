@@ -608,6 +608,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   } else {
     // Drop quickly when grip falls (wet hydroplaning, cold tyres, wear), recover gradually
     f64 alpha_g = (grip_inst < st.grip_est) ? 0.12 : 0.025;
+    // Do not stamp on the brakes halfway across a pool. Estimate the
+    // braking grip over several car lengths, not the worst single wheel.
+    if (sim_weather.pools > 0 && v > 32 && grip_inst < st.grip_est) alpha_g = 0.032;
     st.grip_est = mix(st.grip_est, grip_inst, alpha_g);
   }
 
@@ -723,6 +726,22 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     sample_race_line(rs + clamp(v * 2.0, 50.0, 120.0), st.seg, tx_sp, ty_sp, k_sp, vp_sp, cp);
     f64 straight_w = clamp(1.0 - max(abs(kappa_now), abs(k_sp)) * 200.0, 0.0, 1.0);
     f64 race_spread = (n_rivals > 0) ? (st.style_side * 1.9 * straight_w) : (0.0);
+    if (sim_weather.pools > 0.4 && straight_w > 0 && v > 18) {
+      // Look a second down the straight. Traffic and grid orders below
+      // always take precedence over this small change of line.
+      if ((st.tick & 7) == 0) {
+        const int ahead = (st.seg + int(v * g_trk.n / g_trk.length_race)) % g_trk.n;
+        const auto &p = g_trk.p[ahead];
+        auto water = [&](f64 d) { return sim_depth(p.rx + p.nx*d, -p.ry - p.ny*d, p.d_opt + d); };
+        f64 here = water(race_spread), shift = 0;
+        if (here > 2.0) {
+          f64 l = water(race_spread + 1), r = water(race_spread - 1);
+          if (min(l, r) + 0.5 < here) shift = l < r ? 1 : -1;
+        }
+        st.water_side = mix(st.water_side, shift, 0.28);
+      }
+      race_spread += st.water_side * straight_w;
+    }
     desired_side = clamp(wander + race_spread, -passLimR, passLimL);
 
     // Hold grid column cleanly during standing-start acceleration sprint so staggered rows never cut into adjacent column
@@ -939,6 +958,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         bool launch_accel = (st.launch_timer < 6.0 && nk.ax > -1.5 && abs(kappa_now) < 0.004 && nk.speed > 1.0);
         f64 t1_extra = (!launch_accel && st.launch_timer < 16.0) ? 3.2 : 0.0;
         f64 d_buf = launch_accel ? (1.5 + 0.12 * v) : (2.4 + 0.20 * v + t1_extra);
+        if (!launch_accel) d_buf += 0.16 * wet_now * v;
         f64 gap = max(0.0, nk.s_loc - 0.5 * (my_len + nk.o_len) - d_buf);
         f64 v_allow = sqrt(max(0.0, v_ahead_eff * v_ahead_eff + 2.0 * a_safe_base * gap));
         if (nk.s_loc < 0.5 * (my_len + nk.o_len) + (launch_accel ? 1.5 : 2.5) && in_cur_lane) {
@@ -1030,7 +1050,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 grip_speed_fac = sqrt(clamp(st.grip_est, 0.14, 1.06));
   // Extra hydroplaning caution in standing water (especially on slicks / low grip)
   if (wet_now > 0.25) {
-    grip_speed_fac *= (1.0 - 0.055 * wet_now);
+    grip_speed_fac *= (1.0 - 0.033 * wet_now - 0.023 * smooth(0.7, 0.9, wet_now));
     if (st.grip_est < 0.55) grip_speed_fac *= clamp(0.84 + 0.28 * st.grip_est, 0.85, 1.0);
   }
   // Account for extra race fuel mass, dirty-air downforce loss (draught), and tighter off-line corner radius
@@ -1056,6 +1076,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 az_now = G_ACC + k_df_live * v * v;
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
+  if (wet_now > 0) a_brk_eff *= 1 - 0.08 * wet_now;
   f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
   f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);
   f64 a_dec_look = 0.0;
@@ -1160,7 +1181,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
     // During straight standing launch, allow peak Pacejka longitudinal slip (~0.15); everywhere else keep strict 0.095
     bool straight_launch = (st.launch_timer < 8.0 && abs(kappa_now) < 0.004 && abs(steer_cmd) < 0.25 && abs(c.accel.y) < 3.0 && c.off_road < 0.5);
-    f64 slip_thr = straight_launch ? mix(0.125, 0.160, skill) : 0.095;
+    f64 slip_thr = straight_launch ? mix(0.125, 0.160, skill) : 0.095 - 0.023 * wet_now;
     if (max_slip > slip_thr) {
       f64 slip_gain = straight_launch ? 4.2 : 5.5;
       f64 slip_cap = straight_launch ? 0.72 : 0.94;
