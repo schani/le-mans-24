@@ -190,8 +190,8 @@ static void init_common_gt(CarSpec &s) {
   s.steer_c = 160.0;
   s.steer_inertia = 0.06;
 
-  s.aero_cy_beta = -0.35;
-  s.aero_cn_beta = -0.05;
+  s.aero_cy_beta = (sim_weather.style > 0.0) ? -0.35 : 0.55; // total dCy/dbeta = Cd + 2*cy_beta ~ 1.58/rad (Howell & Garry fastback)
+  s.aero_cn_beta = (sim_weather.style > 0.0) ? -0.05 : -0.04; // rear wing endplates keep lateral CP slightly behind CG (weathercock stability)
   s.aero_yaw_df_loss = 0.60;
   s.aero_roll_df_loss = 0.40;
   s.aero_yaw_drag_gain = 0.35;
@@ -270,6 +270,10 @@ static void init_common_proto(CarSpec &s, bool carbon_brakes) {
   s.ackermann = 0.15;
   s.caster = 5.5 * (PI / 180.0);
   s.steer_k = 12000.0;
+  if (sim_weather.style == 0.0) {
+    s.aero_cy_beta = 0.90;  // long sidepods / rear wing endplates -> larger side-force slope
+    s.aero_cn_beta = -0.05; // rear wing/tail vertical area -> mild weathercock stability
+  }
   s.shift_type = SHIFT_SEQUENTIAL;
   s.shift_cut_time = 0.065;
   s.shift_engage_time = 0.025;
@@ -331,11 +335,11 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
   s.cg_z = 0.440;
   s.inertia_sprung = {410.0, 1520.0, 1740.0};
 
-  // Aero: trim 0 = Le Mans low drag (Cd 0.455, Cl 0.58, ~292 km/h), trim 1 = Suzuka high DF (Cd 0.485, Cl 0.98, ~285 km/h)
+  // Aero: trim 0 = Le Mans low drag (Cd 0.455, Cl 0.58, ~292 km/h), trim 1 = Suzuka high DF (Cd 0.485, Cl 0.80 real ~305 kg @ 200 km/h)
   s.aero_area = 2.02;
   s.aero_drag_z = 0.52;
   f64 cd0 = mix(0.455, 0.485, trim);
-  f64 cl_tot = mix(0.58, 0.98, trim);
+  f64 cl_tot = mix(0.58, sim_weather.style > 0.0 ? 0.98 : 0.80, trim);
   f64 bal_f = mix(0.40, 0.43, trim);
   build_aero_map(s, cl_tot * bal_f, cl_tot * (1.0 - bal_f), cd0, 0.25, 1.25, 0.028, 0.075, 0.090);
 
@@ -765,6 +769,7 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
 
   s.tan_caster = tan(s.caster);
   s.sin_kpi = sin(s.kpi);
+  s.aero_side_z = s.cg_z + 0.14;
   default_fuel = s.fuel_cap;
   def.loaded = 1;
   return true;

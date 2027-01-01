@@ -65,7 +65,7 @@ struct CarSpec {
   f64 steer_k, steer_c, steer_inertia;
 
   // Aerodynamics: 4x4 ride-height maps over hf_grid x hr_grid
-  f64 aero_area, aero_drag_z;
+  f64 aero_area, aero_drag_z, aero_side_z;
   f64 aero_hf[4], aero_hr[4];
   f64 aero_clf[16], aero_clr[16], aero_cd[16];
   f64 aero_cy_beta, aero_cn_beta;
@@ -124,6 +124,11 @@ struct CarState {
 
   f64 brake_temp[WHEELS], brake_torque[WHEELS], brake_work[WHEELS];
   f64 draught, wake_drag, wake_df_f, wake_df_r;
+  V3  wind_w;            // local wind + spatial/temporal gusts in world frame [m/s]
+  f64 wake_fy, wake_fz, wake_mz; // extra body-frame wake side-push, buffeting & passing wave
+  f64 wake_vx_def, wake_vy_def;  // wake air velocity shift for air_speed / air_side [m/s]
+  f64 cool_air;          // cooling airflow factor [0.55..1.0], lowered in dirty air
+  f64 air_speed, air_side; // exported onset airspeed along car and from left [m/s]
   f64 df_front, df_rear, drag_force, h_front, h_rear;
   f64 hit, scrape;
   V3  accel_cg, prev_vel_cg;
@@ -162,7 +167,7 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
 // car.cpp
 void car_mass_update(const CarSpec &s, CarState &c, bool shift_pose);
 void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading, f64 speed);
-void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[]);
+void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int step_count);
 void car_step_forces(const CarDef &def, CarState &c, const SimInput &in, f64 h);
 void car_step_pos(const CarDef &def, CarState &c, f64 h);
 void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBody &b);

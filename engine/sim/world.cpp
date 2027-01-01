@@ -161,7 +161,7 @@ OUTSIDE(void, sim_step)() {
     drive_controls(defs[i].spec, c, world.inputs[i], STEP);
   }
 
-  car_wake(defs, world.car, world.inputs);
+  car_wake(defs, world.car, world.inputs, world.step_count);
 
   // 2. Inner steps (default 8 -> 960 Hz)
   SimBody bodies[CARS];
