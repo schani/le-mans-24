@@ -1,6 +1,7 @@
 // Water carried by the air. Only a wet race needs these programs, or the extra target.
 import { HEAD, FRAME, COMMON, SCREEN } from './glsl.js';
 import { FINAL_FS, SKY_FS, BACK_VS, BACK_FS, ENV_FS, MIRROR_SKY_FS } from './shaders.js';
+import { VOLUME } from './surround.js';
 import { depth } from './weather.js';
 import { curve } from './wear.js';
 const F = HEAD + FRAME + COMMON, QUAD = 'vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; }\n';
@@ -56,14 +57,14 @@ export class Air {
     for (const [name,vs,fs] of [['sky',SCREEN,VEIL], ['back',BACK_VS,STORM], ['env',SCREEN,cloudy(ENV_FS)], ['mirrorSky',SCREEN,cloudy(MIRROR_SKY_FS)]]) {
       this.dry[name] = s.p[name]; this.wet[name] = s.program(vs,fs,units);
     }
-    this.arc = s.program(FORK, ARC);
+    this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER);
     this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s);
     this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); this.data = new Float32Array(4096 * 12);
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
     gl.bindVertexArray(null);
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; }
+  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -104,6 +105,11 @@ export class Air {
   wakes(W, cam, player) {
     const s = this.s, t = s.time, dt = t-this.time, wx = s.wx, [ex,ey,ez] = cam.eye, [wx0,wz] = wx.wind;
     if (this.track !== s.track || dt < 0 || dt > 0.35) { this.trails = []; this.track = s.track; this.line = s.track.lineAir && curve(s.track.lineAir); }
+    const step = Math.max(0,Math.min(0.1,dt));
+    for (let i=0;i<3;i++) {
+      this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?14:26);
+      this.motion[i] += ((s.lastEye?.v?.[i] ?? 0)-this.motion[i])*(s.leapt?1:1-Math.exp(-step*23));
+    }
     this.time = t; this.n = this.hit = 0; if (!W) return;
     const U = new Uint32Array(W.buffer,W.byteOffset,W.length);
     for (let j = 0, q = 4; j < U[0] && q+24 <= W.length; j++, q+=24) {
@@ -139,6 +145,14 @@ export class Air {
         if (dist>210 || (X-ex)*cam.ahead[0]+(Z-ez)*cam.ahead[2]<-r) continue;
         this.puff(X,p.y+0.75+p.speed*(0.5+age*0.65),Z,r,r*0.81,a*0.49*sat((210-dist)/60)*(1-chase*0.95),0,j+p.t%17,age);
       }
+    }
+  }
+  drops(cam) {
+    const {gl,wx}=this.s, p=this.fall;
+    if (wx.rain>0.001) {
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(p.p);
+      gl.uniform3fv(p.u.uMove,this.motion); gl.uniform3fv(p.u.uTravel,this.travel);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,6900); gl.disable(gl.BLEND);
     }
   }
   draw(pic,cam,player) {
@@ -224,3 +238,61 @@ const VEIL = SKY_FS.replace('uniform float uSunY', 'uniform float uCover, uSunY'
   float k = mix(0.22,0.89,smoothstep(0.04,0.7,d.y));
   o.rgb = mix(o.rgb,vec3(0.89,0.95,1.04)*white*k,uCover);
 }`);
+
+// The falling field repeats in world space. Its cross-section is the length
+// of a short exposure of a drop travelling relative to the camera.
+const FALL = F + VOLUME + QUAD + `
+uniform sampler2D uNear; uniform vec3 uMove, uTravel;
+out vec2 v; flat out vec4 info;
+void main() {
+  v = corner(); gl_Position = vec4(2,2,2,1); info = vec4(0);
+  float id = float(gl_InstanceID), a = hash12(vec2(id,7)), b = hash12(vec2(id,31)), c = hash12(vec2(id,83));
+  vec3 p; float life = 0.0, k; vec2 delta;
+  if (id < 5300.0) {
+    vec3 box = vec3(26,14,26);
+    p = mod(vec3(a,b,c)*box+uTravel-uEye.xyz+0.5*box,box)-0.5*box;
+    float d = length(p);
+    k = smoothstep(0.5,2.1,d)*(1.0-smoothstep(7.0,13.0,d))*(1.0-smoothstep(5.5,7.0,abs(p.y)));
+    if (k < 0.001) return;
+    vec3 e = mat3(uView)*p, speed = mat3(uView)*(vec3(uWind.x,-9.3,uWind.y)-uMove);
+    if (e.z<0.4) return;
+    vec2 path = (speed.xy-speed.z*e.xy/e.z)*uProj.xy*uSize.xy;
+    vec2 n = normalize(path+0.0001);
+    delta = v.y*path*(0.002+0.0015*c) + v.x*vec2(-n.y,n.x)*max(e.z*1.28,3.7)*uSize.y/1080.0;
+    k *= (0.09+0.21*a)*(1.0-smoothstep(75.0,175.0,length(path)*0.003/e.z));
+  } else {
+    // Impact sites are sampled on the visible surface, including car roofs
+    // and barriers. Move them outwards during the short life of the crown.
+    float t = uEye.w*9.0+c; life = fract(t);
+    vec2 uv = fract(vec2(a,b)+floor(t)*vec2(0.382,0.618));
+    float z = uProj.z/max(1e-7,NEAR(textureLod(uNear,uv,0.0)).r);
+    if (z > 26.0 || z < 0.7) return;
+    vec3 ray = vec3((uv*2.0-1.0)/uProj.xy,1);
+    vec3 speed = mat3(uView)*uMove;
+    uv -= (speed.xy-speed.z*ray.xy)*uProj.xy*(life*0.05556/z);
+    z = uProj.z/max(1e-7,NEAR(textureLod(uNear,uv,0.0)).r);
+    if (z > 26.0 || z < 0.7) return;
+    p = transpose(mat3(uView))*vec3((uv*2.0-1.0)/uProj.xy,1)*z;
+    k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.45;
+    delta = vec2(v.x*(0.014+life*0.041),(v.y+0.6)*life*(1.0-life)*0.13)*uProj.xy*uSize.xy;
+  }
+  vec3 e = mat3(uView)*p, cellAt = cell(p);
+  float open = skyShare(textureLod(uVolumeMap,cellAt,0.0),vec3(0,1,0));
+  float lamp = lum(textureLod(uLampMap,cellAt,0.0).rgb)*uMisc.x;
+  k *= smoothstep(0.12,0.64,open)*uRain.x;
+  info = vec4(e.z,k,life,clamp(lamp,0.0,1.0));
+  gl_Position = vec4(e.xy*uProj.xy+delta*uSize.zw,0.0,e.z);
+}`;
+const WATER = F + `uniform sampler2D uPicture, uNear; in vec2 v; flat in vec4 info; out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy*uSize.zw*uMisc.w;
+  float z = uProj.z/max(1e-7,NEAR(texture(uNear,uv)).r), a;
+  if (info.z == 0.0) a = (1.0-abs(v.x))*(1.0-v.y*v.y)*smoothstep(-0.1,0.1,z-info.x);
+  else {
+    float r = abs(v.x), arc = -0.48+0.99*r*r+0.21*cos(v.x*13.0+info.z);
+    a = (1.0-smoothstep(0.05,0.45,abs(v.y-arc)))*(1.0-r*r*r);
+  }
+  vec3 behind = texture(uPicture,uv).rgb;
+  float light = 0.7+0.95*lum(behind)+info.w-0.5*uHaze.w;
+  o = vec4(mix(vec3(0.79,0.87,0.96),vec3(1.0),info.w), a*info.y*light);
+}`;
