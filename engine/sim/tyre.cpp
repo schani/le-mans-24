@@ -463,7 +463,12 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 vr = abs(vx) / 83.333;      // MF 6.1 high-speed reference velocity (300 km/h)
   const f64 crr_tyre = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * st.cache_rr_p;
-  const f64 crr = crr_tyre + drag_g + (spray > 0 ? spray / fz : 0);
+  // On wet loose ground full sinkage drag can exceed even the driven
+  // axle's static traction. Let a stranded car crawl out in first gear.
+  f64 rolling = drag_g;
+  if (sim_weather.wet > 0 && dom_surf >= GRASS && abs(vx) < 6)
+    rolling *= mix(0.22, 1.0, smooth(0, 6, abs(vx)));
+  const f64 crr = crr_tyre + rolling + (spray > 0 ? spray / fz : 0);
   const f64 th_rr = tanh(v_rim / 0.15);
   const f64 my = -r_l * fz * crr * th_rr;
   const f64 dmy_dw = -r_l * r_e * fz * crr * (1.0 - th_rr * th_rr) / 0.15;
