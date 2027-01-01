@@ -117,7 +117,7 @@ struct CarState {
   f64 shaft_twist[WHEELS];
   f64 diff_omega[2];     // 0 front diff, 1 rear diff
   int gear, target_gear, shift_phase, shift_dir; // shift_phase: 0 idle, 1 cut/disengage, 2 engage; shift_dir: +1 up, -1 down
-  f64 shift_timer, prev_input_gear, auto_shift_cd;
+  f64 shift_timer, prev_input_gear, auto_shift_cd, over_rev, last_shift;
   f64 throttle_eff, engine_torque, limiter_cut, stalled;
   f64 abs_act, tc_act;
 

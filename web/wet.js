@@ -188,6 +188,7 @@ class Water {
   }
   // the mirror images for the last pass, which the spray covers too (air.js)
   show() { const { gl } = this.s; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.image); gl.activeTexture(gl.TEXTURE0); }
+  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); gl.deleteTexture(this.smear); this.image = this.smear = null; } this.a = this.b = 0; this.cars.idle(); this.wakes.idle(); }
 }
 
 // Tracks in water last seconds. Keep short wheel paths in world coordinates and
@@ -210,16 +211,19 @@ void main() {
 }`;
 class Wakes {
   constructor(s) {
-    const { gl } = s;
-    this.p = s.program(WAKE, RIDGE); this.map = s.make(gl.TEXTURE_2D, gl.RG8, 512, 512);
+    this.s = s; const { gl } = s;
+    this.p = s.program(WAKE, RIDGE); this.map = null;
     this.data = new Float32Array(COUNT*5); this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer();
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
     for (let i = 0; i < 2; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, i ? 1 : 4, gl.FLOAT, false, 20, i*16); gl.vertexAttribDivisor(i, 1); }
     gl.bindVertexArray(null);
   }
+  idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.n = this.next = 0; this.last = []; this.wheels = null; }
   draw(s) {
+    this.s = s;
     const { gl, time, marks: { wheels }, eye } = s;
+    this.map ??= s.make(gl.TEXTURE_2D, gl.RG8, 512, 512);
     if (this.wheels !== wheels || time < this.time || time - this.time > 0.5) { this.wheels = wheels; this.n = this.next = 0; this.last = []; }
     this.time = time;
     let changed = false;

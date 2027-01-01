@@ -5,7 +5,22 @@ import { VOLUME } from './surround.js';
 import { depth } from './weather.js';
 import { curve } from './wear.js';
 const F = HEAD + FRAME + COMMON, QUAD = 'vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; }\n';
-const SPRAY = F + SHADOW + QUAD + `
+// The light of a cloud of drops at p: the sky, the sun behind it, the lamps
+// beside the track, and what
+// the headlamps lose on their way into it and back. The sum is compressed,
+// not each overlapping lamp.
+const LIT = VOLUME + `
+vec3 lit(vec3 p) {
+  vec3 scatter = vec3(0);
+  for (int i = 0; i < int(uLamps.x); i++) {
+    vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
+    float beam = smoothstep(0.937, 0.997, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
+    scatter += uLamp[i*3+2].rgb*(0.008*beam*uMisc.x*exp(-0.040*(sqrt(m)+length(p)))/(14.0+m));
+  }
+  return (uSky.rgb * (0.56 + 1.35*uHaze.w) + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x
+    + textureLod(uLampMap, cell(p), 0.0).rgb * (uMisc.x * uHaze.w * 0.8) + scatter/(1.0+2.5*lum(scatter));
+}`;
+const SPRAY = F + SHADOW + QUAD + LIT + `
 layout(location=0) in vec4 aAt; layout(location=1) in vec4 aSize; layout(location=2) in vec4 aFlow;
 out vec2 v; flat out vec4 mist, detail;
 void main() {
@@ -14,26 +29,39 @@ void main() {
   r.y += r.x*aFlow.w;
   r.x *= 1.0+abs(aFlow.z);
   gl_Position = vec4((e.xy + r) * uProj.xy, 0.0, e.z);
-  vec3 c = (uSky.rgb * 0.56 + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x;
-  // Scattered headlamp light loses energy on its way into the spray and
-  // again on the way back. Compress the sum, not each overlapping lamp.
-  vec3 scatter = vec3(0);
-  for (int i = 0; i < int(uLamps.x); i++) {
-    vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
-    float beam = smoothstep(0.937, 0.997, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
-    float distanceToLamp = sqrt(m);
-    float loss = exp(-0.046*(distanceToLamp+length(p)));
-    scatter += uLamp[i*3+2].rgb*(0.0026*beam*uMisc.x*loss/(14.0+m));
-  }
-  c += scatter/(1.0+3.8*lum(scatter));
+  vec3 c = lit(p);
   float nearPath = 1.0-smoothstep(34.0,68.0,e.z);
-  float opacity = aSize.z*(1.0-0.36*nearPath*uHaze.w);
+  float opacity = aSize.z*(1.0-0.2*nearPath*uHaze.w);
   if (aSize.w < 0.0) {
     opacity *= sunlight(p,vec3(0,1,0))*smoothstep(0.0,0.045,uSun.y)*(1.0-uSun.w);
     c += uSunCol.rgb*uMisc.x*0.23;
   } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.19 + 0.84 * uHaze.w);
   mist = vec4(squeeze(c), opacity * smoothstep(0.65, 2.7, e.z));
   detail = vec4(aFlow.xy, e.z, 1.0 / aAt.w);
+}`;
+// What a tyre throws up: a sheet from the place where it leaves the road,
+// rising and spreading against the way the car goes, torn into streaks that
+// stay where they are on the track while the car drives out of them.
+const JET = F + LIT + `
+layout(location=0) in vec4 aFoot; layout(location=1) in vec4 aThrow; layout(location=2) in vec4 aTorn;
+out vec2 v; out float far; flat out vec4 mist, torn;
+void main() {
+  float y = float(gl_VertexID >> 1) / 6.0; v = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, y);
+  vec3 D = aThrow.xyz, p = aFoot.xyz - uEye.xyz + vec3(D.x*y, D.y*y*(2.0-y), D.z*y), c = cross(vec3(D.x, D.y*2.0*(1.0-y)+0.01, D.z), p);
+  p += c / max(1e-3, length(c)) * v.x * aFoot.w * (1.0 + aTorn.z * sqrt(y));
+  vec3 e = mat3(uView) * p; gl_Position = vec4(e.xy * uProj.xy, 0.0, e.z); far = e.z;
+  vec3 m = aFoot.xyz - uEye.xyz + D * vec3(0.4,0.6,0.4);
+  mist = vec4(squeeze(lit(m)*1.5), aThrow.w * smoothstep(0.5, 2.2, far)); torn = vec4(aTorn.xy, length(D), aTorn.w);
+}`;
+const SHEET = F + `
+in vec2 v; in float far; flat in vec4 mist, torn; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
+void main() {
+  float z = uProj.z / max(1e-7, NEAR(texture(uNear, gl_FragCoord.xy * uPixel)).r), y = v.y*torn.z;
+  vec2 q = vec2(v.x*torn.w + torn.x, (y + torn.y)*0.045);
+  float streak = texture(uNoise, q).r, fine = texture(uNoise, q*vec2(3.1,3.7) + 0.37).r;
+  float body = smoothstep(0.33, 0.74, 0.62*streak + 0.38*fine + 0.27*(1.0-v.y) - 0.34*v.x*v.x);
+  float a = body * (1.0 - v.x*v.x) * smoothstep(0.0,0.05,v.y) * pow(1.0-v.y, 1.15) * smoothstep(-0.1,0.5,z-far);
+  o = vec4(mist.rgb * (0.86 + 0.34*fine), min(0.93, mist.a * a));
 }`;
 const CLOUD = F + `
 in vec2 v; flat in vec4 mist, detail; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
@@ -44,7 +72,7 @@ void main() {
   float eddy = texture(uNoise,v*0.72-detail.yx*0.64).r;
   float density = 0.68*n+0.32*eddy;
   float a = clamp(0.85-dot(v,v)+(density-0.5)*0.79,0.0,1.0);
-  o = vec4(mist.rgb*(0.81+0.32*density+0.08*a), min(0.94,mist.a*a*soft*(0.16+1.5*density)));
+  o = vec4(mist.rgb*(0.88+0.36*density+0.08*a), min(0.94,mist.a*a*soft*(0.16+1.5*density)));
 }`;
 // Leave some contrast on the near road even inside several overlapping wakes.
 const THROUGH = `uniform sampler2D uSpray;
@@ -82,16 +110,20 @@ export class Air {
     }
     if (s.crowd) this.crowd = [s.crowd.p, s.crowd.wet()];
     this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER); this.lens = s.program(GLASS,LENS,{uSpray:0});
-    this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s);
-    this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); this.data = new Float32Array(4096 * 12);
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
+    this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s); this.sheet = s.program(JET, SHEET, { uNoise: 28 }); this.jets = new Float32Array(600 * 12);
+    this.data = new Float32Array(4096 * 12);
+    [this.vao, this.buffer, this.fans, this.thrown] = [0,1].flatMap(() => {
+      const v = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
+      return [v,b];
+    });
     gl.bindVertexArray(null);
     // Forecast changes after Scene.prepare(). In particular the sky has no
     // per-draw uniforms until the first strike, but needs its samplers now.
     if (!defer) s.finishPrograms();
   }
   start(wet) { if (!wet) { if (!this.dry.final) { const d = this.s.dryPrograms(); for (const k of ['final', 'sky', 'back', 'env', 'mirrorSky']) this.dry[k] = d[k]; } if (this.crowd && !this.crowd[0]) this.crowd[0] = this.s.crowd.dry(); } if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.w = this.h = 0; this.trails = []; this.line = this.track = this.nearest = null; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -130,6 +162,11 @@ export class Air {
     f[i] = x; f[i+1] = y; f[i+2] = z; f[i+3] = 1.6*w; f[i+4] = w; f[i+5] = h; f[i+6] = a; f[i+7] = red;
     f[i+8] = seed+age*0.07; f[i+9] = seed*1.53-age*0.14; f[i+10]=stretch; f[i+11]=tilt; this.n += 12;
   }
+  jet(x,y,z,w,dx,dy,dz,a,seed,gone,spread,grain) {
+    const i = this.k, f = this.jets; if (i >= f.length || a < 0.01) return;
+    f[i] = x; f[i+1] = y; f[i+2] = z; f[i+3] = w; f[i+4] = dx; f[i+5] = dy; f[i+6] = dz; f[i+7] = a;
+    f[i+8] = seed; f[i+9] = gone; f[i+10] = spread; f[i+11] = grain; this.k += 12;
+  }
   // Wisps follow the sunny patches on the driven strip, even in a still
   // with no wheel records. Keep their centres fixed as the camera turns.
   steam(cam, wx, t) {
@@ -153,15 +190,15 @@ export class Air {
       this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?28:52);
       this.motion[i] += ((s.lastEye?.v?.[i] ?? 0)-this.motion[i])*(s.leapt?1:1-Math.exp(-step*23));
     }
-    this.dt=step; this.time = t; this.n = this.hit = 0; this.steam(cam,wx,t); if (!W) return;
+    this.dt=step; this.time = t; this.n = this.k = this.hit = 0; this.steam(cam,wx,t); if (!W) return;
     const U = new Uint32Array(W.buffer,W.byteOffset,W.length);
     for (let j = 0, q = 4; j < U[0] && q+24 <= W.length; j++, q+=24) {
       const ax = W[q+18], ay = W[q+20], az = -W[q+19], x = (W[q]+W[q+4]+W[q+8]+W[q+12])*0.25, y = (W[q+2]+W[q+6]+W[q+10]+W[q+14])*0.25, z = -(W[q+1]+W[q+5]+W[q+9]+W[q+13])*0.25;
-      const c = this.trails[j] ??= { x,y,z, v:0, path:[] }, d = Math.hypot(x-c.x,y-c.y,z-c.z);
-      c.x=x; c.y=y; c.z=z;
+      const c = this.trails[j] ??= { x,y,z, v:0, gone:0, path:[] }, d = Math.hypot(x-c.x,y-c.y,z-c.z);
+      c.x=x; c.y=y; c.z=z; c.gone = (c.gone+d)%(20/0.045);
       if (d > 130*dt+2) { c.path.length=0; c.v=0; c.index=null; continue; }
       if (dt > 0) c.v += (Math.min(105,d/dt)-c.v) * (1-Math.exp(-dt*12));
-      const far = Math.hypot(x-ex,z-ez), speed = sat((c.v-3)/42), own = Math.hypot(x-player[0],z-player[2]) < 2.4;
+      const far = Math.hypot(x-ex,z-ez), speed = 1-Math.exp(-Math.max(0,c.v-3)/19), own = Math.hypot(x-player[0],z-player[2]) < 2.4;
       const chase = own && !cam.inside ? sat((ax*cam.ahead[0]+az*cam.ahead[2])*2) : 0;
       const sideView = -(ax*cam.right[0]+az*cam.right[2]);
       let water = 0;
@@ -170,6 +207,15 @@ export class Air {
         const X=W[l], Y=W[l+2], Z=-W[l+1], width=W[q+16+(k>>1)], side=Math.sign((Z-z)*ax-(X-x)*az), rear=(X-x)*ax+(Z-z)*az < 0;
         const wet = depth(wx,X,Z,this.lane(c,X,Z)), a = speed * Math.min(1.4, Math.sqrt(wet)) * Math.min(1.4,width/0.32) * (g<=2 ? 1 : 0.25) * sat((260-far)/70);
         water += a*0.25;
+        if (far > 150) continue;
+        // Two sheets from a tyre that runs in the wake of another, three
+        // from one that cuts the water: back and up, and out to the sides.
+        const L=(1.1+4.6*speed)*(1-chase*0.42), H=(0.16+1.5*speed*speed)*(rear?1:0.55), near=a*sat((150-far)/50);
+        for (let m=0;m<3;m++) {
+          const out=side*[0.1,0.55,-0.16][m]*(rear?1:1.5)*L*0.5, up=H*[1.15,0.6,0.85][m], l=L*[1,0.72,0.86][m];
+          this.jet(X-ax*0.24,Y+0.03,Z-az*0.24,width*0.5,-ax*l-az*out,up-ay*l,-az*l+ax*out,near*[1.1,0.9,0.75][m]*(rear?1:0.7)*(1-chase*0.25),
+            (j*0.37+k*0.23+m*0.41)%1,c.gone,1.1+speed*1.6,0.16+0.05*m);
+        }
         if (far > 110) continue;
         for (let m=0;m<(rear?8:5);m++) {
           const b = 0.21*1.68**m, r = width*0.66+b*0.24, out = side*b*(rear ? 0.21 : 0.32);
@@ -184,7 +230,7 @@ export class Air {
         // crosswind only as it loses speed, before the detached wake takes over.
         for (let m=0;m<9;m++) {
           const b=0.34*1.61**m, u=b/(4+b), lift=speed*u, drift=b*b*0.00067;
-          const a=water*(0.64-0.32*u)*(1-chase*0.985);
+          const a=Math.min(1.15,water*(1.05-0.42*u))*(1-chase*0.97);
           this.puff(bx-ax*b+wx0*drift,by-ay*b+0.31+2.48*lift,bz-az*b+wz*drift,
             0.87+b*0.146,0.45+lift*1.14+b*0.058,a,0.22/(1+b*b),j+m*0.27,t*1.6,sideView*1.31,sideView*(0.46-0.48*u));
         }
@@ -196,7 +242,7 @@ export class Air {
         const a=p.water*sat((age-0.08)*4)*(1-age/2.6)**2, dist=Math.hypot(X-ex,Z-ez);
         if (!own) this.hit=Math.max(this.hit,a*sat(1-dist/r));
         if (dist>210 || (X-ex)*cam.ahead[0]+(Z-ez)*cam.ahead[2]<-r) continue;
-        this.puff(X,p.y+0.75+p.speed*(0.5+age*0.65),Z,r,r*0.63,a*0.19*sat((210-dist)/60)*(1-chase*0.99),0,j+p.t%17,age);
+        this.puff(X,p.y+0.75+p.speed*(0.5+age*0.65),Z,r,r*0.63,a*0.36*sat((210-dist)/60)*(1-chase*0.985),0,j+p.t%17,age);
       }
     }
   }
@@ -219,14 +265,16 @@ export class Air {
   draw(pic,cam,player) {
     const s=this.s, { gl }=s, T=gl.TEXTURE_2D, {w,h}=s.glow[0];
     this.wakes(pic.wheels,cam,player ?? cam.eye);
-    if (w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
+    if (!this.map || w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
     s.plain(); s.target(this.map); gl.viewport(0,0,w,h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (this.n) {
+    if (this.n || this.k) {
       gl.activeTexture(gl.TEXTURE0+28); gl.bindTexture(T,this.noise); gl.activeTexture(gl.TEXTURE0);
-      gl.useProgram(this.spray.p); gl.uniform2f(this.spray.u.uPixel,1/w,1/h);
-      gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer); gl.bufferData(gl.ARRAY_BUFFER,this.data,gl.STREAM_DRAW,0,this.n);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,this.n/12); gl.disable(gl.BLEND); gl.bindVertexArray(s.none);
+      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.data,this.n,4],[this.sheet,this.fans,this.thrown,this.jets,this.k,14]]) if (n) {
+        gl.useProgram(p.p); gl.uniform2f(p.u.uPixel,1/w,1/h); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+        gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW,0,n); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,points,n/12);
+      }
+      gl.disable(gl.BLEND); gl.bindVertexArray(s.none);
     }
     gl.bindTexture(T,this.map);
   }
