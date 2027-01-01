@@ -11,24 +11,30 @@ const F = HEAD + FRAME + COMMON, QUAD = 'vec2 corner() { return vec2(gl_VertexID
 // not each overlapping lamp.
 const LIT = VOLUME + `
 vec3 lit(vec3 p) {
+  float lp = length(p);
   vec3 scatter = vec3(0);
   for (int i = 0; i < int(uLamps.x); i++) {
     vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
-    float beam = smoothstep(0.937, 0.997, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
-    scatter += uLamp[i*3+2].rgb*(0.008*beam*uMisc.x*exp(-0.040*(sqrt(m)+length(p)))/(14.0+m));
+    float proj = dot(d, uLamp[i*3+1].xyz);
+    if (proj <= 0.0 || proj*proj <= 0.877*(0.01 + m)) continue;
+    float beam = smoothstep(0.937, 0.997, proj * inversesqrt(0.01 + m));
+    scatter += uLamp[i*3+2].rgb*(0.008*beam*uMisc.x*exp(-0.040*(sqrt(m)+lp))/(14.0+m));
   }
-  return (uSky.rgb * (0.56 + 1.35*uHaze.w) + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x
-    + textureLod(uLampMap, cell(p), 0.0).rgb * (uMisc.x * uHaze.w * 0.8) + scatter/(1.0+2.5*lum(scatter));
+  vec3 c = (uSky.rgb * (0.56 + 1.35*uHaze.w) + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(p / max(lp, 1e-4), uSun.xyz)), 6.0))) * uMisc.x + scatter/(1.0+2.5*lum(scatter));
+  if (uHaze.w > 0.0) c += textureLod(uLampMap, cell(p), 0.0).rgb * (uMisc.x * uHaze.w * 0.8);
+  return c;
 }`;
 const SPRAY = F + SHADOW + QUAD + LIT + `
 layout(location=0) in vec4 aAt; layout(location=1) in vec4 aSize; layout(location=2) in vec4 aFlow;
 out vec2 v; flat out vec4 mist, detail;
 void main() {
   vec3 p = aAt.xyz - uEye.xyz, e = mat3(uView) * p; v = corner();
+  if (e.z <= 0.65) { gl_Position = vec4(2,2,2,1); return; }
   vec2 r = v * aSize.xy;
   r.y += r.x*aFlow.w;
   r.x *= 1.0+abs(aFlow.z);
   gl_Position = vec4((e.xy + r) * uProj.xy, 0.0, e.z);
+  if (gl_VertexID < 2) return;
   vec3 c = lit(p);
   float nearPath = 1.0-smoothstep(34.0,68.0,e.z);
   float opacity = aSize.z*(1.0-0.2*nearPath*uHaze.w);
@@ -50,6 +56,7 @@ void main() {
   vec3 D = aThrow.xyz, p = aFoot.xyz - uEye.xyz + vec3(D.x*y, D.y*y*(2.0-y), D.z*y), c = cross(vec3(D.x, D.y*2.0*(1.0-y)+0.01, D.z), p);
   p += c / max(1e-3, length(c)) * v.x * aFoot.w * (1.0 + aTorn.z * sqrt(y));
   vec3 e = mat3(uView) * p; gl_Position = vec4(e.xy * uProj.xy, 0.0, e.z); far = e.z;
+  if (gl_VertexID < 2) return;
   vec3 m = aFoot.xyz - uEye.xyz + D * vec3(0.4,0.6,0.4);
   mist = vec4(squeeze(lit(m)*1.5), aThrow.w * smoothstep(0.5, 2.2, far)); torn = vec4(aTorn.xy, length(D), aTorn.w);
 }`;
@@ -98,6 +105,7 @@ function turbulence(s) {
   const t = s.make(T, gl.R8, n, n, { levels: 9 });
   gl.texSubImage2D(T, 0, 0, 0, n, n, gl.RED, gl.UNSIGNED_BYTE, Uint8Array.from(f, x => sat(0.5 + x * 0.69)*255));
   for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT);
+  gl.texParameteri(T, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
   gl.generateMipmap(T); return t;
 }
 export class Air {
@@ -110,8 +118,8 @@ export class Air {
     }
     if (s.crowd) this.crowd = [s.crowd.p, s.crowd.wet()];
     this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER); this.lens = s.program(GLASS,LENS,{uSpray:0});
-    this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s); this.sheet = s.program(JET, SHEET, { uNoise: 28 }); this.jets = new Float32Array(600 * 12);
-    this.data = new Float32Array(4096 * 12);
+    this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s); this.sheet = s.program(JET, SHEET, { uNoise: 28 }); this.jets = new Float32Array(600 * 12); this.jetsOut = new Float32Array(600 * 12);
+    this.data = new Float32Array(4096 * 12); this.out = new Float32Array(4096 * 12);
     [this.vao, this.buffer, this.fans, this.thrown] = [0,1].flatMap(() => {
       const v = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b);
       for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
@@ -262,14 +270,47 @@ export class Air {
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,360); gl.disable(gl.BLEND);
   }
   draw(pic,cam,player) {
-    const s=this.s, { gl }=s, T=gl.TEXTURE_2D, {w,h}=s.glow[0];
+    const s=this.s, { gl }=s, T=gl.TEXTURE_2D, w=Math.max(4,Math.ceil(s.w/6)), h=Math.max(4,Math.ceil(s.h/6));
     this.wakes(pic.wheels,cam,player ?? cam.eye);
     if (w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
+    let fn=0, jn=0;
+    const M=cam.M, [ex,ey,ez]=cam.eye, px=cam.px/s.aspect, py=cam.py;
+    const m0=M[0],m1=M[1],m2=M[2],m3=M[3],m4=M[4],m5=M[5],m6=M[6],m7=M[7],m8=M[8];
+    if (this.n) {
+      const f=this.data, O=this.out;
+      for (let i=0, n=this.n; i<n; i+=12) {
+        const dx=f[i]-ex, dy=f[i+1]-ey, dz=f[i+2]-ez, vz=m2*dx+m5*dy+m8*dz;
+        if (vz<=0.65) continue;
+        const vx=m0*dx+m3*dy+m6*dz, vy=m1*dx+m4*dy+m7*dz, iz=1/vz;
+        const sw=f[i+4], sh=f[i+5], rx=sw*(1+Math.abs(f[i+10]))*px*iz, ry=(sh+sw*Math.abs(f[i+11]))*py*iz;
+        if (Math.abs(vx*px*iz)-rx>1 || Math.abs(vy*py*iz)-ry>1) continue;
+        for (let q=0;q<12;q++) O[fn+q]=f[i+q];
+        fn+=12;
+      }
+    }
+    if (this.k) {
+      const f=this.jets, J=this.jetsOut;
+      for (let i=0, n=this.k; i<n; i+=12) {
+        const dx0=f[i]-ex, dy0=f[i+1]-ey, dz0=f[i+2]-ez;
+        const dx1=dx0+f[i+4], dy1=dy0+f[i+5], dz1=dz0+f[i+6];
+        const z0=m2*dx0+m5*dy0+m8*dz0, z1=m2*dx1+m5*dy1+m8*dz1;
+        if (z0<=0.5 && z1<=0.5) continue;
+        const rad=f[i+3]*(1+f[i+10]);
+        if (z0>0.5 && z1>0.5) {
+          const x0=(m0*dx0+m3*dy0+m6*dz0)*px, y0=(m1*dx0+m4*dy0+m7*dz0)*py;
+          const x1=(m0*dx1+m3*dy1+m6*dz1)*px, y1=(m1*dx1+m4*dy1+m7*dz1)*py;
+          const rx0=rad*px+z0, rx1=rad*px+z1, ry0=rad*py+z0, ry1=rad*py+z1;
+          if ((x0<-rx0 && x1<-rx1) || (x0>rx0 && x1>rx1) || (y0<-ry0 && y1<-ry1) || (y0>ry0 && y1>ry1)) continue;
+        }
+        for (let q=0;q<12;q++) J[jn+q]=f[i+q];
+        jn+=12;
+      }
+    }
     s.plain(); s.target(this.map); gl.viewport(0,0,w,h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (this.n || this.k) {
+    if (fn || jn) {
       gl.activeTexture(gl.TEXTURE0+28); gl.bindTexture(T,this.noise); gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.data,this.n,4],[this.sheet,this.fans,this.thrown,this.jets,this.k,14]]) if (n) {
+      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.out,fn,4],[this.sheet,this.fans,this.thrown,this.jetsOut,jn,14]]) if (n) {
         gl.useProgram(p.p); gl.uniform2f(p.u.uPixel,1/w,1/h); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
         gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW,0,n); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,points,n/12);
       }
