@@ -61,6 +61,7 @@ struct CarSpec {
   // Steering
   f64 steer_ratio, steer_max_wheel, ackermann;
   f64 caster, trail_offset, scrub_radius, kpi;
+  f64 tan_caster, sin_kpi;
   f64 steer_k, steer_c, steer_inertia;
 
   // Aerodynamics: 4x4 ride-height maps over hf_grid x hr_grid

@@ -762,6 +762,8 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     ax.hub_z0 = max(ax.tyre_rim + 0.01, ax.tyre_radius - rho0);
   }
 
+  s.tan_caster = tan(s.caster);
+  s.sin_kpi = sin(s.kpi);
   default_fuel = s.fuel_cap;
   def.loaded = 1;
   return true;

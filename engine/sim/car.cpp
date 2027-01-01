@@ -211,6 +211,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
   V3 hub_local[WHEELS];
   V3 wheel_axis_local[WHEELS];
+  f64 sin_steer[WHEELS];
   f64 mr_w[WHEELS], h_rc[WHEELS];
   f64 h_ground_rel[WHEELS];
 
@@ -240,10 +241,12 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     V3 r_hub_w = out(m, r_hub_b);
     V3 v_susp_b = {ax.recession1 * dz, side * ax.scrub1 * dz, dz};
 
-    SinCos sd = sincos(delta);
+    const SinCos2 sdg = sincos2(wasm_f64x2_make(delta, -side * gam));
+    const f64 sd_s = wasm_f64x2_extract_lane(sdg.s, 0), sd_c = wasm_f64x2_extract_lane(sdg.c, 0);
+    const f64 sg_s = wasm_f64x2_extract_lane(sdg.s, 1), sg_c = wasm_f64x2_extract_lane(sdg.c, 1);
+    sin_steer[i] = sd_s;
     // Negative camber leans top inward: rotation about wheel heading by -side*gam tilts +Y axis by +sin(-side*gam) in Z
-    SinCos sg = sincos(-side * gam);
-    V3 left_local = {-sd.s * sg.c, sd.c * sg.c, sg.s};
+    V3 left_local = {-sd_s * sg_c, sd_c * sg_c, sg_s};
     wheel_axis_local[i] = left_local;
 
     SimWheelIn win;
@@ -344,16 +347,18 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
   // 5. Steering compliance (implicit 1-DOF oscillator) + kingpin feedback torque
   f64 m_kp_tot = 0;
+  const f64 scrub_sin_kpi = s.scrub_radius * s.sin_kpi;
   for (int i = 0; i < 2; i++) {
     f64 side = (i == 0) ? 1.0 : -1.0;
     const SimWheelOut &wo = c.wout[i];
     if (!wo.touching) continue;
     f64 r_eff = wo.radius > 0.05 ? wo.radius : s.axle[0].tyre_radius;
-    f64 tm = r_eff * tan(s.caster) - s.trail_offset;
+    f64 tm = r_eff * s.tan_caster - s.trail_offset;
     f64 mkp = wo.mz - wo.fy * tm + side * wo.fx * s.scrub_radius
-            - wo.load * s.scrub_radius * sin(s.kpi) * sin(c.steer[i]);
+            - wo.load * s.scrub_radius * s.sin_kpi * sin_steer[i];
     m_kp_tot += mkp;
   }
+  (void)scrub_sin_kpi;
   f64 target_avg = clamp(inp.steer, -1.0, 1.0) * s.steer_max_wheel;
   c.steer_wheel = target_avg * s.steer_ratio;
   // Backward-Euler on I*d2d + c*dd + k*d = k*target + m_kp
@@ -380,15 +385,25 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   c.df_front = c.df_rear = c.drag_force = 0.0;
   if (V > 0.2) {
     f64 beta = atan2(-v_air_b.y, max(abs(v_air_b.x), 0.5));
-    f64 sin_b2 = sq(sin(beta));
+    const SinCos2 scb = sincos2(wasm_f64x2_make(beta, 2.0 * beta));
+    f64 sin_b2 = sq(wasm_f64x2_extract_lane(scb.s, 0));
+    f64 sin_2b = wasm_f64x2_extract_lane(scb.s, 1);
     f64 sin_phi2 = sq(clamp(m.y.z, -1.0, 1.0));
     f64 df_att = max(0.2, 1.0 - s.aero_yaw_df_loss * sin_b2 - s.aero_roll_df_loss * sin_phi2);
 
-    f64 clf = bilinear4(s.aero_hf, s.aero_hr, s.aero_clf, hf, hr) * df_att * c.wake_df_f;
-    f64 clr = bilinear4(s.aero_hf, s.aero_hr, s.aero_clr, hf, hr) * df_att * c.wake_df_r;
-    f64 cd  = (bilinear4(s.aero_hf, s.aero_hr, s.aero_cd,  hf, hr) + s.aero_yaw_drag_gain * sin_b2) * c.wake_drag;
-    f64 cy  = s.aero_cy_beta * sin(2.0 * beta);
-    f64 cn  = s.aero_cn_beta * sin(2.0 * beta);
+    int ix = 0, iy = 0;
+    if (hf >= s.aero_hf[2]) ix = 2; else if (hf >= s.aero_hf[1]) ix = 1;
+    if (hr >= s.aero_hr[2]) iy = 2; else if (hr >= s.aero_hr[1]) iy = 1;
+    const f64 tx = clamp((hf - s.aero_hf[ix]) / max(s.aero_hf[ix + 1] - s.aero_hf[ix], 1e-6), 0.0, 1.0);
+    const f64 ty = clamp((hr - s.aero_hr[iy]) / max(s.aero_hr[iy + 1] - s.aero_hr[iy], 1e-6), 0.0, 1.0);
+    const int i00 = iy * 4 + ix, i10 = (iy + 1) * 4 + ix;
+    auto bl4 = [&](const f64 v[16]) { return mix(mix(v[i00], v[i00 + 1], tx), mix(v[i10], v[i10 + 1], tx), ty); };
+
+    f64 clf = bl4(s.aero_clf) * df_att * c.wake_df_f;
+    f64 clr = bl4(s.aero_clr) * df_att * c.wake_df_r;
+    f64 cd  = (bl4(s.aero_cd) + s.aero_yaw_drag_gain * sin_b2) * c.wake_drag;
+    f64 cy  = s.aero_cy_beta * sin_2b;
+    f64 cn  = s.aero_cn_beta * sin_2b;
 
     f64 qa = q_dyn * s.aero_area;
     f64 fd = qa * cd;

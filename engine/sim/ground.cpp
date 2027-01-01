@@ -441,12 +441,13 @@ static void build_road_smoothing(Track &t) {
 
 static void eval_patch(const RoadPatch &rp, f64 u, f64 v, f64 &z, f64 &gx, f64 &gy) {
   const f64 w = 1.0 - u - v;
-  z = w*w*w*rp.b300 + u*u*u*rp.b030 + v*v*v*rp.b003
+  const f64 w2 = w * w, u2 = u * u, v2 = v * v;
+  z = w2*w*rp.b300 + u2*u*rp.b030 + v2*v*rp.b003
     + 3*w*w*u*rp.b210 + 3*w*u*u*rp.b120 + 3*u*u*v*rp.b021
     + 3*u*v*v*rp.b012 + 3*v*v*w*rp.b102 + 3*v*w*w*rp.b201 + 6*w*u*v*rp.b111;
-  const f64 dw = 3*(w*w*rp.b300 + 2*w*u*rp.b210 + u*u*rp.b120 + 2*w*v*rp.b201 + v*v*rp.b102 + 2*u*v*rp.b111);
-  const f64 du = 3*(u*u*rp.b030 + 2*u*w*rp.b120 + w*w*rp.b210 + 2*u*v*rp.b021 + v*v*rp.b012 + 2*w*v*rp.b111);
-  const f64 dv = 3*(v*v*rp.b003 + 2*v*u*rp.b012 + u*u*rp.b021 + 2*v*w*rp.b102 + w*w*rp.b201 + 2*w*u*rp.b111);
+  const f64 dw = 3*(w2*rp.b300 + 2*w*u*rp.b210 + u2*rp.b120 + 2*w*v*rp.b201 + v2*rp.b102 + 2*u*v*rp.b111);
+  const f64 du = 3*(u2*rp.b030 + 2*u*w*rp.b120 + w2*rp.b210 + 2*u*v*rp.b021 + v2*rp.b012 + 2*w*v*rp.b111);
+  const f64 dv = 3*(v2*rp.b003 + 2*v*u*rp.b012 + u2*rp.b021 + 2*v*w*rp.b102 + w2*rp.b201 + 2*w*u*rp.b111);
   const f64 gu = du - dw, gv = dv - dw;
   gx = (gu * rp.dy2 - gv * rp.dy1) * rp.det_inv;
   gy = (-gu * rp.dx2 + gv * rp.dx1) * rp.det_inv;
@@ -833,7 +834,13 @@ static bool sim_line_proj(f64 x, f64 y, f64 z, int &segment, f64 &out_u, f64 &ou
 
   // Fast path: search small window around remembered segment
   if (segment >= 0 && segment < t.n_line) {
-    for (int d = -4; d <= 4; d++) test_idx((segment + d + t.n_line) % t.n_line);
+    const int n = t.n_line;
+    for (int d = -4; d <= 4; d++) {
+      int idx = segment + d;
+      if (idx < 0) idx += n;
+      else if (idx >= n) idx -= n;
+      test_idx(idx);
+    }
   }
   // Fallback: 3x3 cells in 16 m spatial grid (or full scan if far off track)
   if (best < 0 || best_d2 > 225.0) {
