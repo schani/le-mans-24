@@ -260,7 +260,7 @@ const pCarC = resC.sim.cars[resC.bridge.meta.find(m => m.isPlayer).slot];
 check(resC.bridge.meta.length === 6 && pCarC.speed > 10, 'practice', `cars=${resC.bridge.meta.length} speed=${(pCarC.speed * 3.6).toFixed(1)} km/h`);
 
 // The two feels of the new simulation: the same two tries in the middle of the main straight (hard on the brakes from 180 km/h; the stick to the side at 110 km/h, over before the car
-// reaches the edge) with the realistic and the arcade tyres. Arcade stops and turns far better, stays on the asphalt, and its replay is exact too (the hands remember more there)
+// reaches the edge) with the realistic and the arcade tyres. Arcade turns far better and stops as the original does (verify/simgears.mjs), stays on the asphalt, and its replay is exact too (the hands remember more there)
 {
   const feel = async arcade => {
     let side = 0, stop = 0, off = 0, green = 0, home = null;
@@ -280,7 +280,7 @@ check(resC.bridge.meta.length === 6 && pCarC.speed > 10, 'practice', `cars=${res
     return { side, stop, off, r };
   };
   const real = await feel(false), arc = await feel(true), g = x => `side ${x.side.toFixed(2)} g, brakes ${x.stop.toFixed(2)} g, ${x.off.toFixed(1)} m from the line`;
-  check(real.r.sim.weather.style === 0 && arc.r.sim.weather.style === 1 && real.off < 5 && arc.off < 5 && real.side > 0.9 && real.stop > 0.9 && arc.side > real.side * 1.2 && arc.stop > real.stop * 1.2, 'arcade-feel', `realistic: ${g(real)}; arcade: ${g(arc)}`);
+  check(real.r.sim.weather.style === 0 && arc.r.sim.weather.style === 1 && real.off < 5 && arc.off < 5 && real.side > 0.9 && real.stop > 0.9 && arc.side > real.side * 1.2 && arc.stop > real.stop && arc.stop < 2.3, 'arcade-feel', `realistic: ${g(real)}; arcade: ${g(arc)}`);
   const run = await runScenario({ iniText: ttIni + '# feel arcade\n', maxSteps: 420, driver: (step, k) => ({ steer: 0.5 * Math.sin((step * 4 + k) / 50), throttle: step % 90 < 70 ? 1 : 0, brake: step % 90 > 80 ? 0.7 : 0, device: step % 200 < 100 ? DEVICE.GAMEPAD : DEVICE.KEYBOARD }) });
   const br = run.bridge, e = run.e, live = fnv(br.sim.save()), rep = e.r32(br.race + 0xcc), gone = br.sim.cars[0].speed;
   e.w32(rep + 0xa0, 0); for (let i = 0, n = br.log.length; i < n; i++) br.step120(e, run.gamePtr, null);
