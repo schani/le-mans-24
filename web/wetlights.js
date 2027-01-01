@@ -44,51 +44,69 @@ export class Columns {
   constructor(s) {
     const { gl } = s;
     this.p = s.program(VS,FS);
-    this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer();
     this.data = new Float32Array(12*256);
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER,this.data.byteLength,gl.STREAM_DRAW);
-    for (let k=0;k<3;k++) {
-      gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k,1);
-      gl.vertexAttribPointer(k,4,gl.FLOAT,false,48,k*16);
-    }
+    this._ring = [0,1,2,3].map(() => {
+      const vao = gl.createVertexArray(), buf = gl.createBuffer();
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW);
+      for (let k=0;k<3;k++) {
+        gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k,1);
+        gl.vertexAttribPointer(k,4,gl.FLOAT,false,48,k*16);
+      }
+      return { vao, buf };
+    });
+    this._slot = 0;
     gl.bindVertexArray(null);
   }
   draw(s,cars,cam,moulds) {
     const { gl, lights, night } = s, { data, p } = this;
     if (!lights || !s.wx.film) return;
     let n = 0;
+    const camAhead = cam.ahead, camRight = cam.right, camEye = cam.eye, frames = s.wheels.frames;
     // Front lenses first, so the direct glow is one contiguous draw.
-    for (const head of [true,false]) {
-      for (const c of cars) {
-        if (c.d>155 || c.d<1 || dot(c.at,cam.ahead)<1) continue;
+    for (let hi = 0; hi < 2; hi++) {
+      const head = hi === 0;
+      for (let ci = 0, cl = cars.length; ci < cl; ci++) {
+        const c = cars[ci];
+        if (c.d>155 || c.d<1 || dot(c.at,camAhead)<1) continue;
         const facing = dot(c.ahead,c.at)/c.d*(head?-1:1);
         if (facing<0.22) continue;
-        const fr = s.wheels.frames?.get(c.id), index = moulds.get(c.id)-1;
+        const fr = frames?.get(c.id), index = moulds.get(c.id)-1;
         const l = head ? units[index]?.[1] : rear[index];
         const z = l ? (l[0]+(head?0:l[2]*0.65))*0.001 : 0.72;
         const y = l ? l[1]*0.001 : head ? 0.42 : 0.55;
         const x = head ? Math.min(2.05, (fr?.shape[1]??2.2)-0.12) : (fr?.shape[0]??-2.13)+0.055;
-        const floor = fr ? -fr.m[7]-dot(c.at,c.up) : 0;
+        const at = c.at, ah = c.ahead, up = c.up, rt = c.right;
+        const floor = fr ? -fr.m[7]-dot(at,up) : 0, yf = y + floor;
         const power = lights*Math.min(1,(155-c.d)/30,(facing-0.22)*2.4) * (head ? 0.62+night*1.45 : 0.08+night*0.24+1.4*(c.braking??0));
-        for (const sign of [-1,1]) {
-          const at = c.at.map((a,i)=>a+x*c.ahead[i]+(y+floor)*c.up[i]+sign*z*c.right[i]);
-          data.set([...at,y,...c.up,head?0.69:0.54,power,power*(head?0.9:0.036),power*(head?0.67:0.008),0.54],12*n++);
+        const hw = head ? 0.69 : 0.54, pg = power*(head?0.9:0.036), pb = power*(head?0.67:0.008);
+        const bx = at[0] + x*ah[0] + yf*up[0], by = at[1] + x*ah[1] + yf*up[1], bz = at[2] + x*ah[2] + yf*up[2];
+        for (let sign = -1; sign <= 1; sign += 2) {
+          const o = 12 * n++;
+          data[o] = bx + sign*z*rt[0]; data[o+1] = by + sign*z*rt[1]; data[o+2] = bz + sign*z*rt[2]; data[o+3] = y;
+          data[o+4] = up[0]; data[o+5] = up[1]; data[o+6] = up[2]; data[o+7] = hw;
+          data[o+8] = power; data[o+9] = pg; data[o+10] = pb; data[o+11] = 0.54;
         }
       }
       if (head) this.front = n;
     }
-    if (night>0) for (const l of s.track.lamps) {
-      if (n>=256) break;
-      const x=l.at[0]-cam.eye[0], y=l.at[1]-cam.eye[1], z=l.at[2]-cam.eye[2];
-      if (x*x+z*z>190*190 || y<0.4) continue;
-      const at=[x,y,z], d=dot(at,cam.ahead);
-      if (d<3 || Math.abs(dot(at,cam.right))>d*1.45) continue;
-      const k=night*Math.min(1,(190-Math.hypot(x,z))/35)*2.4;
-      data.set([x,y,z,y+1.5,0,1,0,1.4,k*l.colour[0],k*l.colour[1],k*l.colour[2],0],12*n++);
+    if (night>0) {
+      const lamps = s.track.lamps, ex = camEye[0], ey = camEye[1], ez = camEye[2];
+      for (let li = 0, ll = lamps.length; li < ll; li++) {
+        if (n>=256) break;
+        const l = lamps[li], x = l.at[0]-ex, y = l.at[1]-ey, z = l.at[2]-ez;
+        if (x*x+z*z>190*190 || y<0.4) continue;
+        const d = x*camAhead[0] + y*camAhead[1] + z*camAhead[2];
+        if (d<3 || Math.abs(x*camRight[0] + y*camRight[1] + z*camRight[2])>d*1.45) continue;
+        const k = night*Math.min(1,(190-Math.hypot(x,z))/35)*2.4, o = 12 * n++, col = l.colour;
+        data[o] = x; data[o+1] = y; data[o+2] = z; data[o+3] = y+1.5;
+        data[o+4] = 0; data[o+5] = 1; data[o+6] = 0; data[o+7] = 1.4;
+        data[o+8] = k*col[0]; data[o+9] = k*col[1]; data[o+10] = k*col[2]; data[o+11] = 0;
+      }
     }
     if (!n) return;
-    s.plain(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
+    const slot = this._ring[this._slot = (this._slot + 1) & 3];
+    s.plain(); gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER,0,data,0,12*n);
     gl.useProgram(p.p); gl.enable(gl.BLEND); gl.blendFunc(gl.DST_ALPHA,gl.ONE);
     gl.uniform1i(p.u.uDirect,0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,n);

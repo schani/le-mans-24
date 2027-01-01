@@ -53,6 +53,7 @@ export class Inverted {
     this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
     this.fb = gl.createFramebuffer(); this.depth = gl.createRenderbuffer();
     this.planes = new Map(); this.moulds = new Map(); this.opacity = new Map(); this.list = [];
+    this._dist = []; this._placePool = []; this._recPool = [];
   }
   draw(s, a, b) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
@@ -71,33 +72,49 @@ export class Inverted {
     list.length = 0; planes.clear(); this.moulds.clear(); this.opacity.clear();
     // The stream is sorted by material. Select by distance before traversing
     // it so the player's own reflection survives a crowded starting grid.
-    for (const r of lists3.solid) if (r.body && !r.skip) {
+    const distance = this._dist; distance.length = 0;
+    for (let i = 0, L = lists3.solid.length; i < L; i++) {
+      const r = lists3.solid[i];
+      if (!r.body || r.skip) continue;
       const p = r.body.place;
       if (!planes.has(p)) {
-        this.moulds.set((r.own ?? pic.recs)[r.q+11],p[11]);
-        planes.set(p, Math.hypot(p[12],p[13],p[14]));
+        const d = Math.hypot(p[12], p[13], p[14]);
+        this.moulds.set((r.own ?? pic.recs)[r.q + 11], p[11]);
+        planes.set(p, d); distance.push(d);
       }
     }
-    const distance = [...planes.values()].sort((x,y) => x-y);
-    const limit = Math.min(17,distance[2] ?? 17);
+    distance.sort((x, y) => x - y);
+    const limit = Math.min(17, distance[2] ?? 17);
     // Fade towards the fourth car's distance before exchanging places.
-    const edge = Math.min(19,distance[3] ?? 19);
+    const edge = Math.min(19, distance[3] ?? 19);
     planes.clear();
-    for (const batch of [lists3.solid, lists3.stickers, lists3.glass]) for (const r of batch) {
-      if (!r.body || r.skip || r.body.k < 0) continue;
-      const { place: p } = r.body;
-      let place = planes.get(p);
-      if (!place) {
-        if (Math.hypot(p[12],p[13],p[14]) > limit) continue;
-        const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
-        if (!fr) continue;
-        place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
-        // The integer is the lamp index, the fraction is half the opacity.
-        const fade = Math.min(1,(edge - Math.hypot(p[12],p[13],p[14]))/2);
-        this.opacity.set(id,fade); place[11] += 0.5*fade;
-        place[15] = p[15] - 1; planes.set(p,place);
+    let pn = 0, rn = 0;
+    for (let bi = 0; bi < 3; bi++) {
+      const batch = bi === 0 ? lists3.solid : bi === 1 ? lists3.stickers : lists3.glass;
+      for (let i = 0, L = batch.length; i < L; i++) {
+        const r = batch[i], rb = r.body;
+        if (!rb || r.skip || rb.k < 0) continue;
+        const p = rb.place;
+        let place = planes.get(p);
+        if (!place) {
+          const dist = Math.hypot(p[12], p[13], p[14]);
+          if (dist > limit) continue;
+          const id = (r.own ?? pic.recs)[r.q + 11], fr = wheels.frames?.get(id);
+          if (!fr) continue;
+          place = this._placePool[pn]; if (!place) this._placePool[pn] = place = new Float32Array(16); pn++;
+          place.set(p);
+          place[3] = -fr.m[7] - p[4] * p[12] - p[5] * p[13] - p[6] * p[14];
+          // The integer is the lamp index, the fraction is half the opacity.
+          const fade = Math.min(1, (edge - dist) / 2);
+          this.opacity.set(id, fade); place[11] += 0.5 * fade;
+          place[15] = p[15] - 1; planes.set(p, place);
+        }
+        let rec = this._recPool[rn];
+        if (!rec) this._recPool[rn] = rec = { q: 0, c: 0, t: 0, skip: false, own: null, at: 0, body: { m: null, place: null, level: 2, k: 0 } };
+        rn++; rec.q = r.q; rec.c = r.c; rec.t = r.t; rec.own = r.own; rec.at = r.at;
+        const b = rec.body; b.m = rb.m; b.place = place; b.k = rb.k;
+        list.push(rec);
       }
-      list.push({ ...r, body: { ...r.body, place, level: 2 } });
     }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW); s.stream(list,0,this); gl.frontFace(gl.CCW);
     wheels.reflect(this.tyres, limit, this.opacity); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();

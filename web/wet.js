@@ -215,24 +215,35 @@ class Wakes {
     gl.bindVertexArray(null);
   }
   draw(s) {
-    const { gl, time, marks: { wheels }, eye } = s;
+    const { gl, time, marks: { wheels }, eye } = s, data = this.data;
     if (this.wheels !== wheels || time < this.time || time - this.time > 0.5) { this.wheels = wheels; this.n = this.next = 0; this.last = []; }
     this.time = time;
-    let changed = false;
-    for (const { p, id } of wheels.values()) {
-      if (!p) continue;
-      const a = this.last[id]; this.last[id] = p;
-      if (!a || Math.abs(p[0]-eye[0]) > 36 || Math.abs(p[2]-eye[2]) > 36) continue;
-      const d = (p[0]-a[0])**2 + (p[2]-a[2])**2;
+    const start = this.next; let added = 0;
+    const ex = eye[0], ez = eye[2];
+    for (const w of wheels.values()) {
+      const p = w.p; if (!p) continue;
+      const id = w.id, a = this.last[id]; this.last[id] = p;
+      if (!a || Math.abs(p[0]-ex) > 36 || Math.abs(p[2]-ez) > 36) continue;
+      const dx = p[0]-a[0], dz = p[2]-a[2], d = dx*dx + dz*dz;
       if (d < 0.36) { this.last[id] = a; continue; }
       if (d > 100) continue;
-      this.data.set([a[0],a[2],p[0],p[2],time], this.next*5);
-      this.next = (this.next+1)%COUNT; this.n = Math.min(this.n+1,COUNT); changed = true;
+      const o = this.next * 5;
+      data[o] = a[0]; data[o+1] = a[2]; data[o+2] = p[0]; data[o+3] = p[2]; data[o+4] = time;
+      this.next = (this.next+1) & (COUNT-1); if (this.n < COUNT) this.n++; added++;
     }
     s.target(this.map); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.n) return;
     gl.bindVertexArray(this.vao);
-    if (changed) { gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, this.n*5); }
+    if (added) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+      if (added >= COUNT) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, COUNT * 5);
+      else if (start + added <= COUNT) gl.bufferSubData(gl.ARRAY_BUFFER, start * 20, data, start * 5, added * 5);
+      else {
+        const first = COUNT - start;
+        gl.bufferSubData(gl.ARRAY_BUFFER, start * 20, data, start * 5, first * 5);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, (added - first) * 5);
+      }
+    }
     gl.viewport(0,0,512,512); gl.useProgram(this.p.p); gl.enable(gl.BLEND); gl.blendEquation(gl.MAX);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,this.n);
     gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND); gl.bindVertexArray(null);
