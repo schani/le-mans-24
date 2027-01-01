@@ -189,8 +189,6 @@ void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
 }
 
 void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, SimWheelOut &out) {
-  out = {};
-
   // 1. 4-point (2x2) contact-patch enveloping footprint (zero bias on flat/sloped road; envelopes kerbs & cleats)
   const V3 up0 = {0, 0, 1};
   const V3 xw = unit(cross(in.axis, up0));
@@ -223,6 +221,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   }
 
   if (n_hit == 0) {
+    out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
     st.prev_rho = 0;
@@ -251,6 +250,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 hub_clear = (in.hub.z - z_eff) * max(0.3, n_eff.z);
   const f64 rho = t.r0 - flat_d - hub_clear;
   if (rho <= 0.0) {
+    out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
     st.prev_rho = 0;
@@ -273,6 +273,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 fz = max(0.0, kz * (rho + t.qz2 * rho * rho) + t.cz * drho);
   if (fz <= 1e-6) {
+    out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
     st.acc_dt += h;
@@ -281,7 +282,6 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 r_l = max(t.r_rim, t.r0 - rho - flat_d);
   const f64 rn = rho / max(1e-4, t.rho0);
-  const f64 r_e = max(t.r_rim, t.r0 - t.rho0 * (0.24 * atan(6.0 * rn) + 0.08 * rn));
 
   // Contact-patch frame (ISO 8855 Z-up: xc forward, yc left, zc road normal up)
   const V3 zc = n_eff;
@@ -289,9 +289,11 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const V3 yc = cross(zc, xc);
   const V3 at = in.hub - zc * r_l;
 
-  // Camber inclination angle: axis points LEFT; when top leans LEFT (+Y), axis tilts DOWN (-Z),
-  // so gamma = -asin(axis . zc) > 0 produces camber thrust in +Y (the direction the top leans).
-  const f64 gamma = -asin(clamp(dot(in.axis, zc), -0.7, 0.7));
+  // Camber inclination angle: |ax_z| <= 0.7 < sqrt(1 - ax_z^2), so asin(ax_z) == atan(ax_z / sqrt((1-ax_z)*(1+ax_z)))
+  const f64 ax_z = clamp(dot(in.axis, zc), -0.7, 0.7);
+  const v128_t at_rg = atan2_x2(wasm_f64x2_make(6.0 * rn, ax_z / sqrt((1.0 - ax_z) * (1.0 + ax_z))));
+  const f64 r_e = max(t.r_rim, t.r0 - t.rho0 * (0.24 * wasm_f64x2_extract_lane(at_rg, 0) + 0.08 * rn));
+  const f64 gamma = -wasm_f64x2_extract_lane(at_rg, 1);
   const f64 vx = dot(in.vel, xc);
   const f64 vy = dot(in.vel, yc);
 
@@ -392,9 +394,11 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 v_sx = v_rim - vx;          // + drives forward
   const f64 v_roll = max(abs(vx), abs(v_rim));
 
-  const f64 lam_x = v_roll / sig_x, zx = lam_x * h, ex = exp(-zx);
+  const f64 lam_x = v_roll / sig_x, zx = lam_x * h;
+  const f64 lam_y = v_roll / sig_y, zy = lam_y * h;
+  const v128_t exy = exp_x2(wasm_f64x2_make(-zx, -zy));
+  const f64 ex = wasm_f64x2_extract_lane(exy, 0), ey = wasm_f64x2_extract_lane(exy, 1);
   const f64 gx = zx > 1e-4 ? (1.0 - ex) / lam_x : h * (1.0 - 0.5 * zx + zx * zx / 6.0);
-  const f64 lam_y = v_roll / sig_y, zy = lam_y * h, ey = exp(-zy);
   const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
 
   // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
@@ -403,42 +407,59 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 u0 = st.u, v0 = st.v;
   st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
   st.v = clamp(st.v * ey - vy   * gy, -3.0 * sig_y, 3.0 * sig_y);
-  // Excess sliding deflection beyond elastic yield relaxes as v_roll -> 0 so locked wheels never spring back at stop,
-  // while static deflection inside the elastic yield cone has zero decay and holds a car on steep slopes without creep.
+  f64 kvx = 0.0, kvy = 0.0, u_eval = 0.5 * (u0 + st.u), v_eval = 0.5 * (v0 + st.v);
   if (w_low > 0.0) {
     const f64 u_yield = 0.12 * sig_x, v_yield = 0.16 * sig_y;
     const f64 decay = exp(-20.0 * w_low * h);
     if (abs(st.u) > u_yield) st.u = sign(st.u) * (u_yield + (abs(st.u) - u_yield) * decay);
     if (abs(st.v) > v_yield) st.v = sign(st.v) * (v_yield + (abs(st.v) - v_yield) * decay);
+    const f64 cdx = 2.0 * 0.9 * sqrt(t.m_corner * ccx);
+    const f64 cdy = 2.0 * 0.9 * sqrt(t.m_corner * ccy);
+    kvx = w_low * cdx / (Kxk + 1.0);
+    kvy = w_low * cdy / (Kya + 1.0);
+    u_eval = mix(0.5 * (u0 + st.u), st.u, w_low);
+    v_eval = mix(0.5 * (v0 + st.v), st.v, w_low);
   }
 
-  const f64 cdx = 2.0 * 0.9 * sqrt(t.m_corner * ccx);
-  const f64 cdy = 2.0 * 0.9 * sqrt(t.m_corner * ccy);
-  const f64 kvx = w_low * cdx / (Kxk + 1.0);
-  const f64 kvy = w_low * cdy / (Kya + 1.0);
-
-  // Midpoint deflection for O(h^2) step-halving accuracy (falls back to end-of-step inside low-speed damping zone)
-  const f64 u_eval = mix(0.5 * (u0 + st.u), st.u, w_low);
-  const f64 v_eval = mix(0.5 * (v0 + st.v), st.v, w_low);
   const f64 kappa = u_eval / sig_x + kvx * v_sx;
   const f64 tan_a = v_eval / sig_y - kvy * vy;
-  const f64 alpha = atan(tan_a);
 
-  // 6. MF 6.1/6.2 pure & combined forces + analytical dFx0/dkappa (>= 0 for implicit driveline stability)
-  const f64 Cx = t.pCx1, Bx = Kxk / (Cx * Dx + 1e-6), Ex = min(1.0, t.pEx1 + t.pEx2 * dfz);
-  const f64 yx = Bx * kappa, at_yx = atan(yx), zx_mf = yx - Ex * (yx - at_yx), at_zx = atan(zx_mf);
-  const SinCos sc_fx = sincos(Cx * at_zx);
-  const f64 Fx0 = Dx * sc_fx.s;
-  const f64 dFx0_dk = max(0.0, Dx * Cx * Bx * sc_fx.c / (1.0 + zx_mf * zx_mf) * (1.0 - Ex * (1.0 - 1.0 / (1.0 + yx * yx))));
+  // 6. MF 6.1/6.2 pure & combined forces + moments (paired branchless f64x2 transcendentals)
+  const f64 Cx = t.pCx1, Bx = Kxk / (Cx * Dx + 1e-6), Ex = min(1.0, t.pEx1 + t.pEx2 * dfz), yx = Bx * kappa;
+  const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz), ay = tan_a + SHy, yy = By * ay;
+  const f64 a_eq = sqrt(tan_a * tan_a + sq((Kxk / (Kya + 1.0)) * kappa)) * (tan_a < 0 ? -1.0 : 1.0);
+  const f64 Dt = fz * (t.r0 / t.fz0) * (t.qDz1 + t.qDz2 * dfz) * (1.0 + t.qpz1 * dpi);
+  const f64 Bt = t.qBz1 + t.qBz2 * dfz, yt = Bt * a_eq;
 
-  const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz);
-  const f64 ay = tan_a + SHy, yy = By * ay, at_yy = atan(yy), zy_mf = yy - Ey * (yy - at_yy);
-  const f64 Fy0 = Dy * sin(Cy * atan(zy_mf)) + SVyg;
+  const v128_t at_a10 = atan2_x2(wasm_f64x2_make(tan_a, 10.0 * tan_a));
+  const f64 alpha = wasm_f64x2_extract_lane(at_a10, 0), at_10ta = wasm_f64x2_extract_lane(at_a10, 1);
+  const v128_t at_yxy = atan2_x2(wasm_f64x2_make(yx, yy));
+  const f64 at_yx = wasm_f64x2_extract_lane(at_yxy, 0), at_yy = wasm_f64x2_extract_lane(at_yxy, 1);
+  const v128_t at_tr  = atan2_x2(wasm_f64x2_make(yt, t.rBx2 * kappa));
+  const f64 at_yt = wasm_f64x2_extract_lane(at_tr, 0), at_rBx2k = wasm_f64x2_extract_lane(at_tr, 1);
 
-  const f64 Bxa = t.rBx1 * cos(atan(t.rBx2 * kappa));
-  const f64 Gxa = cos(t.rCx1 * atan(Bxa * tan_a));
-  const f64 Byk = t.rBy1 * cos(atan(t.rBy2 * tan_a));
-  const f64 Gyk = cos(t.rCy1 * atan(Byk * kappa));
+  const f64 zx_mf = yx - Ex * (yx - at_yx);
+  const f64 zy_mf = yy - Ey * (yy - at_yy);
+  const f64 zt    = yt - t.qEz1 * (yt - at_yt);
+
+  const v128_t at_zxy = atan2_x2(wasm_f64x2_make(zx_mf, zy_mf));
+  const f64 at_zx = wasm_f64x2_extract_lane(at_zxy, 0), at_zy = wasm_f64x2_extract_lane(at_zxy, 1);
+  const v128_t at_ztr = atan2_x2(wasm_f64x2_make(zt, t.rBy2 * tan_a));
+  const f64 at_zt = wasm_f64x2_extract_lane(at_ztr, 0), at_rBy2ta = wasm_f64x2_extract_lane(at_ztr, 1);
+
+  const SinCos2 sc_fxy = sincos2(wasm_f64x2_make(Cx * at_zx, Cy * at_zy));
+  const f64 Fx0 = Dx * wasm_f64x2_extract_lane(sc_fxy.s, 0);
+  const f64 dFx0_dk = max(0.0, Dx * Cx * Bx * wasm_f64x2_extract_lane(sc_fxy.c, 0) / (1.0 + zx_mf * zx_mf) * (1.0 - Ex * (1.0 - 1.0 / (1.0 + yx * yx))));
+  const f64 Fy0 = Dy * wasm_f64x2_extract_lane(sc_fxy.s, 1) + SVyg;
+
+  const SinCos2 sc_bxy = sincos2(wasm_f64x2_make(at_rBx2k, at_rBy2ta));
+  const f64 Bxa = t.rBx1 * wasm_f64x2_extract_lane(sc_bxy.c, 0);
+  const f64 Byk = t.rBy1 * wasm_f64x2_extract_lane(sc_bxy.c, 1);
+
+  const v128_t at_gxy = atan2_x2(wasm_f64x2_make(Bxa * tan_a, Byk * kappa));
+  const SinCos2 sc_gxy = sincos2(wasm_f64x2_mul(wasm_f64x2_make(t.rCx1, t.rCy1), at_gxy));
+  const f64 Gxa = wasm_f64x2_extract_lane(sc_gxy.c, 0);
+  const f64 Gyk = wasm_f64x2_extract_lane(sc_gxy.c, 1);
 
   const f64 fx = Gxa * Fx0;
   const f64 fy = Gyk * Fy0;
@@ -449,14 +470,14 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 f_plow_y = kp > 0 ? clamp(-0.35 * kp * (fz * 0.001) * vy * abs(vy), -0.6 * fz, 0.6 * fz) : 0.0;
 
   // 7. Moments: aligning torque (pneumatic trail + residual + turn-slip bore), overturning, rolling resistance
-  const f64 a_eq = sqrt(tan_a * tan_a + sq((Kxk / (Kya + 1.0)) * kappa)) * (tan_a < 0 ? -1.0 : 1.0);
-  const f64 Dt = fz * (t.r0 / t.fz0) * (t.qDz1 + t.qDz2 * dfz) * (1.0 + t.qpz1 * dpi);
-  const f64 Bt = t.qBz1 + t.qBz2 * dfz;
-  const f64 yt = Bt * a_eq, zt = yt - t.qEz1 * (yt - atan(yt));
-  const f64 trail = max(-0.025, Dt * cos(t.qCz1 * atan(zt)) * cos(alpha));
-  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos(atan(10.0 * tan_a));
-  const f64 a_eff = 0.5 * sqrt(sq(t.a_ref * sqrt(max(0.05, rn))) + sq(0.5 * t.width));
-  const f64 Mz_spin = -w_low * mu_y * fz * (2.0 / 3.0) * a_eff * tanh(2.5 * in.yaw_rate);
+  const SinCos2 sc_tr = sincos2(wasm_f64x2_make(t.qCz1 * at_zt, alpha));
+  const f64 trail = max(-0.025, Dt * wasm_f64x2_extract_lane(sc_tr.c, 0) * wasm_f64x2_extract_lane(sc_tr.c, 1));
+  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos(at_10ta);
+  f64 Mz_spin = 0.0;
+  if (w_low > 0.0) {
+    const f64 a_eff = 0.5 * sqrt(sq(t.a_ref * sqrt(max(0.05, rn))) + sq(0.5 * t.width));
+    Mz_spin = -w_low * mu_y * fz * (2.0 / 3.0) * a_eff * tanh(2.5 * in.yaw_rate);
+  }
   const f64 mz = -trail * fy + Mzr + Mz_spin;
 
   const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
