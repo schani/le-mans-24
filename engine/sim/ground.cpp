@@ -144,6 +144,26 @@ static void init_iso_waves() {
 
 static void eval_iso(f64 x, f64 y, f64 scale, f64 &dz, f64 &gx, f64 &gy) {
   const v128_t vx = wasm_f64x2_splat(x), vy = wasm_f64x2_splat(y);
+  if (sim_weather.style == 0.0) {
+    v128_t vz = wasm_f64x2_const_splat(0.0), vdx = wasm_f64x2_const_splat(0.0), vdy = wasm_f64x2_const_splat(0.0);
+    for (int i = 0; i < 12; i += 2) {
+      const v128_t kx = wasm_v128_load(&g_iso.kx[i]);
+      const v128_t ky = wasm_v128_load(&g_iso.ky[i]);
+      const v128_t amp = wasm_v128_load(&g_iso.amp[i]);
+      const v128_t ph = wasm_v128_load(&g_iso.phase[i]);
+      const v128_t sw = wasm_v128_load(&g_iso.slope_w[i]);
+      const v128_t arg = wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_mul(kx, vx), wasm_f64x2_mul(ky, vy)), ph);
+      const SinCos2 sc = sincos2_iso(arg);
+      vz = wasm_f64x2_add(vz, wasm_f64x2_mul(amp, sc.c));
+      const v128_t d = wasm_f64x2_mul(wasm_f64x2_mul(wasm_f64x2_neg(amp), sc.s), sw);
+      vdx = wasm_f64x2_add(vdx, wasm_f64x2_mul(d, kx));
+      vdy = wasm_f64x2_add(vdy, wasm_f64x2_mul(d, ky));
+    }
+    dz += (wasm_f64x2_extract_lane(vz, 0) + wasm_f64x2_extract_lane(vz, 1)) * scale;
+    gx += (wasm_f64x2_extract_lane(vdx, 0) + wasm_f64x2_extract_lane(vdx, 1)) * scale;
+    gy += (wasm_f64x2_extract_lane(vdy, 0) + wasm_f64x2_extract_lane(vdy, 1)) * scale;
+    return;
+  }
   f64 z = 0, dx = 0, dy = 0;
   for (int i = 0; i < 12; i += 2) {
     const v128_t kx = wasm_v128_load(&g_iso.kx[i]);

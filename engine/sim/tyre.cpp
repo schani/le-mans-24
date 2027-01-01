@@ -318,7 +318,9 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
 
   // Camber inclination angle: |ax_z| <= 0.7 < sqrt(1 - ax_z^2), so asin(ax_z) == atan(ax_z / sqrt((1-ax_z)*(1+ax_z)))
   const f64 ax_z = clamp(dot(in.axis, zc), -0.7, 0.7);
-  const v128_t at_rg = atan2_x2(wasm_f64x2_make(6.0 * rn, ax_z / sqrt((1.0 - ax_z) * (1.0 + ax_z))));
+  const v128_t at_rg = Arcade
+    ? atan2_x2(wasm_f64x2_make(6.0 * rn, ax_z / sqrt((1.0 - ax_z) * (1.0 + ax_z))))
+    : atan2_x2_fast(wasm_f64x2_make(6.0 * rn, ax_z / sqrt((1.0 - ax_z) * (1.0 + ax_z))));
   const f64 r_e = max(t.r_rim, t.r0 - t.rho0 * (0.24 * wasm_f64x2_extract_lane(at_rg, 0) + 0.08 * rn));
   const f64 gamma = -wasm_f64x2_extract_lane(at_rg, 1);
   const f64 vx = dot(in.vel, xc);
@@ -413,7 +415,8 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
 
   const f64 mu_x = max(0.05, (t.pDx1 + t.pDx2 * dfz) * (1.0 + t.ppx3 * dpi + t.ppx4 * dpi * dpi) * max(0.5, 1.0 - t.pDx3 * g2) * lam_mx);
   const f64 Dx = mu_x * fz;
-  const f64 Kxk = max(100.0, fz * (t.pKx1 + t.pKx2 * dfz) * exp(t.pKx3 * dfz) * (1.0 + t.ppx1 * dpi + t.ppx2 * dpi * dpi) * lam_K);
+  const f64 exp_kx3 = Arcade ? exp(t.pKx3 * dfz) : exp_fast(t.pKx3 * dfz);
+  const f64 Kxk = max(100.0, fz * (t.pKx1 + t.pKx2 * dfz) * exp_kx3 * (1.0 + t.ppx1 * dpi + t.ppx2 * dpi * dpi) * lam_K);
 
   const f64 mu_y = max(0.05, (t.pDy1 + t.pDy2 * dfz) * (1.0 + t.ppy3 * dpi + t.ppy4 * dpi * dpi) * max(0.5, 1.0 - t.pDy3 * g2) * lam_mu);
   const f64 Dy = mu_y * fz;
@@ -459,7 +462,7 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
 
   const f64 lam_x = v_roll / sig_x, zx = lam_x * h;
   const f64 lam_y = v_roll / sig_y, zy = lam_y * h;
-  const v128_t exy = exp_x2(wasm_f64x2_make(-zx, -zy));
+  const v128_t exy = Arcade ? exp_x2(wasm_f64x2_make(-zx, -zy)) : exp_x2_fast(wasm_f64x2_make(-zx, -zy));
   const f64 ex = wasm_f64x2_extract_lane(exy, 0), ey = wasm_f64x2_extract_lane(exy, 1);
   const f64 gx = zx > 1e-4 ? (1.0 - ex) / lam_x : h * (1.0 - 0.5 * zx + zx * zx / 6.0);
   const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
@@ -501,9 +504,9 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
     const f64 Bxa = t.rBx1 * wasm_f64x2_extract_lane(c_bxy, 0);
     const f64 Byk = t.rBy1 * wasm_f64x2_extract_lane(c_bxy, 1);
 
-    const v128_t at_yxy = atan2_x2(wasm_f64x2_make(yx, yy));
+    const v128_t at_yxy = atan2_x2_fast(wasm_f64x2_make(yx, yy));
     const f64 at_yx = wasm_f64x2_extract_lane(at_yxy, 0), at_yy = wasm_f64x2_extract_lane(at_yxy, 1);
-    const v128_t at_ta_yt = atan2_x2(wasm_f64x2_make(tan_a, yt));
+    const v128_t at_ta_yt = atan2_x2_fast(wasm_f64x2_make(tan_a, yt));
     alpha = wasm_f64x2_extract_lane(at_ta_yt, 0);
     const f64 at_yt = wasm_f64x2_extract_lane(at_ta_yt, 1);
 
@@ -511,7 +514,7 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
     const f64 zy_mf = yy - Ey * (yy - at_yy);
     const f64 zt    = yt - t.qEz1 * (yt - at_yt);
 
-    const v128_t at_zxy = atan2_x2(wasm_f64x2_make(zx_mf, zy_mf));
+    const v128_t at_zxy = atan2_x2_fast(wasm_f64x2_make(zx_mf, zy_mf));
     const f64 at_zx = wasm_f64x2_extract_lane(at_zxy, 0), at_zy = wasm_f64x2_extract_lane(at_zxy, 1);
     const SinCos2 sc_fxy = sincos2(wasm_f64x2_make(Cx * at_zx, Cy * at_zy));
     Fx0 = Dx * wasm_f64x2_extract_lane(sc_fxy.s, 0);
@@ -519,7 +522,7 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
     Fy0 = Dy * wasm_f64x2_extract_lane(sc_fxy.s, 1) + SVyg;
 
     const f64 r_xa = Bxa * tan_a, r_yk = Byk * kappa;
-    const v128_t at_gxy = atan2_x2(wasm_f64x2_make(r_xa, r_yk));
+    const v128_t at_gxy = atan2_x2_fast(wasm_f64x2_make(r_xa, r_yk));
     const v128_t z_gxy = wasm_f64x2_sub(wasm_f64x2_make(r_xa, r_yk), wasm_f64x2_mul(wasm_f64x2_const_splat(0.25), wasm_f64x2_sub(wasm_f64x2_make(r_xa, r_yk), at_gxy)));
     const v128_t g_xy = wasm_f64x2_div(one, wasm_f64x2_sqrt(wasm_f64x2_add(one, wasm_f64x2_mul(z_gxy, z_gxy))));
     Gxa = wasm_f64x2_extract_lane(g_xy, 0);
@@ -529,7 +532,7 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
     const v128_t c_a10 = wasm_f64x2_div(one, wasm_f64x2_sqrt(wasm_f64x2_add(one, wasm_f64x2_make(ta2, 100.0 * ta2))));
     const f64 cos_alpha = wasm_f64x2_extract_lane(c_a10, 0);
     cos_10ta = wasm_f64x2_extract_lane(c_a10, 1);
-    const f64 at_zt = atan(zt);
+    const f64 at_zt = atan_fast(zt);
     trail = max(-0.025, Dt * cos(t.qCz1 * at_zt) * cos_alpha);
   } else {
     const v128_t at_a10 = atan2_x2(wasm_f64x2_make(tan_a, 10.0 * tan_a));
