@@ -172,7 +172,9 @@ void sim_tyre_make(SimTyre &t, const SimTyreSize &s) {
 }
 
 void sim_tyre_fit(const SimTyre &t, SimTyreState &st, f64 temperature, int compound) {
+  const int keep_id = st.car_id;
   st = {};
+  st.car_id = keep_id > 0 ? keep_id : sim_road_alloc_car_id();
   const int cmp = (compound >= 1 && compound <= 4) ? compound : 1;
   st.compound = cmp;
   const CompoundProps cp = compound_props(t, cmp);
@@ -201,12 +203,12 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   SimGround g[4];
   f64 off = 4;
   const bool refresh_road = (st.acc_dt == 0.0);
-  RoadSample rsmp = {st.road_valid, st.road_si, st.road_wi, st.road_grip_mult, st.road_rubber,
+  RoadSample rsmp = {st.road_valid, st.road_si, st.road_i0, st.road_wi, st.road_grip_mult, st.road_rubber,
                      st.road_marbles, st.road_dirt, st.road_water_clear, st.road_temp_delta, 4.0,
                      st.road_lx, st.road_ly};
   const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off, &rsmp, refresh_road);
   if (refresh_road && sim_weather.style == 0.0) {
-    st.road_valid = rsmp.valid; st.road_si = rsmp.si; st.road_wi = rsmp.wi;
+    st.road_valid = rsmp.valid; st.road_si = rsmp.si; st.road_i0 = rsmp.i0; st.road_wi = rsmp.wi;
     st.road_grip_mult = rsmp.grip_mult; st.road_rubber = rsmp.rubber;
     st.road_marbles = rsmp.marbles; st.road_dirt = rsmp.dirt;
     st.road_water_clear = rsmp.water_clear; st.road_temp_delta = rsmp.temp_delta;
@@ -833,7 +835,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
     const f64 q_to_road = 0.69 * p_fric + q_cond;
     const f64 w_fac = cp.wear_mult * max(0.2, sim_weather.tyre_wear) * (1.0 + 1.5 * st.grain + 2.0 * st.blister);
     f64 dirt_from_road = 0.0;
-    sim_road_deposit(st.road_si, st.road_wi, dt, p_fric, q_to_road, fz_avg, fy_abs, v_avg,
+    sim_road_deposit(st.car_id, st.road_si, st.road_i0, st.road_wi, dt, p_fric, q_to_road, fz_avg, fy_abs, v_avg,
                      w_fac, dirt_scrubbed, dirt_before, st.road_water_base, cp.drain, pickup_take,
                      st.T_s, out_dir, dirt_from_road);
     if (dirt_from_road > 0.0) st.dirt = min(1.0, st.dirt + dirt_from_road);

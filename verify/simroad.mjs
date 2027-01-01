@@ -250,18 +250,19 @@ function findCorner(sim, s0, sTarget) {
   const steerIn = -offSgn * 0.12;
   sim.place(0, pStr.x + offSgn * lx * offD, pStr.y + offSgn * ly * offD, gStart.z + 0.05, pStr.heading - offSgn * 0.14, 24);
   sim.inputs[0].mode = 1; sim.inputs[0].throttle = 0.4; sim.inputs[0].auto_gear = 1; sim.inputs[0].auto_clutch = 1;
-  // Steer onto the racing line (side ~ 0) so dirt is dropped right on the line where clean cars sweep it
-  let peakRoadDirt = 0, dirtyPt = null;
+  // Steer onto the racing line (side ~ 0), recording asphalt points, then inspect the committed trail behind the car
+  const asphPts = [];
   for (let t = 0; t < 4 * 120; t++) {
     const c = sim.cars[0];
     sim.inputs[0].steer = Math.abs(c.line_side) > 0.8 ? steerIn : 0.0;
     sim.step();
-    if (c.surface === 1 && Math.abs(c.line_side) < 2.2) {
-      const r = sim.road(c.pos[0], c.pos[1], c.pos[2]);
-      if (r.found && r.dirt > peakRoadDirt) { peakRoadDirt = r.dirt; dirtyPt = [...c.pos]; }
-    }
+    if (t % 12 === 0 && c.surface === 1 && Math.abs(c.line_side) < 2.5) asphPts.push([...c.pos]);
   }
-  const dirtBeforeSweep = dirtyPt ? sim.road(dirtyPt[0], dirtyPt[1], dirtyPt[2]).dirt : 0;
+  let dirtBeforeSweep = 0, dirtyPt = null;
+  for (const pt of asphPts) {
+    const r = sim.road(pt[0], pt[1], pt[2]);
+    if (r.found && r.dirt > dirtBeforeSweep) { dirtBeforeSweep = r.dirt; dirtyPt = pt; }
+  }
   const gripDirty = dirtyPt ? sim.ground(dirtyPt[0], dirtyPt[1], dirtyPt[2] + 1).grip : 1;
   // Clean cars drive directly over the dirty asphalt strip to sweep it clean
   if (dirtyPt) {
@@ -370,7 +371,108 @@ function findCorner(sim, s0, sTarget) {
     `base=${baseDepth.toFixed(2)}mm cleared=${wCleared.toFixed(2)}mm refill10s=${wRefill.toFixed(2)}mm leadUnder=${leadUnder.toFixed(2)}mm tailUnder=${tailUnder.toFixed(2)}mm`);
 }
 
-// ---- TEST 8: Whole-world save/restore determinism with live evolving road ----
+// ---- TEST 8: Lone car must NOT self-feed (dry, rain, storm: evolve=1 vs evolve=0 within 0.5 s every lap) ----
+{
+  const runLone = async (kind, evolve, lapsTarget) => {
+    const sim = await fresh(8);
+    sim.track(suzCol, suzLin);
+    const sky = kind === 'dry' ? null : roadWeather(sim, { kind, seed: 5 });
+    sim.weather.evolve = evolve;
+    sim.car(0, pTxt, 'porsche64', { trim: 1.0, fuel: 40 });
+    const fit = sim.weather.wet >= 0.6 ? 4 : sim.weather.wet >= 0.25 ? 3 : 1;
+    sim.service(0, -1, fit);
+    const l = sim.line(0, 0, 0);
+    sim.place(0, l.x, l.y, l.z, l.heading, 30);
+    Object.assign(sim.inputs[0], { mode: 3, skill: 1, auto_gear: 1, auto_clutch: 1 });
+    const me = sim.cars[0];
+    let last = me.laps, t0 = 0, waterLeak = 0;
+    const times = [];
+    for (let k = 0; k < 120 * 260 * lapsTarget && times.length < lapsTarget; k++) {
+      sky?.update(k / 120);
+      sim.step();
+      if (kind === 'storm' && evolve > 0 && (k & 7) === 0) {
+        const r = sim.road(me.pos[0], me.pos[1], me.pos[2]);
+        const ln = sim.line(me.pos[0], me.pos[1], me.pos[2]);
+        const base = sim.e.sim_depth(me.pos[0], -me.pos[1], Math.abs(ln.offset ?? 0));
+        if (base - r.water > waterLeak) waterLeak = base - r.water;
+      }
+      if (me.laps > last) { last = me.laps; times.push((k - t0) / 120); t0 = k; }
+    }
+    return { times, waterLeak };
+  };
+  const d1 = await runLone('dry', 1, 2),   d0 = await runLone('dry', 0, 2);
+  const r1 = await runLone('rain', 1, 3),  r0 = await runLone('rain', 0, 3);
+  const s1 = await runLone('storm', 1, 3), s0 = await runLone('storm', 0, 3);
+  const maxDiff = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
+  const dd = maxDiff(d1.times, d0.times), dr = maxDiff(r1.times, r0.times), ds = maxDiff(s1.times, s0.times);
+  const ok = d1.times.length === 2 && r1.times.length === 3 && s1.times.length === 3
+    && dd < 0.35 && dr < 0.50 && ds < 0.50 && s1.waterLeak < 0.01;
+  check('road_lone_car_no_self_feed', ok,
+    `max|ev1-ev0| dry=${dd.toFixed(2)}s rain=${dr.toFixed(2)}s(${r1.times.map(x=>x.toFixed(1))}/${r0.times.map(x=>x.toFixed(1))}) storm=${ds.toFixed(2)}s(${s1.times.map(x=>x.toFixed(1))}/${s0.times.map(x=>x.toFixed(1))}) leak=${s1.waterLeak.toFixed(3)}mm`);
+}
+
+// ---- TEST 9: Following car (0.5 to 1.5 s behind in storm) gains from lead car's cleared water track ----
+{
+  const runFollow = async (gapS, evolve) => {
+    const sim = await fresh(8);
+    // Dead-straight 800 m Mulsanne puddle stretch so both cars share the exact same wheel tracks
+    sim.track(lmCol, lmLin);
+    const sky = roadWeather(sim, { kind: 'storm', seed: 5 });
+    sky.update(240);
+    sim.weather.evolve = evolve;
+    const s0 = startFromPt2(sim, lmLin);
+    let bestD = 2000, bestDepth = 0;
+    for (let d = 1500; d < 6000; d += 50) {
+      let straight = true, sum = 0;
+      for (let o = 0; o <= 800; o += 25) {
+        const q = walkLine(sim, s0, d + o);
+        if (Math.abs(q.curve) > 0.0002) { straight = false; break; }
+        sum += sim.e.sim_depth(q.x, -q.y, 0);
+      }
+      if (straight && sum > bestDepth) { bestDepth = sum; bestD = d; }
+    }
+    const pStart = walkLine(sim, s0, bestD);
+    const pEnd = walkLine(sim, s0, bestD + 800);
+    const hdg = Math.atan2(pEnd.y - pStart.y, pEnd.x - pStart.x);
+    const gapK = Math.round(gapS * 120);
+    sim.car(0, pTxt, 'porsche64', { trim: 0.0, fuel: 25 });
+    sim.service(0, -1, 4);
+    sim.place(0, pStart.x, pStart.y, pStart.z + 0.05, hdg, 55);
+    Object.assign(sim.inputs[0], { mode: 1, auto_gear: 1, auto_clutch: 1, throttle: 1.0, abs: 1 });
+    for (let k = 0; k < gapK; k++) { sky.update(240 + k / 120); sim.step(); }
+    sim.car(1, pTxt, 'porsche64', { trim: 0.0, fuel: 25 });
+    sim.service(1, -1, 4);
+    sim.place(1, pStart.x, pStart.y, pStart.z + 0.05, hdg, 55);
+    Object.assign(sim.inputs[1], { mode: 1, auto_gear: 1, auto_clutch: 1, throttle: 1.0, abs: 1 });
+    const c0 = sim.cars[0], c1 = sim.cars[1];
+    let u0Sum = 0, u1Sum = 0, l1Sum = 0, gapSum = 0, n = 0, dist1 = 0, t600 = 0, vEnd = 0;
+    for (let k = 0; k < 14 * 120; k++) {
+      sky.update(240 + (gapK + k) / 120);
+      sim.step();
+      if (k >= 12) {
+        dist1 += c1.speed / 120;
+        if (dist1 >= 600) { t600 = k / 120; vEnd = c1.speed; break; }
+        u0Sum += 0.25 * (c0.wheel[0].under + c0.wheel[1].under + c0.wheel[2].under + c0.wheel[3].under);
+        u1Sum += 0.25 * (c1.wheel[0].under + c1.wheel[1].under + c1.wheel[2].under + c1.wheel[3].under);
+        for (let w = 0; w < 4; w++) l1Sum += 0.25 * sim.e.sim_water(1, w, 1);
+        gapSum += Math.hypot(c0.pos[0] - c1.pos[0], c0.pos[1] - c1.pos[1]) / Math.max(10, c1.speed);
+        n++;
+      }
+    }
+    return { u0: u0Sum / n, u1: u1Sum / n, lift1: l1Sum / n, gap: gapSum / n, t600, vEnd: vEnd * 3.6 };
+  };
+  const g06_1 = await runFollow(0.6, 1.0), g06_0 = await runFollow(0.6, 0.0);
+  const g12_1 = await runFollow(1.2, 1.0), g12_0 = await runFollow(1.2, 0.0);
+  const leadClean = Math.abs(g06_1.u0 - g06_0.u0) < 0.02 && Math.abs(g12_1.u0 - g12_0.u0) < 0.02;
+  const inWindow = g06_1.gap >= 0.5 && g06_1.gap <= 1.5 && g12_1.gap >= 0.5 && g12_1.gap <= 1.5;
+  const gain06 = g06_1.u1 < g06_0.u1 * 0.70 && g06_1.lift1 < g06_0.lift1 * 0.70 && g06_1.vEnd > g06_0.vEnd + 1.0 && g06_1.t600 < g06_0.t600;
+  const gain12 = g12_1.u1 < g12_0.u1 * 0.78 && g12_1.lift1 < g12_0.lift1 * 0.78 && g12_1.vEnd > g12_0.vEnd + 0.8 && g12_1.t600 < g12_0.t600;
+  const decaysWithGap = (1 - g06_1.u1 / g06_0.u1) > (1 - g12_1.u1 / g12_0.u1);
+  check('road_storm_following_gain', leadClean && inWindow && gain06 && gain12 && decaysWithGap,
+    `0.6s(${g06_1.gap.toFixed(2)}s): u=${g06_0.u1.toFixed(2)}->${g06_1.u1.toFixed(2)}mm(-${((1-g06_1.u1/g06_0.u1)*100).toFixed(0)}%) lift=${(g06_0.lift1*100).toFixed(1)}->${(g06_1.lift1*100).toFixed(1)}% v=${g06_0.vEnd.toFixed(1)}->${g06_1.vEnd.toFixed(1)}km/h | 1.2s(${g12_1.gap.toFixed(2)}s): u=${g12_0.u1.toFixed(2)}->${g12_1.u1.toFixed(2)}mm(-${((1-g12_1.u1/g12_0.u1)*100).toFixed(0)}%) lift=${(g12_0.lift1*100).toFixed(1)}->${(g12_1.lift1*100).toFixed(1)}% leadU=${g06_0.u0.toFixed(2)}/${g06_1.u0.toFixed(2)}`);
+}
+
+// ---- TEST 10: Whole-world save/restore determinism with live evolving road ----
 {
   const sim = await fresh(8);
   sim.track(suzCol, suzLin);
