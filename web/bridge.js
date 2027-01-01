@@ -62,7 +62,7 @@ export class Hands {
       this.pull += (car.accel[1] - this.pull) * DT / 0.2;
       const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (style.low + (1 - style.low) * this.want * this.want);
       let lead = 0; if (style.turn) { let hold = 0; for (const w of car.wheel) hold += w.grip * w.load; this.hold += (hold / Math.max(car.mass, 100) - this.hold) * (this.hold ? DT / 0.4 : 1); lead = style.turn * Math.min(1, (front - (car.wheel[2].hub[0] || -1.25)) / 2.2) * clamp((v - 4) / 24, 0, 1) * (turn * 0.9 * this.hold / Math.max(v, 8) - car.omega_own[2]); }
-      const bite = wet ? 1 - wet * (0.27 + 0.20 * clamp((v - 38) / 30, 0, 1)) : 1;
+      const bite = wet ? 1 - wet * ((arcade ? 0.12 : 0.22) + 0.20 * clamp((v - 38) / 30, 0, 1)) : 1;
       const target = clamp(turn * (dMax * (1 - slow) + preset.slip * style.slip * slow * bite) + slow * (preset.align * way + calm + lead), -dMax, dMax);
       this.delta += clamp(target - this.delta, -6 * DT, 6 * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);
@@ -72,8 +72,8 @@ export class Hands {
     const maxG = Math.max(1, Math.round(car.gears || 6));
     if (preset.foot && !isWheel) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
       let far = 0; for (const w of car.wheel) if (w.hub[0] < 0 && w.load > 600) { const side = Math.abs(Math.tan(w.slip_angle)) / 0.16; far = Math.max(far, (Math.hypot(side, Math.max(0, w.slip_ratio) / 0.11) - 1) * Math.min(1, side * 3)); }
-      this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far * (1 + wet), 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
-      if (wet) thr *= 1 - wet * Math.min(1, Math.abs(this.want) * 2) * (arcade ? 0.22 : 0.40);
+      this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far * (arcade ? 1 - 0.7 * wet : 1 + 0.4 * wet), 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
+      if (wet) thr *= 1 - wet * Math.min(1, Math.abs(this.want) * 2) * (arcade ? 0.08 : 0.20);
     }
     if (manual) {
       if (this.gear === 0 && car.gear !== 0) this.gear = Math.round(car.gear);
@@ -94,7 +94,7 @@ export class Hands {
     }
 
     out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
-    out.abs = preset.abs; out.tc = preset.tc; if (wet && preset.foot && !isWheel) out.tc = Math.min(1, preset.tc + wet * 0.4); out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability);
+    out.abs = preset.abs; out.tc = preset.tc; if (wet && preset.foot && !isWheel) out.tc = preset.tc * (1 - 0.8 * wet * (arcade ? 1 : 0.4)); out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability) * (1 - wet); // (rain is to be felt: wheels that spin, a tail that steps out. So the helpers do not hide it, in arcade least of all)
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
   }
 }

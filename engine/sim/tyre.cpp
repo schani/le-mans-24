@@ -36,6 +36,7 @@ static f64 plow_coef(int surf) {
 }
 
 // Arcade: what the original game's own table (WORKSHOP.TXT) lets a tyre hold beside the road, as a share of the road's grip
+static const f64 ARCADE_WET_X = 0.26;
 static f64 arcade_grip(int surf) {
   switch (surf) {
     case GRASS:       return 0.80;
@@ -355,9 +356,13 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
       const f64 lift = smooth(0.38, 3.1, speed2 * ratio) * (0.76 - 0.53 * style);
       st.lift = lift;
       const f64 loss = cp.loss * smooth(0.04, 0.94, mm);
+      // What no tread gets back: a cool tyre on a film that never quite leaves the
+      // stones. Most of it is gone as soon as the road shines. With the fitting tyre
+      // about 0.74 of the dry grip are left when damp, 0.67 in rain, 0.56 in a storm.
+      const f64 soak = 1 - 0.085 * smooth(0.0, 0.3, sim_weather.wet) - (0.135 + 0.02 * style) * sim_weather.wet;
       // Ground has already applied the wet surface loss. Recover some of it
       // on grooved tyres, leaving paint and kerbs appreciably more slippery.
-      st.wet_grip = (1 + (0.17 - 0.08 * style) * sim_weather.wet) * (1 - loss * (1 - 0.4 * style)) * (1 - lift);
+      st.wet_grip = (1 + (0.17 - 0.08 * style) * sim_weather.wet) * (1 - loss * (1 - 0.4 * style)) * (1 - lift) * soak;
       // Momentum spent throwing water sideways, at each contact separately.
       st.spray = t.width * mm * vx * vx * (0.031 - 0.019 * style);
     }
@@ -365,12 +370,15 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     spray = min(0.13 * fz, st.spray);
   }
   const f64 lam_mu = grip_g * cp.dry_mu * lam_temp * lam_wear * lam_dirt * lam_wet;
+  // Arcade tyres hold more along the car than the brakes ask of them. In the wet that
+  // reserve goes, otherwise rain would lengthen no braking and spin no wheel.
+  const f64 lam_mx = lam_mu * (1.0 - ARCADE_WET_X * style * smooth(0.0, 0.3, sim_weather.wet));
   const f64 lam_K = st.cache_lam_k * cp.dry_k * (0.45 + 0.55 * lam_wet);
 
   // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
   const f64 g2 = gamma * gamma;
 
-  const f64 mu_x = max(0.05, (t.pDx1 + t.pDx2 * dfz) * (1.0 + t.ppx3 * dpi + t.ppx4 * dpi * dpi) * max(0.5, 1.0 - t.pDx3 * g2) * lam_mu);
+  const f64 mu_x = max(0.05, (t.pDx1 + t.pDx2 * dfz) * (1.0 + t.ppx3 * dpi + t.ppx4 * dpi * dpi) * max(0.5, 1.0 - t.pDx3 * g2) * lam_mx);
   const f64 Dx = mu_x * fz;
   const f64 Kxk = max(100.0, fz * (t.pKx1 + t.pKx2 * dfz) * exp(t.pKx3 * dfz) * (1.0 + t.ppx1 * dpi + t.ppx2 * dpi * dpi) * lam_K);
 
