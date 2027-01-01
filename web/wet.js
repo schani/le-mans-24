@@ -1,6 +1,6 @@
 // Water seen from the road. Trace against this picture's depth, before the glow and film curve.
 // Work at the resolution of that depth map. Only road triangles can receive a reflection.
-import { F, TRACK_VS, TRACK_FS, FINAL_FS, CAR_VS, CAR_FS } from './shaders.js';
+import { F, TRACK_VS, TRACK_FS, CAR_VS, CAR_FS } from './shaders.js';
 import { MIRRORS, SCREEN } from './glsl.js';
 import { grid } from './wear.js';
 import { VOLUME } from './surround.js';
@@ -121,14 +121,13 @@ export function surface(s) {
 }
 class Water {
   constructor(s) {
-    const { gl, p } = s, T = gl.TEXTURE_2D;
+    const { gl, p } = this.s = s, T = gl.TEXTURE_2D;
     this.parts = [s.grass, s.wheels, s.things].map(part => [part, part.p, part.wet()]);
-    this.dry = { solid: p.solid, final: p.final, car: p.car, carHoles: p.carHoles };
+    this.dry = { solid: p.solid, car: p.car, carHoles: p.carHoles };
     const body = k => s.program(CAR_VS, CAR_FS.replace('in vec3 vP', '#define WET\nconst int PASS = ' + k + ';\nin vec3 vP'));
     this.wet = {
       car: body(0), carHoles: body(1),
-      solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()')),
-      final: s.program(SCREEN, FINAL_FS.replace('void main()', 'uniform sampler2D uWater;\nvoid main()').replace('unsqueeze(enlarged(uv))', 'unsqueeze(enlarged(uv)) + texture(uWater, uv).rgb'), { uWater: 28 })
+      solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()'))
     };
     this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30 });
     this.wakes = new Wakes(s);
@@ -152,8 +151,9 @@ class Water {
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(0, 0, a, b); gl.useProgram(this.trace.p); gl.bindVertexArray(track.vao);
     for (const l of track.wet) s.elements(l, seen);
-    gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.image); gl.activeTexture(gl.TEXTURE0);
   }
+  // the mirror images for the last pass, which the spray covers too (air.js)
+  show() { const { gl } = this.s; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.image); gl.activeTexture(gl.TEXTURE0); }
 }
 
 // Tracks in water last seconds. Keep short wheel paths in world coordinates and
