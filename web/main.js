@@ -144,4 +144,4 @@ function showPad(force) {
 requestAnimationFrame(input);
 // ---- start: use the image the server offers, or the one that the browser remembers, or the archive the server offers
 if (!self.crossOriginIsolated) fail(NO_SHARED); Object.assign(self, { settings: saved, startSelected: start, startRace: race, motors, shownPoster: () => posters.shown, posterPanel: () => posters.panel, device, posterAxes: () => posters.axes });
-const [offered, old] = await Promise.all([fetch('/disc/').then(r => r.ok ? r.json() : []).catch(() => []), kept.load()]); if (!info && !source && !unpacker) { if (offered.some(f => SHEET.test(f.name))) useDisc(offered, true); else if (old) useKept({ ...old, old: true }); else if (offered.length) useArchive(offered[0], true); }
+const oldP = kept.load(), offered = await fetch('/disc/').then(r => r.ok ? r.json() : []).catch(() => []); if (!info && !source && !unpacker) { if (offered.some(f => SHEET.test(f.name))) useDisc(offered, true); else { const old = await oldP; if (!info && !source && !unpacker) { if (old) useKept({ ...old, old: true }); else if (offered.length) useArchive(offered[0], true); } } }
