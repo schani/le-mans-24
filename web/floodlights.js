@@ -20,7 +20,7 @@ export function illuminate(T, X, I, list, put, lamps) {
       put('flood', x, y, z, ox, oz, { far: 740 });
       lamps.push({ at: point(9, 0.4), to: [-ox * 0.8, -0.6, -oz * 0.8], range: 52, colour: cold });
     } else if (form === 'roof') {
-      lamps.push({ at: point(4.9, 9), to: [-ox * 0.75, -0.66, -oz * 0.75], range: 58, colour: cold });
+      lamps.push({ at: point(4.9, 9), to: [-ox * 0.75, -0.66, -oz * 0.75], range: 58, colour: [0.56, 0.59, 0.68] });
     } else if (form === 'post' || form === 'timing') {
       const at = point(form === 'post' ? 2.97 : 2.86, 0.72);
       strip(at, ox, oz);
