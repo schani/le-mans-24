@@ -2,7 +2,7 @@
 
 ![A Jaguar XJR-9 chases the field towards the Dunlop bridge at sunset](docs/screenshot.jpg)
 
-**Play it: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/)** or [lemans24.flingit.run](https://lemans24.flingit.run) (you need your own disc image, see below)
+**Play it: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/)** (you need your own disc image, see below)
 
 The racing part of *Test Drive Le Mans* (Dreamcast, USA), rebuilt from the program on the disc. It runs as WebAssembly with a WebGL 2 picture, at up to 120 pictures per second. Tracks, cars, textures, sounds and tables are all read from your disc image; none of them are in this repository or on the website. This is a fan project and has nothing to do with the makers of the game.
 
@@ -12,7 +12,7 @@ The game itself, its state and its sound are the original's, bit for bit. The pi
 
 You need one file: the image of the disc of *Test Drive Le Mans* (USA), packed as `.7z` or `.zip` with the disc's `.bin` tracks inside. Choose it in the page or drop it there. It stays on your computer: the page unpacks it in the browser (about 15 seconds for a `.7z`, 2 for a `.zip`) and uploads nothing. The browser remembers the 60 MB of the 1.2 GB that the race needs, so next time the menu is there at once; "Remove from browser" deletes them. An unpacked image works as well: choose the `.cue` (or `.gdi`) together with all its tracks.
 
-Online: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/), always the newest state of the branch `main` (`.github/workflows/pages.yml`), or [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
+Online: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/), always the newest state of the branch `main` (`.github/workflows/pages.yml`). On your own computer, with nothing but Node:
 
 ```
 node web/serve.mjs            # then open http://localhost:8024/
@@ -166,7 +166,7 @@ The memory layout is the console's: a 16 MB block with the original addresses. T
 
 The page runs as it is: the finished engine is in the repository (`web/data/engine.wasm.gz`). To build it again: `tools/regen.sh` (decompile and check that it compiles), then `FUEL= engine/build.sh`. (`engine/unpack/build.sh` builds the unpacker; it needs nothing but clang and `rust-lld`. `engine/motor/build.sh` builds the simulated motors and needs Node as well, to measure how loud each engine is. `OUT=web/data/sim.wasm engine/sim/build.sh` builds the new simulation; clang, `rust-lld` and Node are enough for it.) That needs clang with the wasm32 target, Rust's `rust-lld` and Node, and files in `build/` that are not in the repository because they come from the disc or from recordings: the files of the disc in `build/disc` (`tools/iso.mjs`), the list of program parts that run (`build/cov_all.bin`, recorded with the emulator in `oracle/`), and the translated sound driver (`tools/arm/`). There is no script yet that does all of this from the beginning.
 
-The website: `site/` holds the small project for [Fling](https://www.npmjs.com/package/flingit). In that folder, `npm install`, then `npx flingit push` copies `web/` and puts it online, with the headers.
+The website: every push to `main` copies `web/` with `node site/build.mjs` to `site/dist` and puts it on GitHub Pages (`.github/workflows/pages.yml`).
 
 ## How it is checked
 

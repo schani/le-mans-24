@@ -22,6 +22,6 @@ jobs:
       - run: node site/build.mjs
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site/dist/client/game
+          path: site/dist
       - id: deploy
         uses: actions/deploy-pages@v5
