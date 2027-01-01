@@ -27,7 +27,7 @@ onmessage = async ({ data: m }) => { try {
   else if (m.cmd === 'start') { await engineReady; await start(m); } } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 
 async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth = 1, jobs = [], graphics, motors: shared }) {
-  const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), lastRescue = Atomics.load(C, CTL.RESCUE), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
+  const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, showers, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), lastRescue = Atomics.load(C, CTL.RESCUE), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
   // Only load the new simulation when explicitly requested via "# sim new" in LEMANS.INI
   if (/^\s*#\s*sim\s+new\b/m.test(ini)) {
     const [{ openSim }, { openSimData, parseIni }, { Bridge, SIM_RING_BYTES }, simRes] = await Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js'), fetch(new URL('./data/sim.wasm', import.meta.url))]);
@@ -37,6 +37,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     if (graphics !== 'new') iniCfg.weather = null;
     simRing = new SharedArrayBuffer(SIM_RING_BYTES);
     bridge = new Bridge({ sim, bundle, ini: iniCfg, ring: simRing });
+    if (iniCfg.weather && iniCfg.weather.kind !== 'dry') showers = (await import('./showers.js')).Showers;
     delay = 6;
   }
   const rawInput = () => {
@@ -59,7 +60,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   // the memory after a step, for the pictures until the next one
   const snap = () => { stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); return { seq, which, state, game: lastGame, due: test ? 0 : at + abs + delay, pack, wide: C[CTL.WIDE] / 10000 || 1 }; };
   const settle = () => { const S = hand.state, m = Atomics.exchange(S, S.length - 1, 0) / 100; if (!m) return; if (m < 1.2) delay += Math.min(4, 2.2 - m); else if (m > 3.6) delay -= 0.5; delay = Math.max(bridge ? 4 : 5, Math.min(25, delay)); }; // m: how early almost all pictures of the last second were ready
-  const sound = () => { const x = e.x, t = e.u32[x.soundSamples.value >> 2], b = x.soundOut() >> 1; if (got < t - 32768) got = t - 32768; const on = Atomics.load(C, CTL.AUDIO); let w = C[CTL.WPOS]; const free = RING - (w - Atomics.load(C, CTL.RPOS)); if (!on || !racing) { got = t; return; } if (t - got > free) got = t - free; for (; got < t; got++, w++) { const i = got % 32768 * 2, o = w % RING * 2; R[o] = e.i16[b + i]; R[o + 1] = e.i16[b + i + 1]; } Atomics.store(C, CTL.WPOS, w); };
+  const sound = () => { const x = e.x, t = e.u32[x.soundSamples.value >> 2], b = x.soundOut() >> 1; if (got < t - 32768) got = t - 32768; const on = Atomics.load(C, CTL.AUDIO); let w = C[CTL.WPOS]; const free = RING - (w - Atomics.load(C, CTL.RPOS)); if (!on || !racing) { got = t; return; } if (t - got > free) got = t - free; for (; got < t; got++, w++) { const i = got % 32768 * 2, o = w % RING * 2; R[o] = e.i16[b + i]; R[o + 1] = e.i16[b + i + 1]; } if (bridge?.rain) (bridge.sound ??= new showers(bridge.rain)).mix(R, C[CTL.WPOS], w, bridge, e); Atomics.store(C, CTL.WPOS, w); };
   // samples of sound in store. If the simulated motors were late, this computer is busy with other things: some more, and less again after half a minute without trouble
   const lates = shared && new Int32Array(shared); let ahead = 2600, late = lates?.[M.LATE], calm = 0; const store = () => { const l = lates?.[M.LATE]; if (l !== late) { late = l; calm = 0; ahead = Math.min(5000, ahead + 600); } else if (++calm > 30 && ahead > 2600) ahead -= 100; };
   // one vertical blank: hand over the sound, then sleep until it is due. The sound card's clock leads: the speed is trimmed to keep its queue at a constant length
