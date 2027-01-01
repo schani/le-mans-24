@@ -512,6 +512,129 @@ let suz10;
     `p64(1.0/0.8/0.6)=${p10.toFixed(2)}/${p08.toFixed(2)}/${p06.toFixed(2)}s, maxGapVsHands=${maxGap >= 0 ? '+' : ''}${maxGap.toFixed(2)}s (<=0.40), gridLoss=+${worstGridLoss.toFixed(2)}s (<=0.60), gridHits=${gridRes.hits} [${classSummary.join(' ')}]`);
 }
 
+// 13. Wind & gust stability (7.6 m/s + gust 0.7 on Suzuka, 3 laps, zero trips off-road)
+{
+  const sim = await fresh();
+  sim.track(suzuka.col, suzuka.lin);
+  Object.assign(sim.weather, { wind_x: 7.0, wind_y: 3.0, gust: 0.7 });
+  sim.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel: 40 });
+  const s0 = snapLine(sim.line(0, 0, 0));
+  sim.place(0, s0.x, s0.y, s0.z + 0.05, s0.heading, 30);
+  sim.inputs[0].mode = 3; sim.inputs[0].skill = 1.0;
+  const me = sim.cars[0];
+  let off3 = 0, wasOff = false, walls = 0, lastLap = me.laps, t0 = 0, lastT = 0;
+  for (let k = 0; k < 120 * 260 * 3 && me.laps < 3; k++) {
+    sim.step();
+    const o = me.off_road >= 3;
+    if (o && !wasOff) off3++;
+    wasOff = o;
+    for (let e = 0; e < sim.eventCount(); e++) if (sim.events[e].other === -1) walls++;
+    if (me.laps > lastLap) { lastLap = me.laps; lastT = (k - t0) / 120; t0 = k; }
+  }
+  check('13. Wind & gusts (7.6 m/s, 3 laps)', me.laps >= 3 && off3 === 0 && walls === 0 && lastT <= 135,
+    `Lap3=${fmt(lastT)}, off3=${off3}, walls=${walls}`);
+}
+
+// 14. Character diversity (pace & corner lines across slots) + wet-line search off rubbered groove
+{
+  const slots = [0, 3, 7, 15];
+  const dryLaps = [], drySides = [];
+  for (const sl of slots) {
+    const sim = await fresh();
+    sim.track(suzuka.col, suzuka.lin);
+    sim.car(sl, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+    const s0 = snapLine(sim.line(0, 0, 0));
+    sim.place(sl, s0.x, s0.y, s0.z + 0.05, s0.heading, 30);
+    sim.inputs[sl].mode = 3; sim.inputs[sl].skill = 1.0;
+    const me = sim.cars[sl];
+    let t0 = 0, lap2 = 0, sideSum = 0, sideN = 0;
+    for (let k = 0; k < 120 * 300; k++) {
+      sim.step();
+      if (me.laps === 1) {
+        if (!t0) t0 = k;
+        if (k % 12 === 0 && me.line_s > 600 && me.line_s < 2600) { sideSum += me.line_side; sideN++; }
+      }
+      if (me.laps === 2) { lap2 = (k - t0) / 120; break; }
+    }
+    dryLaps.push(lap2);
+    drySides.push(sideSum / Math.max(1, sideN));
+  }
+  const paceSpread = Math.max(...dryLaps) - Math.min(...dryLaps);
+  const lineSpread = Math.max(...drySides) - Math.min(...drySides);
+
+  // Wet-line search in rain: driver moves off the rubbered groove (|line_side| > 0.45 m)
+  const simW = await fresh();
+  simW.track(suzuka.col, suzuka.lin);
+  simW.weather.wet = 0.75; simW.weather.film = 0.75; simW.weather.pools = 0.7;
+  simW.car(3, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+  simW.service(3, 25, 4);
+  const s0w = snapLine(simW.line(0, 0, 0));
+  simW.place(3, s0w.x, s0w.y, s0w.z + 0.05, s0w.heading, 30);
+  simW.inputs[3].mode = 3; simW.inputs[3].skill = 1.0;
+  let wetOffSum = 0, wetN = 0, wetOff3 = 0;
+  for (let k = 0; k < 120 * 80; k++) {
+    simW.step();
+    const me = simW.cars[3];
+    if (me.off_road >= 3) wetOff3++;
+    if (k > 600 && k % 12 === 0) { wetOffSum += Math.abs(me.line_side); wetN++; }
+  }
+  const meanWetSide = wetOffSum / Math.max(1, wetN);
+  check('14. Character + wet-line search', paceSpread >= 0.4 && lineSpread >= 0.05 && meanWetSide >= 0.45 && wetOff3 === 0,
+    `paceSpread=${paceSpread.toFixed(2)}s, lineSpread=${lineSpread.toFixed(2)}m, rain|side|=${meanWetSide.toFixed(2)}m, rainOff3=${wetOff3}`);
+}
+
+// 15. Human mistakes (skill 0.6 vs 1.0) & multi-class / duel etiquette
+{
+  const countMistakes = async sk => {
+    const sim = await fresh();
+    sim.track(suzuka.col, suzuka.lin);
+    sim.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+    const s0 = snapLine(sim.line(0, 0, 0));
+    sim.place(0, s0.x, s0.y, s0.z + 0.05, s0.heading, 30);
+    sim.inputs[0].mode = 3; sim.inputs[0].skill = sk;
+    const me = sim.cars[0];
+    let missEv = 0, missRun = 0, off3 = 0;
+    for (let k = 0; k < 120 * 440 && me.laps < 3; k++) {
+      sim.step();
+      const inp = sim.inputs[0];
+      if (me.laps >= 1) {
+        if (me.off_road >= 3) off3++;
+        if (me.speed > 22 && inp.clutch > 0.8 && Math.abs(me.shifting) < 0.1) {
+          missRun++; if (missRun === 15) missEv++;
+        } else missRun = 0;
+      }
+    }
+    return { missEv, off3 };
+  };
+  const m10 = await countMistakes(1.0);
+  const m06 = await countMistakes(0.6);
+
+  // Multi-class pass: Toyota GT-One catches Porsche #64 on Suzuka -> clean pass, GT2 holds steady line
+  const simM = await fresh();
+  simM.track(suzuka.col, suzuka.lin);
+  const s0 = snapLine(simM.line(0, 0, 0));
+  const lGT = walkLine(simM, s0, +28);
+  simM.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+  simM.car(1, await loadPhys('toyota28'), 'toyota28', { trim: 1.0, fuel: 25 });
+  simM.place(0, lGT.x, lGT.y, lGT.z + 0.05, lGT.heading, 46);
+  simM.place(1, s0.x, s0.y, s0.z + 0.05, s0.heading, 58);
+  simM.inputs[0].mode = 3; simM.inputs[0].skill = 1.0;
+  simM.inputs[1].mode = 3; simM.inputs[1].skill = 1.0;
+  let mcHits = 0, mcPassed = false, maxGtLatVel = 0, prevGtSide = simM.cars[0].line_side;
+  for (let k = 0; k < 120 * 22; k++) {
+    simM.step();
+    for (let e = 0; e < simM.eventCount(); e++) if (simM.events[e].other >= 0) mcHits++;
+    const c0 = simM.cars[0], c1 = simM.cars[1];
+    if (k > 60 && c1.line_s > c0.line_s - 45 && c1.line_s < c0.line_s + 5) {
+      maxGtLatVel = Math.max(maxGtLatVel, Math.abs(c0.line_side - prevGtSide) * 120);
+    }
+    prevGtSide = c0.line_side;
+    if (c1.line_s > c0.line_s + 12) mcPassed = true;
+  }
+  check('15. Mistakes + multi-class pass', m06.missEv > m10.missEv && m06.off3 === 0 && m10.off3 === 0 && mcHits === 0 && mcPassed && maxGtLatVel < 4.5,
+    `missShifts(s1.0/s0.6)=${m10.missEv}/${m06.missEv}, off3=${m10.off3}/${m06.off3}, multiClass(hits=${mcHits},pass=${mcPassed},gtLatV=${maxGtLatVel.toFixed(1)}m/s)`);
+}
+
 if (fails > 0) {
   console.log(`\n${fails} check(s) FAILED.`);
   process.exit(1);
