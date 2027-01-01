@@ -539,6 +539,11 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.trait_tyre    = 0.5 * (trait_hash(slot, 14) + 1.0);
   st.trait_rain    = 0.5 * (trait_hash(slot, 15) + 1.0);
   st.trait_line    = trait_hash(slot, 16);
+  st.grip_raw      = 1.0;
+  st.lat_trim      = 0.0;
+  st.gust_feel     = 0.0;
+  st.aero_feel     = 1.0;
+  st.wet_vis       = clamp(sim_weather.wet, 0.0, 1.0);
   st.init = 1;
 }
 
@@ -602,27 +607,120 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   const f64 psi_p_now = atan2(ty_now, tx_now);
   const f64 head_diff = wrap_pi(psi_p_now - car_heading);
 
-  // 2. Live grip estimate (tyre temperature, wear, wetness, hydroplaning, off-road dirt)
-  f64 g_sum = 0.0, w_sum = 0.0;
-  for (int w = 0; w < WHEELS; w++) {
-    if (c.wheel[w].touching > 0.5 && c.wheel[w].load > 50.0) {
-      f64 lw = c.wheel[w].load;
-      g_sum += c.wheel[w].grip * lw;
-      w_sum += lw;
-    }
-  }
+  // 2. Live grip estimate
   f64 wet_now = clamp(sim_weather.wet, 0.0, 1.0);
-  f64 grip_inst = (w_sum > 100.0) ? (g_sum / w_sum) / max(0.3, f.grip) : (1.0 - 0.40 * wet_now);
-  grip_inst = clamp(grip_inst, 0.14, 1.08);
-  if (st.tick <= 2) {
-    st.grip_est = grip_inst;
+  if (!realistic) {
+    // Arcade: keep exact bit-for-bit original grip lookup
+    f64 g_sum = 0.0, w_sum = 0.0;
+    for (int w = 0; w < WHEELS; w++) {
+      if (c.wheel[w].touching > 0.5 && c.wheel[w].load > 50.0) {
+        f64 lw = c.wheel[w].load;
+        g_sum += c.wheel[w].grip * lw;
+        w_sum += lw;
+      }
+    }
+    f64 grip_inst = (w_sum > 100.0) ? (g_sum / w_sum) / max(0.3, f.grip) : (1.0 - 0.40 * wet_now);
+    grip_inst = clamp(grip_inst, 0.14, 1.08);
+    if (st.tick <= 2) {
+      st.grip_est = grip_inst;
+    } else {
+      f64 alpha_g = (grip_inst < st.grip_est) ? 0.12 : 0.025;
+      if (sim_weather.pools > 0 && v > 32 && grip_inst < st.grip_est) alpha_g = 0.032;
+      st.grip_est = mix(st.grip_est, grip_inst, alpha_g);
+    }
   } else {
-    // Drop quickly when grip falls (wet hydroplaning, cold tyres, wear), recover gradually
-    f64 alpha_g = (grip_inst < st.grip_est) ? 0.12 : 0.025;
-    // Do not stamp on the brakes halfway across a pool. Estimate the
-    // braking grip over several car lengths, not the worst single wheel.
-    if (sim_weather.pools > 0 && v > 32 && grip_inst < st.grip_est) alpha_g = 0.032;
-    st.grip_est = mix(st.grip_est, grip_inst, alpha_g);
+    // Realistic: feel grip with human delay from what the car does (never reads wheel.grip or wind)
+    // Visual prior sees rain, wet film, and standing pools on the road ahead
+    f64 vis_target = max(wet_now, max(0.58 * clamp(sim_weather.film, 0.0, 1.0), 0.58 * clamp(sim_weather.pools, 0.0, 1.0)));
+    st.wet_vis = (st.tick <= 2) ? vis_target : mix(st.wet_vis, vis_target, dt * 0.65);
+    f64 mu_vis = 1.0 - 0.16 * smooth(0.0, 0.30, st.wet_vis) - 0.28 * st.wet_vis;
+    if (st.wet_vis > 0.15) mu_vis *= (1.0 + 0.03 * (st.trait_rain - 0.5) * st.wet_vis);
+    mu_vis = clamp(mu_vis, 0.44, 1.02);
+
+    if (st.tick <= 2) {
+      st.grip_raw = mu_vis;
+      st.grip_est = mu_vis;
+    } else {
+      f64 m_ratio = cp.mass_ref / max(100.0, c.mass);
+      f64 k_df_a = cp.k_df * m_ratio * clamp(st.aero_feel, 0.65, 1.10);
+      f64 az_g = G_ACC + k_df_a * v * v;
+      f64 ls_g = clamp(1.0 - 0.195 * max(0.0, az_g / G_ACC - 1.05), 0.62, 1.0);
+      f64 a_drag_still = cp.k_d * m_ratio * v * v;
+      f64 a_drag_g = a_drag_still * clamp(st.aero_feel, 0.65, 1.15) + 0.015 * az_g + G_ACC * g_trk.p[st.seg].slope;
+      f64 fz_tot_g = c.wheel[0].load + c.wheel[1].load + c.wheel[2].load + c.wheel[3].load;
+      f64 fz_min_g = 0.16 * fz_tot_g;
+      f64 min_sl = 0.0, max_sl = 0.0, sa_f = 0.0, sa_r = 0.0;
+      for (int w = 0; w < WHEELS; w++) {
+        if (c.wheel[w].touching > 0.5 && c.wheel[w].load >= fz_min_g) {
+          min_sl = min(min_sl, c.wheel[w].slip_ratio);
+          max_sl = max(max_sl, c.wheel[w].slip_ratio);
+          f64 asa = abs(c.wheel[w].slip_angle);
+          if (w < 2) sa_f = max(sa_f, asa); else sa_r = max(sa_r, asa);
+        }
+      }
+      f64 sa_max = max(sa_f, sa_r);
+      f64 beta_g = (vx > 2.5) ? abs(atan2(vy, vx)) : 0.0;
+
+      // Seat-of-the-pants aero feel (tailwind/headwind/thin air) from straight-line full-throttle acceleration!
+      if (v > 42.0 && st.thr_prev > 0.90 && abs(c.shifting) < 0.1 && c.limiter < 0.5 && c.clutch > 0.95
+          && c.draught < 0.05 && c.off_road < 0.5 && abs(c.accel.y) < 3.0 && max_sl < 0.08 && a_drag_still > 0.45) {
+        // 0.88 accounts for drivetrain efficiency (~0.926) and rotational inertia during high-gear pull
+        f64 p_eng = max(0.0, c.torque) * (c.rpm * (PI / 30.0)) * 0.88;
+        f64 a_exp = p_eng / (max(100.0, c.mass) * v) - a_drag_still - 0.015 * (G_ACC + cp.k_df * m_ratio * v * v) - G_ACC * g_trk.p[st.seg].slope;
+        f64 aero_obs = clamp((a_drag_still - (c.accel.x - a_exp)) / a_drag_still, 0.62, 1.25);
+        st.aero_feel = mix(st.aero_feel, aero_obs, 0.035);
+      } else if (v < 30.0) {
+        st.aero_feel = mix(st.aero_feel, 1.0, dt * 0.25);
+      }
+
+      if (c.off_road >= 1.5) {
+        st.grip_raw = mix(st.grip_raw, 0.50, 0.10);
+      } else if (v > 10.0) {
+        // Sensation 1: straight-line threshold lockup reveals true braking adhesion
+        if (st.brk_prev > 0.25 && min_sl < -0.16 && abs(c.accel.y) < 3.5) {
+          f64 a_brk_obs = max(1.5, (-c.accel.x) - a_drag_g);
+          f64 g_obs = clamp(a_brk_obs / max(3.0, cp.mu_brk * ls_g * az_g), 0.16, 1.04);
+          st.grip_raw = mix(st.grip_raw, g_obs, 0.14);
+        }
+        // Sensation 2: loaded tyre past peak slip angle (~9.5 deg) or body slide reveals true cornering adhesion
+        if ((sa_max > 0.165 || beta_g > 0.090) && abs(c.accel.y) > 3.5) {
+          f64 ax_b = max(0.0, (-c.accel.x) - a_drag_g);
+          f64 a_comb = sqrt(ax_b * ax_b + c.accel.y * c.accel.y);
+          f64 g_obs = clamp(a_comb / max(3.0, cp.mu_lat * ls_g * az_g), 0.16, 1.04);
+          if (g_obs < st.grip_raw) st.grip_raw = mix(st.grip_raw, g_obs, 0.14);
+          else st.grip_raw = mix(st.grip_raw, min(mu_vis, g_obs), 0.04);
+        } else if (abs(c.accel.y) > 4.5 * st.grip_est && sa_max < 0.125 && beta_g < 0.045) {
+          // Clean cornering below saturation rebuilds confidence toward visual prior
+          st.grip_raw = mix(st.grip_raw, mu_vis, 0.020);
+        }
+        // Sensation 3: driven wheelspin under power reveals low rear traction
+        if (st.thr_prev > 0.45 && max_sl > 0.15 && abs(c.accel.y) < 5.0) {
+          f64 a_acc_obs = max(0.8, c.accel.x + a_drag_g);
+          f64 g_obs = clamp(a_acc_obs / max(2.5, 0.62 * cp.mu_acc * ls_g * az_g), 0.18, 1.04);
+          if (g_obs < st.grip_raw) st.grip_raw = mix(st.grip_raw, g_obs, 0.07);
+        }
+        // Sensation 4: hydroplaning drag/float in standing water (temporary dip, recovers once clear)
+        bool hydro = ((wet_now > 0.15 || sim_weather.pools > 0.25) && v > 22.0 && st.brk_prev < 0.05 && min_sl < -0.055);
+        if (hydro) {
+          st.grip_raw = mix(st.grip_raw, min(st.grip_raw, 0.44), 0.10);
+        }
+        // Visual worsening lowers belief immediately; on straights only recover a puddle dip below 0.52 (never erase corner/tyre fade!)
+        if (mu_vis < st.grip_raw) {
+          st.grip_raw = mix(st.grip_raw, mu_vis, 0.018);
+        } else if (!hydro && st.grip_raw < min(0.56, mu_vis) && abs(c.accel.y) < 2.0 && st.brk_prev < 0.05) {
+          st.grip_raw = mix(st.grip_raw, min(0.56, mu_vis), 0.008);
+        }
+      }
+
+      // Human perception lag (140..280 ms dropping, slower confidence rebuild)
+      f64 feel_skill = 0.6 * skill + 0.4 * (st.wet_vis > 0.20 ? st.trait_rain : st.trait_tyre);
+      f64 tau_drop = mix(0.28, 0.14, feel_skill);
+      f64 alpha_drop = dt / tau_drop;
+      if (sim_weather.pools > 0 && v > 32.0) alpha_drop = min(alpha_drop, 0.032);
+      f64 alpha_rise = dt / mix(3.2, 1.6, feel_skill);
+      f64 alpha_g = (st.grip_raw < st.grip_est) ? alpha_drop : alpha_rise;
+      st.grip_est = clamp(mix(st.grip_est, st.grip_raw, alpha_g), 0.16, 1.06);
+    }
   }
 
   // 3. Stuck / spun detection & self-recovery (reverse gear + look before rejoining)
@@ -1058,16 +1156,43 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 beta_ex = (beta_abs > beta_thr) ? ((beta >= 0.0 ? 1.0 : -1.0) * (beta_abs - beta_thr)) : 0.0;
   f64 delta_catch = 0.0;
   bool catching = false;
+  bool understeering = false;
   if (v > 6.0) {
-    delta_catch = (+1.55 * beta_ex - 0.16 * dr) / lock_rad;
-    catching = (beta_abs > 0.075 || abs(dr) > 0.35);
+    if (!realistic) {
+      delta_catch = (+1.55 * beta_ex - 0.16 * dr) / lock_rad;
+      catching = (beta_abs > 0.075 || abs(dr) > 0.35);
+    } else {
+      // Distinguish true oversteer / crosswind yaw gust from front-end understeer:
+      // in a corner, dr opposing kappa (with small beta) means front tyres are already saturated!
+      understeering = (abs(kappa_now) > 0.002 && dr * kappa_now < -0.05 && beta_abs < 0.065);
+      f64 dr_use = understeering ? 0.0 : dr;
+      delta_catch = (+1.55 * beta_ex - 0.16 * dr_use) / lock_rad;
+      catching = (beta_abs > 0.075 || (!understeering && abs(dr) > 0.35));
+
+      // Feel steady crosswinds & gusts purely from chassis drift and yaw perturbations
+      if (c.off_road < 0.5 && v > 16.0) {
+        if (beta_abs < 0.055 && !understeering && abs(kappa_now) < 0.012) {
+          f64 trim_rate = -0.018 * clamp(e_y, -1.5, 1.5) + 0.030 * clamp(e_psi, -0.15, 0.15);
+          st.lat_trim = clamp(st.lat_trim + trim_rate * dt, -0.065, 0.065);
+          if (abs(e_y) < 0.12) st.lat_trim *= (1.0 - 0.30 * dt);
+        } else {
+          st.lat_trim *= (1.0 - 1.2 * dt);
+        }
+        // Unexpected yaw/lateral buffeting at high speed signals gusty wind -> carry slightly more margin
+        f64 yaw_gust = (abs(kappa_now) < 0.008 && beta_abs < 0.05) ? max(0.0, abs(dr) - 0.045) : 0.0;
+        f64 lat_gust = (abs(kappa_now) < 0.006 && abs(st.side_target) < 0.3) ? max(0.0, abs(edot_y) - 0.65) * 0.18 : 0.0;
+        f64 gust_sig = clamp((yaw_gust * 4.5 + lat_gust) * smooth(25.0, 55.0, v), 0.0, 1.0);
+        if (gust_sig > st.gust_feel) st.gust_feel = mix(st.gust_feel, gust_sig, 0.06);
+        else st.gust_feel = max(0.0, st.gust_feel - dt * 0.07);
+      }
+    }
   }
 
-  f64 steer_raw = clamp(delta_ff + delta_fb + delta_catch, -1.0, 1.0);
-  // Exact geometric front-slip cap: alpha_f = delta_wheel - beta - a*r/vx -> keep |alpha_f| <= 0.24 rad (~13.8 deg)
+  f64 steer_raw = clamp(delta_ff + delta_fb + delta_catch + (realistic ? st.lat_trim : 0.0), -1.0, 1.0);
+  // Exact geometric front-slip cap: alpha_f = delta_wheel - beta - a*r/vx -> keep |alpha_f| <= peak window
   if (!catching && vx > 5.0) {
     f64 base_w = beta + (0.5 * f.wheelbase) * c.omega_own.z / vx;
-    f64 max_a = (c.off_road >= 2.5) ? 0.28 : 0.24;
+    f64 max_a = (c.off_road >= 2.5) ? 0.28 : (realistic && understeering ? 0.19 : 0.24);
     f64 lo = (base_w - max_a) / lock_rad;
     f64 hi = (base_w + max_a) / lock_rad;
     steer_raw = clamp(steer_raw, max(-1.0, lo), min(1.0, hi));
@@ -1096,6 +1221,16 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 offline_fac = 1.0 - clamp((offline_m - 0.9) * 0.036, 0.0, 0.15) * corner_urg;
   f64 draught_fac = 1.0 - 0.055 * clamp(c.draught, 0.0, 1.0) * smooth(25.0, 65.0, v) * corner_urg;
   f64 v_scale = grip_speed_fac * pace_skill * mass_fac * offline_fac * draught_fac;
+  if (realistic) {
+    if (st.aero_feel < 0.98 && v > 30.0) {
+      f64 az_nom = G_ACC + cp.k_df * v * v;
+      f64 az_felt = G_ACC + cp.k_df * clamp(st.aero_feel, 0.65, 1.0) * v * v;
+      v_scale *= sqrt(az_felt / max(1.0, az_nom));
+    }
+    if (st.gust_feel > 0.02) {
+      v_scale *= (1.0 - 0.028 * st.gust_feel * smooth(32.0, 58.0, v) * corner_urg);
+    }
+  }
   if (wet_now > 0) v_scale *= 1 - wet_now * (0.07 * c.draught + 0.045 * min(1.0, offline_m) + 0.06 * crowd * corner_urg);
 
   f64 tx_t, ty_t, k_t, vp_now, vp_nxt;
@@ -1110,12 +1245,14 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   // Additional dense lookahead braking check (for lower-skill earlier braking, wet/cold tyres, brake bias/fade, or overspeed)
   f64 brk_skill = 0.72 + 0.28 * skill;
   if (realistic) brk_skill *= (1.0 + 0.030 * (st.trait_courage - 0.5));
-  f64 k_df_live = cp.k_df * (1.0 - 0.28 * clamp(c.draught, 0.0, 1.0));
+  f64 aero_use = realistic ? clamp(st.aero_feel, 0.65, 1.06) : 1.0;
+  f64 k_df_live = cp.k_df * (1.0 - 0.28 * clamp(c.draught, 0.0, 1.0)) * aero_use;
   f64 az_now = G_ACC + k_df_live * v * v;
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
+  if (realistic && st.gust_feel > 0.02) a_brk_eff *= (1.0 - 0.08 * st.gust_feel * smooth(35.0, 62.0, v));
   if (wet_now > 0) a_brk_eff *= 1 - 0.07 * smooth(0.0, 0.3, wet_now) - 0.08 * wet_now;
-  f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
+  f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * aero_use * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
   f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);
   f64 a_dec_look = 0.0;
 
@@ -1182,15 +1319,21 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (min_slip < -0.11) {
       // On a wet road even a fifth of the pedal keeps a wheel locked that has stopped: let go
       const f64 wet_foot = smooth(0.0, 0.3, wet_now);
-      f64 ease = clamp((-0.11 - min_slip) * (4.5 + 2.5 * wet_foot), 0.0, 0.80 + 0.19 * wet_foot);
+      f64 cap_ease = 0.80 + 0.19 * wet_foot;
+      if (realistic && min_slip < -0.22) cap_ease = max(cap_ease, mix(0.84, 0.98, clamp((-0.22 - min_slip) / 0.28, 0.0, 1.0)));
+      f64 ease = clamp((-0.11 - min_slip) * (4.5 + 2.5 * wet_foot), 0.0, cap_ease);
       u_brk *= (1.0 - ease);
       // Online braking-efficiency learning: if straight-line threshold braking locks early (e.g. rear-biased front-engine
-      // car like Viper, or fading/cold brakes), adapt st.brk_eff_est down so subsequent braking zones brake earlier!
+      // car like Viper, tailwind aero loss, or fading/cold brakes), adapt st.brk_eff_est down so subsequent braking zones brake earlier!
       if (v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
         f64 actual_a_brk = max(2.0, (-c.accel.x) - a_drag);
         f64 expected_a_brk = max(4.0, cp.mu_brk * ls_now * st.grip_est * az_now);
         f64 ratio = clamp(actual_a_brk / expected_a_brk, 0.55, 1.02);
         if (ratio < st.brk_eff_est) st.brk_eff_est = mix(st.brk_eff_est, ratio, 0.08);
+      }
+      // Feel high-speed braking shortfall (tailwind / gust) even when turning in
+      if (realistic && v > 42.0 && c.off_road < 0.5 && min_slip < -0.28) {
+        st.gust_feel = clamp(st.gust_feel + 0.12 * dt * 10.0, 0.0, 1.0);
       }
     } else if (u_brk > 0.55 && v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
       // Only relax brk_eff_est upward if hard threshold braking actually achieves higher decel without locking
@@ -1198,11 +1341,20 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       f64 expected_a_brk = max(4.0, cp.mu_brk * ls_now * st.grip_est * az_now);
       if (actual_a_brk > expected_a_brk * st.brk_eff_est * 0.96) {
         st.brk_eff_est = mix(st.brk_eff_est, 1.0, 0.004);
+      } else if (realistic && v > 42.0 && actual_a_brk < expected_a_brk * 0.85) {
+        // Tailwind reduces both aero drag & downforce -> actual decel falls short even without locking
+        f64 ratio = clamp(actual_a_brk / expected_a_brk, 0.65, 1.0);
+        st.brk_eff_est = mix(st.brk_eff_est, ratio, 0.04);
+        st.gust_feel = clamp(st.gust_feel + 0.04, 0.0, 1.0);
       }
     }
     // Bleed brake quickly if tail steps out so rear tyres immediately recover lateral grip
     if (beta_abs > 0.055) {
       u_brk *= max(0.0, 1.0 - (beta_abs - 0.055) * 12.0);
+    }
+    // In realistic mode, also ease brake gently if front tyres are ploughing hard in corner entry understeer
+    if (realistic && understeering && abs(c.accel.y) > 4.0) {
+      u_brk *= 0.82;
     }
   }
 

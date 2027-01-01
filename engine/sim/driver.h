@@ -36,4 +36,10 @@ struct SimDriverState {
   f64 trait_tyre;        // [0..1]  feeling for tyres & brakes
   f64 trait_rain;        // [0..1]  feeling for rain & wet lines
   f64 trait_line;        // [-1..1] personal cornering/apex line preference
+  // Delayed grip perception & wind/gust feel (realistic mode; never reads wheel.grip or wind)
+  f64 grip_raw;          // instantaneous grip inferred from car motion (slip/accel)
+  f64 lat_trim;          // steady lateral disturbance steering trim (crosswinds)
+  f64 gust_feel;         // [0..1] perceived high-speed aero/gust disturbance
+  f64 aero_feel;         // perceived aero ratio (v_air/v)^2 from straight-line pull/braking
+  f64 wet_vis;           // smoothed visual road wetness prior [0..1]
 };
