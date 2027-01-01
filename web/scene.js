@@ -268,7 +268,7 @@ export class Scene extends Renderer {
     gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.vb); const vbBytes = nv * 32; if (vbBytes > slot.vc) { slot.vc = Math.max(65536, 1 << (32 - Math.clz32(vbBytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.vc, gl.STREAM_DRAW); } gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 8);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.ib); const ibBytes = ni * 4; if (ibBytes > slot.ic) { slot.ic = Math.max(32768, 1 << (32 - Math.clz32(ibBytes - 1))); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, slot.ic, gl.STREAM_DRAW); } gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, Ib, 0, ni); gl.bindVertexArray(null); }
   mixing(c, tsp) { return c === 9 ? 0o11 : c === 6 ? 0o31 : tsp >>> 26; } // how a see-through part is laid over the picture
-  stream(list, filter = 0) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
+  stream(list, filter = 0, programs = this.p) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
     let rStart = 0, rCount = 0, rBody = null;
     const flush = () => { if (!rCount) return; if (rBody) { const m = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, m.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * m.wide); } else gl.drawElements(gl.TRIANGLES, rCount, gl.UNSIGNED_INT, rStart * 4); this.stats.draws++; rCount = 0; };
     for (let i = 0, L = list.length; i < L; i++) { const rec = list[i]; if (rec.skip) continue; const t = rec.t, c = rec.c; if (filter === 1 && t === 4 && c !== 0) continue; if (filter === 2 && (t !== 4 || c === 0)) continue;
@@ -282,7 +282,7 @@ export class Scene extends Renderer {
         if (!count) continue;
         if (sameState && rCount && rBody && rStart + rCount === first) { rCount += count; continue; }
         flush();
-        if (lh !== holes) { p = holes ? this.p.carHoles : this.p.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
+        if (lh !== holes) { p = holes ? programs.carHoles : programs.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
         if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
         if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { if (t !== 4) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } } else this.texture(tsp, tcw); }
         if (lc !== c) gl.uniform1i(u.uKind, lc = c);
@@ -298,7 +298,7 @@ export class Scene extends Renderer {
         if (!count) continue;
         if (sameState && rCount && !rBody && rStart + rCount === at) { rCount += count; continue; }
         flush();
-        if (lh !== holes) { p = holes ? this.p.carHoles : this.p.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
+        if (lh !== holes) { p = holes ? programs.carHoles : programs.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
         if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
         if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { if (t !== 4) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } } else this.texture(tsp, tcw); }
         if (lc !== c) gl.uniform1i(u.uKind, lc = c);

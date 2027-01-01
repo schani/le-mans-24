@@ -1,5 +1,6 @@
 // Water seen from the road. Trace against this picture's depth, before the glow and film curve.
 // Work at the resolution of that depth map. Only road triangles can receive a reflection.
+import { Inverted } from './wetcar.js';
 import { F, TRACK_VS, TRACK_FS, FINAL_FS, CAR_VS, CAR_FS } from './shaders.js';
 import { MIRRORS, SCREEN } from './glsl.js';
 import { grid } from './wear.js';
@@ -8,7 +9,7 @@ import { hollows, SIDE } from './weather.js';
 
 const WATER = F + VOLUME + MIRRORS + `
 in vec3 vP, vN; in vec4 vWorn; in vec2 vLine; flat in vec4 vE;
-uniform sampler2D uPicture, uNear, uHollows, uSmear, uWake;
+uniform sampler2D uPicture, uNear, uHollows, uSmear, uWake, uInverted;
 uniform sampler2DArray uDetail;
 out vec4 o;
 // A ray is straight in x, y, reciprocal depth. Walk to the first crossing,
@@ -37,24 +38,17 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   vec3 soft = textureLod(uSmear, hit, 0.0).rgb;
   return mix(sky, mix(soft, clear, 0.13 + 0.8 * pool), valid);
 }
-// A narrow lobe across the reflected beam, much wider along it. Split the
-// shared tail source into the pair of lamps either side of the body.
-vec3 streaks(vec3 r, float pool, float grain) {
-  vec3 sum = vec3(0);
-  for (int i = 0; i < int(uLamps.x); i++) {
-    vec4 at = uLamp[3*i], to = uLamp[3*i+1]; bool red = to.w > 1.5;
-    vec3 d = at.xyz - vP;
-    float along = dot(d.xz, r.xz);
-    if (along < -0.5 || dot(d,d) > at.w*at.w) continue;
-    float reach = length(d.xz), side = dot(d.xz, vec2(-r.z,r.x)) / max(length(r.xz), 0.1);
-    if (red) side = abs(side) - 0.72;
-    float width = (0.068 + reach * 0.014) * (1.0 + 0.55 * grain);
-    float x = side / width, y = (d.y - r.y * length(d)) / (0.19 + reach * mix(0.19, 0.045, pool));
-    float facing = smoothstep(red ? 0.05 : 0.6, 0.94, -dot(normalize(d), to.xyz));
-    float shine = facing * smoothstep(-0.5, 0.86, along) * (1.0-smoothstep(0.68,1.0,reach/at.w)) / ((1.0 + x*x) * (1.0 + y*y) * (1.0 + 0.003 * reach * reach));
-    sum += uLamp[3*i+2].rgb * (red ? 1.9 : 0.004) * shine;
+// Sample the upside-down cars and their bulbs together. The narrow core
+// stays attached to the contact patch and the film drags light towards us.
+vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
+  vec2 u = uv + vec2(0.0, (wave*0.021 + grain*mix(0.018,0.003,pool)) * (1.0-smoothstep(8.0,40.0,dist)));
+  vec2 stepUV = vec2(0.0, mix(0.012,0.0018,pool) * clamp(10.0/dist,0.25,1.0));
+  vec4 core = textureLod(uInverted,u,0.0), blur = core*5.0;
+  for (int i=1; i<=4; i++) {
+    float k = float(i);
+    blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(5.0-k);
   }
-  return sum;
+  return mix(blur*0.04,core,0.17+0.63*pool);
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uNear, 0));
@@ -96,7 +90,8 @@ void main() {
   float grazing = 1.0 - clamp(dot(n,v), 0.0, 1.0);
   float f = (0.082 + 0.43 * pow(grazing, 4.0)) * mix(0.64, 1.0, pool);
   vec3 c = reflected(r, uv, pool) * (1.0 + wave * 0.6 + wake.y * 0.52);
-  if (uLamps.x > 0.5) c += streaks(r, pool, grain) / max(f, 0.06);
+  vec4 car = vehicles(uv,pool,grain,wave,d);
+  c = c*(1.0-car.a) + car.rgb*(1.0 + grain*0.65 + wave*0.48);
   o = vec4(c * f * wet * (1.0 + grain * (1.0 - pool)), 1.0);
 }`;
 // Streaks are a vertical convolution of exposed radiance, so small bright lights
@@ -130,7 +125,8 @@ class Water {
       solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()')),
       final: s.program(SCREEN, FINAL_FS.replace('void main()', 'uniform sampler2D uWater;\nvoid main()').replace('unsqueeze(enlarged(uv))', 'unsqueeze(enlarged(uv)) + texture(uWater, uv).rgb'), { uWater: 28 })
     };
-    this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30 });
+    this.cars = new Inverted(s);
+    this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30, uInverted: 29 });
     this.wakes = new Wakes(s);
     this.blur = s.program(SCREEN, SMEAR);
     s.finishPrograms();
@@ -147,7 +143,8 @@ class Water {
       this.image = s.make(T, gl.R11F_G11F_B10F, a, b);
       this.smear = s.make(T, gl.R11F_G11F_B10F, a >> 1, b >> 1);
     }
-    s.plain(); this.wakes.draw(s); s.bind('uSource', T, this.wakes.map); s.bind('uPicture', T, s.picture); s.target(this.smear); s.pass(this.blur, a >> 1, b >> 1);
+    this.cars.draw(s,a,b); s.bind('uRaw', T, this.cars.image);
+    this.wakes.draw(s); s.bind('uSource', T, this.wakes.map); s.bind('uPicture', T, s.picture); s.target(this.smear); s.pass(this.blur, a >> 1, b >> 1);
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.smear); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(0, 0, a, b); gl.useProgram(this.trace.p); gl.bindVertexArray(track.vao);
