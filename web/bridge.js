@@ -1,5 +1,6 @@
 // Bridge between the new 120 Hz simulation (engine/sim, web/sim.js) and the original Dreamcast engine (web/engine.js).
 // Nothing here runs when the original simulation is chosen.
+import { roadWeather } from './weather.js';
 import { HEAP } from './engine.js';
 
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
@@ -31,7 +32,7 @@ export class Hands {
   save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0, this.want, this.foot, this.pull, this.hold]; }
   restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; this.want = s[4] ?? 0; this.foot = s[5] ?? 1; this.pull = s[6] ?? 0; this.hold = s[7] ?? 0; }
   // raw: { steer (-1..1, + left), throttle (0..1), brake (0..1), handbrake (0..1), shiftUp, shiftDown, device }
-  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0, arcade = false } = {}) {
+  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, speedLimit = 0, wet = 0, arcade = false } = {}) {
     const dev = raw.device ?? DEVICE.GAMEPAD;
     const preset = AIDS[aids] ?? AIDS.auto, style = arcade ? ARCADE : REAL;
     const isWheel = dev === DEVICE.WHEEL;
@@ -61,7 +62,8 @@ export class Hands {
       this.pull += (car.accel[1] - this.pull) * DT / 0.2;
       const way = Math.atan2(car.speed_own[1] + front * car.omega_own[2], Math.max(vx, 5)), calm = 0.2 * clamp((v - 8) / 20, 0, 1) * (this.pull / Math.max(v, 8) - car.omega_own[2]), slow = clamp((v - 3) / 6, 0, 1), turn = this.want * (style.low + (1 - style.low) * this.want * this.want);
       let lead = 0; if (style.turn) { let hold = 0; for (const w of car.wheel) hold += w.grip * w.load; this.hold += (hold / Math.max(car.mass, 100) - this.hold) * (this.hold ? DT / 0.4 : 1); lead = style.turn * Math.min(1, (front - (car.wheel[2].hub[0] || -1.25)) / 2.2) * clamp((v - 4) / 24, 0, 1) * (turn * 0.9 * this.hold / Math.max(v, 8) - car.omega_own[2]); }
-      const target = clamp(turn * (dMax * (1 - slow) + preset.slip * style.slip * slow) + slow * (preset.align * way + calm + lead), -dMax, dMax);
+      const bite = wet ? 1 - wet * (0.27 + 0.20 * clamp((v - 38) / 30, 0, 1)) : 1;
+      const target = clamp(turn * (dMax * (1 - slow) + preset.slip * style.slip * slow * bite) + slow * (preset.align * way + calm + lead), -dMax, dMax);
       this.delta += clamp(target - this.delta, -6 * DT, 6 * DT);
       outSteer = clamp(this.delta / dMax, -1, 1);
     }
@@ -70,7 +72,8 @@ export class Hands {
     const maxG = Math.max(1, Math.round(car.gears || 6));
     if (preset.foot && !isWheel) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
       let far = 0; for (const w of car.wheel) if (w.hub[0] < 0 && w.load > 600) { const side = Math.abs(Math.tan(w.slip_angle)) / 0.16; far = Math.max(far, (Math.hypot(side, Math.max(0, w.slip_ratio) / 0.11) - 1) * Math.min(1, side * 3)); }
-      this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far, 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
+      this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far * (1 + wet), 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
+      if (wet) thr *= 1 - wet * Math.min(1, Math.abs(this.want) * 2) * (arcade ? 0.22 : 0.40);
     }
     if (manual) {
       if (this.gear === 0 && car.gear !== 0) this.gear = Math.round(car.gear);
@@ -91,7 +94,7 @@ export class Hands {
     }
 
     out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
-    out.abs = preset.abs; out.tc = preset.tc; out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability);
+    out.abs = preset.abs; out.tc = preset.tc; if (wet && preset.foot && !isWheel) out.tc = Math.min(1, preset.tc + wet * 0.4); out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability);
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
   }
 }
@@ -361,7 +364,8 @@ export class Bridge {
 
     const { sim, bundle, ini } = this;
     sim.clear(0);
-    const wet = readWetness(e);
+    this.rain = ini.weather && roadWeather(sim, ini.weather, ini.seconds);
+    const wet = this.rain ? sim.weather.wet : readWetness(e);
     sim.weather.wet = wet; sim.weather.style = ini.arcade ? 1 : 0; // (the cars are built accordingly)
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
 
@@ -392,12 +396,18 @@ export class Bridge {
     for (const m of meta) {
       const cd = bundle.car(m.model);
       if (!sim.car(m.slot, cd.physics, cd.name, { trim, fuel: defFuel })) throw new Error(`sim_car failed for ${cd.name}`);
+      // There is no AI pit route. Intermediates last through both halves of a shower.
+      if (this.rain) {
+        const cmp = !m.isPlayer && ini.weather.kind === 'showers' ? 3 : weatherCompound(wet);
+        sim.service(m.slot, -1, cmp);
+        e.w32(m.cp + 0x48c, m.lastDcTyre = cmp - 1);
+      }
       // Honour workshop tyre compound choice (1..3 = Hard/Inter/Wet) and fuel fraction for the player; otherwise keep weather-appropriate default
       if (m.isPlayer) {
         const dcTyre = m.lastDcTyre;
         const dcFuelFrac = e.rf(m.cp + 0x484);
         const wantFuel = ini.raceType !== 1 && dcFuelFrac > 0.05 && dcFuelFrac < 0.99 ? dcFuelFrac * (sim.cars[m.slot].fuel_max || 75) : -1;
-        const wantTyre = (dcTyre >= 1 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : 0;
+        const wantTyre = !this.rain && (dcTyre >= 1 && dcTyre <= 3) ? dcTyreToSim(dcTyre) : 0;
         if (wantFuel >= 0 || wantTyre > 0) sim.service(m.slot, wantFuel, wantTyre);
       }
       sim.place(m.slot, m.x, m.y, m.z, m.heading, 0);
@@ -583,6 +593,7 @@ export class Bridge {
     }
 
     const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
+    if (this.rain) this.rain.update(this.clock / 120);
     const pMeta = meta.find(o => o.isPlayer), pCar = pMeta ? sim.cars[pMeta.slot] : null;
     const pFx = pCar ? 1 - 2 * (pCar.q[2] * pCar.q[2] + pCar.q[3] * pCar.q[3]) : 1;
     const pFy = pCar ? 2 * (pCar.q[1] * pCar.q[2] + pCar.q[0] * pCar.q[3]) : 0;
@@ -693,7 +704,7 @@ export class Bridge {
       } else if (finished) {
         inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;
       } else if (m.isPlayer) {
-        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, speedLimit: inPit ? 16.67 : 0, arcade: ini.arcade });
+        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, wet: sim.weather.wet, speedLimit: inPit ? 16.67 : 0, arcade: ini.arcade });
       } else {
         inp.mode = 3; inp.skill = aiSkill; inp.speed_limit = inPit ? 16.67 : 0; inp.auto_gear = 1; inp.auto_clutch = 1;
       }
@@ -721,7 +732,7 @@ export class Bridge {
     const { sim, meta, conesMeta, pendingEvents } = this;
     let repacked = this.syncCarPtrs(e);
     // Live weather wetness sync + detect Dreamcast pit-crew service (fn_8c02bb84) BEFORE overwriting carPhysics
-    sim.weather.wet = readWetness(e);
+    if (!this.rain) sim.weather.wet = readWetness(e);
     if (!this.inReplay) {
       for (const m of meta) {
         if (m.pitCrewActive) continue;

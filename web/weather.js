@@ -26,3 +26,20 @@ const taken = (u, v) => { const T = hollows(), x = (u - Math.floor(u)) * SIDE - 
 export const hollow = (x, z) => 0.62 * taken(x / 64, z / 64) + 0.38 * taken((0.8 * x + 0.6 * z) / 23, (0.8 * z - 0.6 * x) / 23);
 // water at a place on the road, in millimetres. w: at(t); off: metres beside the driven line (the cars press the water away in a strip about 3.5 m wide, and it dries first)
 export const depth = (w, x, z, off) => { const lane = 1 - smooth(1.2, 3.2, Math.abs(off)), film = w.film * (1 - w.line * (0.35 + 0.65 * lane)), edge = 1 - 0.36 * w.pools; return 0.9 * film + 9 * Math.max(0, hollow(x, z) - edge) / 0.36 * (1 - 0.5 * lane * w.line); };
+
+// Set up once per race, then sample on the same 120 Hz clock as the picture.
+// Keep the fixed temperatures of the dry simulation for old replays.
+export function roadWeather(sim, { kind, seed }, seconds = 43200) {
+  const sky = new Weather(kind, seed), w = sim.weather, now = {};
+  if (sky.dry) return null;
+  new Uint8Array(sim.e.memory.buffer, sim.e.sim_hollows(), SIDE * SIDE).set(hollows());
+  const sun = Math.max(0, Math.cos((seconds - 50400) * Math.PI / 50400));
+  const update = t => {
+    sky.at(t, now);
+    w.film = now.film; w.line = now.line; w.pools = now.pools; w.wet = now.wet;
+    w.air = 16 + 7 * sun - 3 * now.rain;
+    w.road = w.air + 1 + 10 * sun * (1 - now.cloud) - 2 * now.film;
+  };
+  update(0);
+  return { sky, now, update };
+}

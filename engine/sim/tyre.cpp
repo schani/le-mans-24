@@ -8,18 +8,18 @@ static constexpr f64 P_ATM = 1.01325, T_KELVIN = 273.15, T_COLD_REF = 25.0;
 // Compound properties for WORKSHOP.TXT tyre kinds: 1 soft slick, 2 hard slick, 3 intermediate, 4 wet.
 // Sources: WORKSHOP.TXT dry/wear ratios, Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), NASA Horne hydroplaning.
 struct CompoundProps {
-  f64 dry_mu, dry_k, wear_mult, t_opt, w_cold, w_hot, t_overheat, visc_k, drain;
+  f64 dry_mu, dry_k, wear_mult, t_opt, w_cold, w_hot, t_overheat, loss, drain;
 };
 static CompoundProps compound_props(const SimTyre &t, int compound) {
   switch (compound) {
     case 2: // Hard slick (WORKSHOP: 0.95 dry grip, 0.75 wear rate, slightly warmer window)
-      return {0.95, 1.02, 0.75, t.T_opt + 6.0, t.w_cold + 4.0, t.w_hot + 4.0, 115.0, 1.85, 0.00};
+      return {0.95, 1.02, 0.75, t.T_opt + 6.0, t.w_cold + 4.0, t.w_hot + 4.0, 115.0, 0.40, 0.00};
     case 3: // Intermediate (~12-15% voids, ~30 L/s drainage, softer low-Tg compound, T_opt ~65 C)
-      return {0.89, 0.90, 1.25, 65.0, 42.0, 30.0, 88.0, 0.45, 0.55};
+      return {0.89, 0.90, 1.25, 65.0, 42.0, 30.0, 88.0, 0.09, 0.55};
     case 4: // Full wet (~30% deep grooves & sipes, ~80 L/s drainage, T_opt ~50 C, shreds on dry)
-      return {0.80, 0.82, 1.60, 50.0, 38.0, 26.0, 75.0, 0.14, 1.00};
+      return {0.80, 0.82, 1.60, 50.0, 38.0, 26.0, 75.0, 0.025, 1.00};
     default: // 1: Soft slick (reference 1998 GT2 endurance slick, 0% voids)
-      return {1.00, 1.00, 1.00, t.T_opt, t.w_cold, t.w_hot, 110.0, 1.85, 0.00};
+      return {1.00, 1.00, 1.00, t.T_opt, t.w_cold, t.w_hot, 110.0, 0.40, 0.00};
   }
 }
 
@@ -199,7 +199,12 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 b_s = 0.35 * t.width;
 
   SimGround g[4];
-  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g);
+  f64 off = 4;
+  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off);
+  if (sim_weather.film > 0 && st.acc_dt == 0) {
+    st.water = sim_depth(in.hub.x, -in.hub.y, off) * (1 - st.wake);
+    st.lift = 0; st.wet_valid = false;
+  }
   f64 w_sum = 0, z_sum = 0, grip_sum = 0, drag_sum = 0;
   V3 n_avg = {0, 0, 0};
   int dom_surf = AIR;
@@ -227,7 +232,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 z_eff = z_sum / w_sum;
   const f64 style = clamp(sim_weather.style, 0.0, 1.0); // arcade: see sim_tyre_make()
-  const f64 grip_r = grip_sum / w_sum, grip_g = style > 0.0 ? mix(grip_r, max(grip_r, arcade_grip(dom_surf)), style) : grip_r;
+  const f64 grip_r = grip_sum / w_sum, grip_g = style > 0.0 ? mix(grip_r, max(grip_r, arcade_grip(dom_surf) * (1 - sim_weather.wet * (dom_surf == ROAD ? 0.13 : dom_surf == GRASS || dom_surf == DEEP_GRASS ? 0.36 : 0.21))), style) : grip_r;
   const f64 drag_g = drag_sum / w_sum * (1.0 - 0.5 * style);
   n_avg = unit(n_avg);
 
@@ -333,16 +338,29 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 lam_temp = style * 0.85 + (1.0 - 0.85 * style) * (wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2]);
   const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
   const f64 lam_dirt = 1.0 - 0.22 * (1.0 - style) * clamp(st.dirt, 0.0, 1.0);
-  // Wet-asphalt viscous film loss + NASA/Horne dynamic hydroplaning by compound tread drainage.
-  // Sources: Pacejka (2012), Milliken RCVD, Farroni et al. (2014/2020), Horne NASA V_p = 6.36*sqrt(p_kPa) (~25 m/s @ 2 bar slick).
-  f64 lam_wet = 1.0;
-  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-  if (wet > 1e-6 && dom_surf <= PAINT) {
-    const f64 f_visc = 1.0 / (1.0 + cp.visc_k * pow(wet, 1.3));
-    const f64 v_aqua = (25.0 + 55.0 * cp.drain) * sqrt(max(0.5, st.pressure) / t.p0) / max(0.25, pow(wet, 0.6));
-    const f64 v_over = max(0.0, abs(vx) - 0.4 * v_aqua) / v_aqua;
-    const f64 f_aqua = max(0.22, 1.0 / (1.0 + 0.65 * wet * v_over * v_over));
-    lam_wet = f_visc * f_aqua;
+  // Horne & Dreher, NASA TN D-2056: 9 sqrt(psi) knots for a rolling
+  // tyre in deep water. Shallow films drain through texture and grooves.
+  // Pirelli's intermediate and full wet clear roughly 30 and 80 L/s at
+  // 300 km/h. The transition and residual grip here are game calibration.
+  f64 lam_wet = 1.0, spray = 0;
+  if (sim_weather.wet > 0 && dom_surf <= PAINT) {
+    if (!st.wet_valid || sim_weather.film == 0) {
+      st.wet_valid = true;
+      const f64 mm = sim_weather.film > 0 ? st.water : sim_weather.wet;
+      const f64 head = max(0.0, mm - 0.26 - cp.drain * 0.95);
+      const f64 ratio = head / (head + 2.7 + 8.5 * cp.drain);
+      const f64 speed2 = vx * vx / (311.0 * max(0.5, st.pressure));
+      const f64 lift = smooth(0.38, 3.1, speed2 * ratio) * (0.76 - 0.53 * style);
+      st.lift = lift;
+      const f64 loss = cp.loss * smooth(0.04, 0.94, mm);
+      // Ground has already applied the wet surface loss. Recover some of it
+      // on grooved tyres, leaving paint and kerbs appreciably more slippery.
+      st.wet_grip = (1 + (0.17 - 0.08 * style) * sim_weather.wet) * (1 - loss * (1 - 0.4 * style)) * (1 - lift);
+      // Momentum spent throwing water sideways, at each contact separately.
+      st.spray = t.width * mm * vx * vx * (0.031 - 0.019 * style);
+    }
+    lam_wet = st.wet_grip;
+    spray = min(0.13 * fz, st.spray);
   }
   const f64 lam_mu = grip_g * cp.dry_mu * lam_temp * lam_wear * lam_dirt * lam_wet;
   const f64 lam_K = st.cache_lam_k * cp.dry_k * (0.45 + 0.55 * lam_wet);
@@ -445,7 +463,12 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 vr = abs(vx) / 83.333;      // MF 6.1 high-speed reference velocity (300 km/h)
   const f64 crr_tyre = (t.qsy1 + t.qsy3 * vr + t.qsy4 * vr * vr * vr * vr) * st.cache_rr_p;
-  const f64 crr = crr_tyre + drag_g;
+  // On wet loose ground full sinkage drag can exceed even the driven
+  // axle's static traction. Let a stranded car crawl out in first gear.
+  f64 rolling = drag_g;
+  if (sim_weather.wet > 0 && dom_surf >= GRASS && abs(vx) < 6)
+    rolling *= mix(0.22, 1.0, smooth(0, 6, abs(vx)));
+  const f64 crr = crr_tyre + rolling + (spray > 0 ? spray / fz : 0);
   const f64 th_rr = tanh(v_rim / 0.15);
   const f64 my = -r_l * fz * crr * th_rr;
   const f64 dmy_dw = -r_l * r_e * fz * crr * (1.0 - th_rr * th_rr) / 0.15;
@@ -534,7 +557,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // with lateral conduction (G_lat_s, G_lat_b) between inside/middle/outside, coupled to shared inner gas Tg.
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
   const f64 T_air = sim_weather.air, T_road = sim_weather.road;
-  const f64 h_air = 6.5 + 1.15 * pow(max(0.0, v_avg), 0.8) + 25.0 * wet;
+  const f64 h_air = 6.5 + 1.15 * pow(max(0.0, v_avg), 0.8) + (sim_weather.film > 0 ? 95.0 * min(1.6, st.water) : 25.0 * wet);
   const f64 G_sa = h_air * t.A_tread;
   const f64 G_ba = 0.45 * h_air * t.A_side;
   const f64 a_cp = fz_avg > 1.0 ? (2.0 * t.a_ref * sqrt(clamp(fz_avg / t.fz0, 0.05, 3.0)) * t.width * 0.72) : 0.0;

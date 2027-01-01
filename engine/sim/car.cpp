@@ -179,6 +179,7 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[]) {
     cars[i].wake_df_f = wdf;
     cars[i].wake_df_r = wdr;
     cars[i].draught = clamp((1.0 - wd) / 0.28, 0.0, 1.0);
+    if (sim_weather.film > 0) for (auto &t : cars[i].tyre) t.wake = 0.18 * cars[i].draught;
   }
 }
 

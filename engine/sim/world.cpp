@@ -6,6 +6,12 @@ SimWeather sim_weather;
 static CarDef defs[CARS];
 static SimWorld world;
 
+OUTSIDE(f64, sim_water)(int slot, int wheel, int lift) {
+  if ((unsigned)slot >= CARS || (unsigned)wheel >= WHEELS) return 0;
+  const auto &t = world.car[slot].tyre[wheel];
+  return lift ? t.lift : t.water;
+}
+
 // Optional driver.cpp hooks for mode 3 (weak so car builds cleanly before driver.cpp lands)
 extern f64 sim_line_length() __attribute__((weak));
 extern void sim_driver_car(int slot) __attribute__((weak));
