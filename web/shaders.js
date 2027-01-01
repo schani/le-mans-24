@@ -37,7 +37,15 @@ vec4 layer(float id, vec2 uv, vec2 dx, vec2 dy) { int k = int(id) >> 9; vec3 c =
 vec2 level(float id, vec2 dx, vec2 dy) { float S = float(256 << min(int(id) >> 9, 2)); dx *= S; dy *= S; float a = dot(dx, dx), b = dot(dy, dy); vec2 far = abs(a > b ? dx : dy); a = sqrt(max(max(a, b), 1e-9)); return S / (exp2(ceil(max(0.0, log2(max(a / 16.0, abs(dx.x * dy.y - dx.y * dy.x) / a)) + 0.2))) + far); }
 vec2 wrap(vec2 uv, int f, vec2 size) { vec2 h = min(0.5 / size, 0.5); if ((f & 10) != 0) uv.x = clamp((f & 2) != 0 ? uv.x : 1.0 - abs(1.0 - mod(uv.x, 2.0)), h.x, 1.0 - h.x); if ((f & 20) != 0) uv.y = clamp((f & 4) != 0 ? uv.y : 1.0 - abs(1.0 - mod(uv.y, 2.0)), h.y, 1.0 - h.y); return uv; }
 `;
-export const TRACK_FS = F + FENCE + WALLS + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
+// weather.js depth(): the tyres and both wet passes sample the same two tiles.
+export const HOLLOWS = `
+uniform sampler2D uHollows;
+float poolDepth(vec2 p, float lane) {
+  float h = 0.62 * textureLod(uHollows, p / 64.0, 0.0).r + 0.38 * textureLod(uHollows, mat2(0.8,-0.6,0.6,0.8) * p / 23.0, 0.0).r;
+  return max(0.0, h - (1.0 - 0.36 * uRain.z)) * 25.0 * (1.0 - 0.5 * lane * uRain.w);
+}
+`;
+export const TRACK_FS = F + HOLLOWS + FENCE + WALLS + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine, vBank; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
@@ -49,7 +57,7 @@ void main() {
   vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
   vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0; if (cl == 2) alb *= turf(t.rgb);
 #ifdef WET
-  float film = uRain.y, stripeWet = 0.0;
+  float film = uRain.y, stripeWet = 0.0, returnLight = 1.0;
 #endif
   if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
     vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
@@ -63,8 +71,17 @@ void main() {
     vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber - box.z * (0.24 + 0.42 * streaks); grey *= 1.0 - 0.18 * laid - 0.39 * strip.x + 0.095 * strip.y; grey *= 1.0 - 0.62 * tar; float dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b); grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, marks * (0.8 + 0.25 * st.z), paint);
     rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
 #ifdef WET
-    film *= 1.0 - uRain.w * (0.35 + 0.65 * known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x))));
-    stripeWet = paint; b *= 1.0 - 0.72 * film;
+    float lane = known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
+    film *= 1.0 - uRain.w * (0.35 + 0.65 * lane);
+    // The film throws a beam forward. Only the tops of the stones light up
+    // towards the driver, and disappear altogether in standing water.
+    if (uLamps.x > 0.5) {
+      float depth = poolDepth(vP.xz+uEye.xz, lane), submerged = smoothstep(0.0, 1.35, depth);
+      float exposed = smoothstep(0.56,0.78,st.w) * near;
+      returnLight = mix(1.0, 0.14 + exposed*0.24, smoothstep(0.0,0.58,film));
+      returnLight = mix(returnLight,0.014,submerged);
+    }
+    stripeWet = paint; a = 1.0 - paint; b *= 1.0 - 0.72 * film;
 #endif
     n = normalize(n - vec3(b.x, 0.0, b.y)); ao = mix(1.0, clamp(st.w * 1.6, 0.55, 1.0), near * 0.7);
     if (known > 0.0) { // what the race cars leave: rubber on their line, black marks where they brake, crumbs beside the line, and leaves
@@ -102,9 +119,14 @@ void main() {
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
 #ifdef WET
   film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
-  if (cl == 1) { alb *= mix(1.0 - 0.64 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
-  else if (cl == 2) { alb *= mix(vec3(1), vec3(0.45, 0.61, 0.49), film); rough *= 1.0 - 0.45 * film; }
-  else if (cl != 6 && !room) { alb *= 1.0 - (cl == 3 ? 0.58 : 0.27) * film; rough *= 1.0 - 0.48 * film; }
+  if (cl == 1) { alb *= mix(1.0 - 0.58 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
+  else if (cl == 2 || cl == 3) {
+    float soil = max(film, uRain.z*0.87);
+    alb *= mix(vec3(1), cl == 2 ? vec3(0.40,0.55,0.44) : vec3(0.34,0.31,0.28), soil);
+    rough = mix(rough,0.70,soil);
+  }
+  else if (cl == 4) { alb *= 1.0-0.42*film; rough = mix(rough,0.53,film); }
+  else if (cl != 6 && !room) { alb *= 1.0 - 0.34 * film; rough *= 1.0 - 0.48 * film; }
 #endif
   if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
     if (vR.x > 0.5) alb *= 0.75;
@@ -113,7 +135,17 @@ void main() {
   } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = (nl > 0.0 || room) && gl > -0.02 ? sunlight(vP, g) : 0.0; if (room) nl *= mix(1.0, W.lit, W.is); if (cl == 7) nl = nl * 0.5 + 0.35;
     vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 share = envBrdf(f0, rough, nv), env = mirrored(r, rough * 6.0) * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); float dull = cl == 1 && PASS == 0 ? 0.3 : cl == 4 ? 0.45 : cl == 9 ? 0.3 : cl == 2 ? 0.2 : 1.0; // a dry road hardly shines, not even against the sun; nor does grass
     c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * uSunCol.rgb * s : vec3(0.0)) + env * share * ao) * dull; if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w)); }
-  if (uHaze.w > 0.0) c += alb * vTint * baked * uHaze.w * 0.02; if (uLamps.x > 0.5) c += alb * beams(vP, n); c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
+  if (uHaze.w > 0.0) c += alb * vTint * baked * uHaze.w * 0.02; if (uLamps.x > 0.5) {
+    vec3 lamp = alb * beams(vP, n);
+#ifdef WET
+    if (cl == 1) {
+      vec3 stone = lamp * returnLight;
+      stone /= 1.0 + lum(stone) * uMisc.x * 24.0 * film;
+      lamp = mix(stone, lamp / (1.0 + lum(lamp)*uMisc.x*0.48*film), stripeWet);
+    } else if (cl == 2 || cl == 3 || cl == 4) lamp /= 1.0 + lum(lamp)*uMisc.x*(cl == 4 ? 0.85 : 2.2)*film;
+#endif
+    c += lamp;
+  } c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
 // depth only, for the shadow maps. uLight: from the world to the map
 export const CAST_VS = F + `
 layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform mat4 uLight; uniform vec3 uFrom; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS;

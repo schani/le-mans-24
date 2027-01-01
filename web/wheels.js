@@ -72,6 +72,24 @@ function shape(n) { const V = [], I = [], ring = (P, part, smooth = true) => { c
   ring([[0.145,0.738,1,0],[0.145,0.91,1,0],[0.124,0.938,0,1],[0.07,0.938,0,1],[0.05,0.88,-1,0],[0,0.88,0,1]],11);
   const solid = I.length; for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.235 * q * q - s * 0.044; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
 export class Wheels {
+  reflected() {
+    return this.s.program(VS.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019)); gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w'), F + `
+      in vec3 vN, vP; flat in float vPart; flat in vec4 vD; out vec4 o;
+      void main() {
+        float heat = vPart > 0.5 ? pow(vD.w, 3.0) : 0.0;
+        vec3 c = (uSky.rgb + uSunCol.rgb * max(0.0, dot(vN,uSun.xyz)) / PI) * (vPart < 0.5 ? 0.018 : 0.10);
+        o = vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
+      }`);
+  }
+  // Reuse the instances already uploaded for the main view, with the coarse mesh.
+  reflect(p, limit) {
+    const { gl } = this.s, g = this.parts[1]; let n = 0;
+    while (n < this.n && this._order[n].d < limit + 2.2) n++;
+    if (!n) return;
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.useProgram(p.p);
+    for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, k * 16);
+    gl.drawElementsInstanced(gl.TRIANGLES, g.solid, gl.UNSIGNED_SHORT, g.first * 2, n);
+  }
   wet() { return this.s.program(VS, FS.replace('void main()', '\n#define WET\nvoid main()'), { uLetters: 28 }); }
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];
     const A = shape(64), B = shape(28); this.parts = [A, B].map((x, k) => ({ solid: x.solid, spokes: x.I.length - x.solid, first: k ? A.I.length : 0 })); const add = A.V.length / 7; this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...A.V, ...B.V]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([...A.I, ...B.I.map(i => i + add)]), gl.STATIC_DRAW); this.at = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);

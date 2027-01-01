@@ -1,0 +1,96 @@
+// What the road sees from underneath. Use the real bodies and the wheel contact
+// plane of each car. The spare row of each copied matrix carries floor height,
+// lamp switch, lamp mould and deceleration. The image stores exposed radiance.
+import { F } from './shaders.js';
+import { PLACE } from './glsl.js';
+import { BOWL, TAIL } from './lamps.js';
+import { LENS } from './bodywork.js';
+const VS = F + PLACE + `
+layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUv;
+layout(location=2) in vec4 aCol; layout(location=4) in vec4 aNormal;
+uniform mat4 uWhole;
+out vec2 vUv; out vec3 vN,vP,vLocal; out vec4 vCol;
+void main() {
+  vLocal = vec3(aPos.x,aPos.y-uWhole[0].w,aPos.z);
+  vUv = aUv; vN = mat3(uWhole)*aNormal.xyz; vCol = aCol.bgra;
+  vP = (uWhole*vec4(aPos,1.0)).xyz - 2.0*uWhole[1].xyz*(vLocal.y-0.012);
+  gl_Position = clip(vP);
+  // Leave space below the screen for lights just outside the chase view.
+  gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w;
+}`;
+const FS = F + BOWL + LENS + `
+uniform mat4 uWhole; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase;
+in vec2 vUv; in vec3 vN,vP,vLocal; in vec4 vCol; out vec4 o;
+#define uCar uWhole
+` + TAIL + `
+void main() {
+  vec3 n = normalize(vN), v = reflect(-normalize(vP),uWhole[1].xyz);
+  vec4 k = uBase.a > 0.0 ? uBase : vCol;
+  if (uMode.x == 1) {
+    vec4 t = texture(uTex,vUv);
+    if (uMode.y == 0) k = t; else if (uMode.y == 2) k.rgb = mix(k.rgb,t.rgb,t.a); else k *= t;
+  }
+  float up = 0.22 + 0.78*smoothstep(-0.7,0.7,n.y);
+  vec3 c = pow(k.rgb, vec3(2.2)) * (uSky.rgb*up + uSunCol.rgb/PI*max(0.0,dot(n,uSun.xyz))) * uMisc.x;
+  if (uKind == 3) {
+    c *= 0.28;
+    if (abs(vUv.x+16.0)<0.85) {
+      vec4 t = reflector(vUv, transpose(mat3(uWhole))*v, 0.0);
+      c += vec3(1.0,0.9,0.67) * (0.08*t.x + uWhole[1].w*(8.0*t.y + 1.8*t.z));
+    }
+  } else if (vLocal.x < -1.46 && abs(vLocal.z)>0.34) {
+    float glass = lens(vLocal,dot(n,uWhole[0].xyz),k.rgb);
+    vec3 bulb = tail(vLocal,v,0.002);
+    float lamp = glass * (0.48 + 0.52 * bulb.x * bulb.z);
+    c += vec3(1.0,0.044,0.012) * lamp * (0.08 + 0.48*uWhole[1].w + 3.4*uWhole[3].w);
+  }
+  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
+}`;
+
+export class Inverted {
+  constructor(s) {
+    const { gl } = s;
+    this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
+    this.fb = gl.createFramebuffer(); this.depth = gl.createRenderbuffer();
+    this.planes = new Map(); this.list = [];
+  }
+  draw(s, a, b) {
+    const { gl, wheels, lists3, pic } = s, { planes, list } = this;
+    a = Math.ceil(a*0.75); b = Math.ceil(b*0.75);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
+    if (this.a !== a || this.b !== b) {
+      this.a = a; this.b = b;
+      if (this.image) gl.deleteTexture(this.image);
+      this.image = s.make(gl.TEXTURE_2D, gl.RGBA8, a, b);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.image, 0);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, a, b);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
+    }
+    s.plain(); gl.viewport(0,0,a,b); gl.clearColor(0,0,0,0); gl.clearDepth(s.farthest); gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.nearer);
+    list.length = 0; planes.clear();
+    // The stream is sorted by material. Select by distance before traversing
+    // it so the player's own reflection survives a crowded starting grid.
+    for (const r of lists3.solid) if (r.body && !r.skip) {
+      const p = r.body.place;
+      if (!planes.has(p)) planes.set(p, Math.hypot(p[12],p[13],p[14]));
+    }
+    const limit = Math.min(17, [...planes.values()].sort((x,y) => x-y)[2] ?? 17);
+    planes.clear();
+    for (const batch of [lists3.solid, lists3.stickers, lists3.glass]) for (const r of batch) {
+      if (!r.body || r.skip || r.body.k < 0) continue;
+      const { place: p } = r.body;
+      let place = planes.get(p);
+      if (!place) {
+        if (Math.hypot(p[12],p[13],p[14]) > limit) continue;
+        const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
+        if (!fr) continue;
+        place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
+        place[15] = p[15] - 1; planes.set(p,place);
+      }
+      list.push({ ...r, body: { ...r.body, place, level: 2 } });
+    }
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW); s.stream(list,0,this); gl.frontFace(gl.CCW);
+    wheels.reflect(this.tyres, limit); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
+  }
+}
