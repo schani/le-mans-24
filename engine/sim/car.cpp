@@ -268,33 +268,33 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int
           f64 qa = qi * si.aero_area;
           f64 uy = dy_s / sy;
           // Edge shear pulls mildly toward wake core; 3.8 + 6.3 Hz vortex buffeting shakes nose & heave
-          f64 cy_shear = -0.09 * eta * uy * exp(-0.5 * uy * uy);
+          f64 cy_shear = -0.065 * eta * uy * exp(-0.5 * uy * uy);
           SinCos2 sc = sincos2(wasm_f64x2_make(24.0 * tb + 0.18 * dx + i * 1.7 + j * 2.9, 39.5 * tb - 0.11 * dx + i * 3.1));
-          f64 buf_y = (0.65 * wasm_f64x2_extract_lane(sc.s, 0) + 0.35 * wasm_f64x2_extract_lane(sc.s, 1)) * 0.042 * eta * gf;
-          f64 buf_z = (0.60 * wasm_f64x2_extract_lane(sc.c, 0) + 0.40 * wasm_f64x2_extract_lane(sc.c, 1)) * 0.055 * eta * gf;
+          f64 buf_y = (0.65 * wasm_f64x2_extract_lane(sc.s, 0) + 0.35 * wasm_f64x2_extract_lane(sc.s, 1)) * 0.032 * eta * gf;
+          f64 buf_z = (0.60 * wasm_f64x2_extract_lane(sc.c, 0) + 0.40 * wasm_f64x2_extract_lane(sc.c, 1)) * 0.045 * eta * gf;
           f64 fy_j = qa * (cy_shear + buf_y);
           wfy += sgn_y * fy_j;
-          wmz += sgn_y * qa * len_i * (0.22 * buf_y + 0.08 * cy_shear);
+          wmz += sgn_y * qa * len_i * (0.18 * buf_y + 0.06 * cy_shear);
           wfz += qa * buf_z;
-          wvy += sgn_y * vj * (0.06 * eta * uy * exp(-0.5 * uy * uy) - 0.04 * buf_y);
+          wvy += sgn_y * vj * (0.05 * eta * uy * exp(-0.5 * uy * uy) - 0.03 * buf_y);
         }
       }
 
       // B. Side-by-side passing wave (Noger et al. 2005): outward bow wave at nose/tail, inward Venturi suction alongside
-      if (abs(dx_rel) < 1.6 * len_j && dy > 0.45 * wid_j && dy < 4.8 && max(spd[i], vj) > 25.0) {
+      if (abs(dx_rel) < 1.6 * len_j && dy > 0.45 * wid_j && dy < 4.5 && max(spd[i], vj) > 25.0) {
         f64 sx = dx_rel / max(0.5 * len_j, 1.5);
         f64 f_dip = (2.4 * sx * sx - 1.0) * exp(-0.80 * sx * sx);
         f64 gap = max(0.35, dy - 0.5 * (wid_j + wid_i));
-        f64 prox = 1.0 / sq(1.0 + gap / 1.4);
+        f64 prox = 1.0 / sq(1.0 + gap / 0.95);
         f64 size_j = clamp((sj.aero_area * len_j) / 9.0, 0.35, 1.8);
         f64 vp = max(spd[i], vj);
         f64 qp = 0.5 * sim_weather.density * vp * vp * si.aero_area;
         f64 out_sgn = dy_s >= 0.0 ? 1.0 : -1.0;
-        f64 fy_pass = out_sgn * 0.28 * f_dip * prox * size_j * qp;
-        f64 mz_pass = -out_sgn * 0.10 * sx * exp(-0.80 * sx * sx) * prox * size_j * qp * len_i;
+        f64 fy_pass = out_sgn * 0.19 * f_dip * prox * size_j * qp;
+        f64 mz_pass = -out_sgn * 0.045 * sx * exp(-0.80 * sx * sx) * prox * size_j * qp * len_i;
         wfy += sgn_y * fy_pass;
         wmz += sgn_y * mz_pass;
-        wvy -= sgn_y * out_sgn * 0.12 * f_dip * prox * size_j * vp;
+        wvy -= sgn_y * out_sgn * 0.10 * f_dip * prox * size_j * vp;
       }
     }
 

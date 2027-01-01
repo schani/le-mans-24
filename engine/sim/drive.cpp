@@ -598,7 +598,8 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
   f64 cap_w = 55000.0 * p_scale, cap_o = 26000.0 * p_scale;
   f64 k_rad = (0.64 * p_ref) / 68.0;
   f64 t_cool = sim_weather.air + 6.0 * c.draught;
-  f64 air_f = (0.18 + 0.82 * pow(clamp(c.air_speed / 55.0, 0.0, 1.5), 0.75)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
+  f64 v_rad = (s.eng_peak_power < 60000.0) ? 34.0 : 55.0;
+  f64 air_f = (0.18 + 0.82 * pow(clamp(c.air_speed / v_rad, 0.0, 1.5), 0.75)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
   f64 thermo = 0.08 + 0.92 * smooth(78.0, 90.0, c.water_temp);
   f64 q_rad = k_rad * air_f * thermo * max(0.0, c.water_temp - t_cool) * dt;
   f64 q_ow = 0.36 * k_rad * (c.oil_temp - c.water_temp) * dt;
