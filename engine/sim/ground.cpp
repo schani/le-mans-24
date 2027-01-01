@@ -1281,16 +1281,21 @@ void sim_road_deposit(int si, int wi, f64 dt, f64 p_fric, f64 q_to_road, f64 fz,
     }
   }
 
-  // 3. Dirt & gravel carry-back from off-road tyres, and sweeping by clean traffic
+  // 3. Dirt & gravel carry-back from off-road tyres (transfers along concentration gradient),
+  //    and sweeping by cleaner traffic & car wake
   f64 d_cell = (f64)rs->dirt[si][wi];
-  if (dirt_drop > 0.0) {
-    d_cell = min(1.0, d_cell + ev * len_scale * 1.6 * dirt_drop);
-  } else if (d_cell > dirt_tyre + 0.02 && pass_frac > 0.0) {
-    const f64 sweep = ev * 0.28 * pass_frac * (d_cell - dirt_tyre);
-    d_cell = max(0.0, d_cell - sweep);
+  if (dirt_drop > 0.0 && dirt_tyre > d_cell) {
+    const f64 add_d = ev * len_scale * 1.6 * dirt_drop;
+    rs->dirt[si][wi] = (float)min(1.0, d_cell + 0.70 * add_d);
+    if (wi > 0) rs->dirt[si][wi - 1] = (float)min(1.0, (f64)rs->dirt[si][wi - 1] + 0.15 * add_d);
+    if (wi + 1 < ROAD_W) rs->dirt[si][wi + 1] = (float)min(1.0, (f64)rs->dirt[si][wi + 1] + 0.15 * add_d);
+  } else if (d_cell > dirt_tyre + 0.01 && pass_frac > 0.0) {
+    const f64 sweep = ev * 0.35 * pass_frac * (d_cell - dirt_tyre);
+    rs->dirt[si][wi] = (float)max(0.0, d_cell - sweep);
+    if (wi > 0) rs->dirt[si][wi - 1] = (float)max(0.0, (f64)rs->dirt[si][wi - 1] - 0.30 * sweep);
+    if (wi + 1 < ROAD_W) rs->dirt[si][wi + 1] = (float)max(0.0, (f64)rs->dirt[si][wi + 1] - 0.30 * sweep);
     dirt_pickup_out = 0.20 * sweep;
   }
-  rs->dirt[si][wi] = (float)d_cell;
 
   // 4. Water pressed away from the wheel track (base depth stays in sim_depth())
   if (water_base > 0.02 && v_spd > 2.0) {
@@ -1485,10 +1490,12 @@ int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out) {
 f64 sim_track_smooth_max_dev() { return g_track.smooth_max_dev; }
 
 OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z) {
+  sim_weather = *sim_weathers();
   int a = -1; sim_ground(x, y, z, a, true, g_ask_ground); return &g_ask_ground;
 }
 
 OUTSIDE(SimRoad *, sim_ask_road)(f64 x, f64 y, f64 z) {
+  sim_weather = *sim_weathers();
   g_ask_road = {};
   if (!g_track.loaded || !g_track.n_line) return &g_ask_road;
   int seg = -1; f64 lu = 0, side = 0;

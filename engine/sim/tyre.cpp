@@ -811,14 +811,15 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // Marbles pickup on hot tyres rolling over off-line marbles, scrubbing off over ~150-300 m (faster when weaving/cornering)
   f64 pickup_take = 0.0;
   if (sim_weather.style == 0.0 && st.acc_touch_dt > 0.0) {
-    if (st.road_valid && st.road_marbles > 0.04 && st.acc_road_dt > 0.0) {
-      const f64 sticky = smooth(50.0, 88.0, st.T_s);
-      pickup_take = 0.014 * st.road_marbles * sticky * v_avg * st.acc_road_dt * max(0.0, 1.0 - st.pickup);
-      st.pickup = min(1.0, st.pickup + pickup_take);
-    } else if (st.pickup > 0.0) {
-      const f64 slip_boost = 0.55 + 1.65 * smooth(0.4, 3.5, st.show_slip_speed) + 0.45 * smooth(30.0, 70.0, v_avg);
+    if (st.pickup > 0.0) {
+      const f64 slip_boost = 0.50 + 2.20 * smooth(0.25, 2.2, st.show_slip_speed) + 0.45 * smooth(30.0, 70.0, v_avg);
       st.pickup *= exp(-v_avg * st.acc_touch_dt * slip_boost / 240.0);
       if (st.pickup < 1e-5) st.pickup = 0.0;
+    }
+    if (st.road_valid && st.road_marbles > 0.04 && st.acc_road_dt > 0.0) {
+      const f64 sticky = smooth(50.0, 88.0, st.T_s);
+      pickup_take = 0.016 * st.road_marbles * sticky * v_avg * st.acc_road_dt * max(0.0, 1.0 - st.pickup);
+      st.pickup = min(1.0, st.pickup + pickup_take);
     }
   }
 
