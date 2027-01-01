@@ -56,11 +56,11 @@ export class Inverted {
     this.s = s; const { gl } = s;
     this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
     this.fb = gl.createFramebuffer(); this.depth = null;
-    this.planes = new Map(); this.moulds = new Map(); this.opacity = new Map();
+    this.planes = new Map(); this.opacity = new Map();
     this._dist = []; this.places = []; this._infos = [];
     this.list = []; this.box = new Float32Array([2, 2, -1, -1]); this.clear = true;
   }
-  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); this.image = null; } if (this.depth) { gl.deleteRenderbuffer(this.depth); this.depth = null; } this.a = this.b = 0; this.clear = true; this.planes.clear(); this.moulds.clear(); this.opacity.clear(); this.list.length = 0; }
+  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); this.image = null; } if (this.depth) { gl.deleteRenderbuffer(this.depth); this.depth = null; } this.a = this.b = 0; this.clear = true; this.planes.clear(); this.opacity.clear(); this.list.length = 0; }
   draw(s, a, b, cam) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
     a = Math.ceil(a*0.63); b = Math.ceil(b*0.63);
@@ -74,7 +74,7 @@ export class Inverted {
       gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, a, b);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
     }
-    planes.clear(); this.moulds.clear(); this.opacity.clear();
+    planes.clear(); this.opacity.clear();
     // The stream is sorted by material. Select by distance before traversing
     // it so the player's own reflection survives a crowded starting grid.
     const distance = this._dist; distance.length = 0;
@@ -84,7 +84,6 @@ export class Inverted {
       const p = r.body.place;
       if (!planes.has(p)) {
         const d = Math.hypot(p[12], p[13], p[14]);
-        this.moulds.set((r.own ?? pic.recs)[r.q + 11], p[11]);
         planes.set(p, d); distance.push(d);
       }
     }

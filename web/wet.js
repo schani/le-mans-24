@@ -185,7 +185,7 @@ class Water {
     gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.uniform4fv(this.trace.u.uCarBox,this.cars.box); gl.bindVertexArray(track.vao);
     gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); s.elements(track.wet[0], seen);
     gl.disable(gl.CULL_FACE); s.elements(track.wet[1], seen);
-    this.columns.draw(s,cars,cam,this.cars.moulds);
+    this.columns.draw(s,cars,cam);
   }
   // the mirror images for the last pass, which the spray covers too (air.js)
   show() { const { gl } = this.s; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.image); gl.activeTexture(gl.TEXTURE0); }

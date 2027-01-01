@@ -73,7 +73,7 @@ export class Shape {
       const ah = c.ahead, up = c.up, rt = c.right, at = c.at;
       place[0] = ah[0]; place[1] = ah[1]; place[2] = ah[2]; place[3] = c.steer ?? 0;
       place[4] = up[0]; place[5] = up[1]; place[6] = up[2]; place[7] = lights;
-      place[8] = rt[0]; place[9] = rt[1]; place[10] = rt[2]; place[11] = m.lamps;
+      place[8] = rt[0]; place[9] = rt[1]; place[10] = rt[2]; place[11] = m.lamps; if (m.lamps) this.s.moulds.set(c.id, m.lamps);
       place[12] = at[0]; place[13] = at[1]; place[14] = at[2]; place[15] = 1 + (c.braking ?? 0);
       if (whole) {
         const cut = this._cut; cut.clear();

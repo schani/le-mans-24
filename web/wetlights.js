@@ -1,7 +1,7 @@
 // Draw columns only where there is water. The mirror pass leaves its coverage,
 // grain and ripples in destination alpha, including the gaps in the white paint.
 import { F } from './shaders.js';
-import { units, rear } from './lamps.js';
+import { lampsOf, rear } from './lamps.js';
 
 const VS = F + `
 layout(location=0) in vec4 aLight; // position, height above the tyre plane
@@ -54,8 +54,8 @@ export class Columns {
     }
     gl.bindVertexArray(null);
   }
-  draw(s,cars,cam,moulds) {
-    const { gl, lights, night } = s, { data, p } = this;
+  draw(s,cars,cam) {
+    const { gl, lights, night, moulds } = s, { data, p } = this;
     if (!lights || !s.wx.film) return;
     let n = 0;
     const camAhead = cam.ahead, camRight = cam.right, camEye = cam.eye, frames = s.wheels.frames;
@@ -67,21 +67,25 @@ export class Columns {
         if (c.d>155 || c.d<1 || dot(c.at,camAhead)<1) continue;
         const facing = dot(c.ahead,c.at)/c.d*(head?-1:1);
         if (facing<0.22) continue;
-        const fr = frames?.get(c.id), index = moulds.get(c.id)-1;
-        const l = head ? units[index]?.[1] : rear[index];
-        const z = l ? (l[0]+(head?0:l[2]*0.65))*0.001 : 0.72;
-        const y = l ? l[1]*0.001 : head ? 0.42 : 0.55;
-        const x = head ? Math.min(2.05, (fr?.shape[1]??2.2)-0.12) : (fr?.shape[0]??-2.13)+0.055;
+        const fr = frames?.get(c.id), index = (moulds.get(c.id)??0)-1;
         const at = c.at, ah = c.ahead, up = c.up, rt = c.right;
-        const floor = fr ? -fr.m[7]-dot(at,up) : 0, yf = y + floor;
+        const floor = fr ? -fr.m[7]-dot(at,up) : 0;
         const power = lights*Math.min(1,(155-c.d)/30,(facing-0.22)*2.4) * (head ? 0.62+night*1.45 : 0.08+night*0.24+1.4*(c.braking??0));
         const hw = head ? 0.69 : 0.54, pg = power*(head?0.9:0.036), pb = power*(head?0.67:0.008);
-        const bx = at[0] + x*ah[0] + yf*up[0], by = at[1] + x*ah[1] + yf*up[1], bz = at[2] + x*ah[2] + yf*up[2];
-        for (let sign = -1; sign <= 1; sign += 2) {
-          const o = 12 * n++;
-          data[o] = bx + sign*z*rt[0]; data[o+1] = by + sign*z*rt[1]; data[o+2] = bz + sign*z*rt[2]; data[o+3] = y;
-          data[o+4] = up[0]; data[o+5] = up[1]; data[o+6] = up[2]; data[o+7] = hw;
-          data[o+8] = power; data[o+9] = pg; data[o+10] = pb; data[o+11] = 0.54;
+        // every reflector of the front has its own light, where its glass is
+        const list = head ? lampsOf(index+1) : null, count = head ? list.length : 1, share = count > 1 ? 0.62 : 1;
+        for (let j = 0; j < count; j++) {
+          const l = head ? list[j] : rear[index];
+          const x = head ? l[0]*0.001 : (fr?.shape[0]??-2.13)+0.055;
+          const y = l ? l[1]*0.001 : 0.55, yf = y + floor;
+          const z = head ? l[2]*0.001 : l ? (l[0]+l[2]*0.65)*0.001 : 0.72;
+          const bx = at[0] + x*ah[0] + yf*up[0], by = at[1] + x*ah[1] + yf*up[1], bz = at[2] + x*ah[2] + yf*up[2];
+          for (let sign = -1; sign <= 1 && n < 256; sign += 2) {
+            const o = 12 * n++;
+            data[o] = bx + sign*z*rt[0]; data[o+1] = by + sign*z*rt[1]; data[o+2] = bz + sign*z*rt[2]; data[o+3] = y;
+            data[o+4] = up[0]; data[o+5] = up[1]; data[o+6] = up[2]; data[o+7] = hw;
+            data[o+8] = power*share; data[o+9] = pg*share; data[o+10] = pb*share; data[o+11] = 0.54;
+          }
         }
       }
       if (head) this.front = n;

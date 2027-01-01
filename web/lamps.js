@@ -31,6 +31,41 @@ export const units = [
   [[537,741,258,515], [633,395,88]], // Lancia
 ];
 
+// Where the middle of each reflector lies on the glass: ahead of the car's
+// origin, above the road, to the side (mm). On a 911 the lamps sit far back on
+// the wing; light that starts at the nose would hang in the air above them.
+export const spots = [
+  [[1631,593,599]], // porsche
+  [[1746,595,625],[1817,576,506]], // viper
+  [[2180,535,694],[2192,540,827]], // toyota
+  [[1945,484,694],[1931,491,857]], // nissan
+  [[1902,509,550],[1893,505,704]], // mclaren
+  [[1884,494,771],[1970,424,619]], // panoz
+  [[1988,464,783],[2083,354,808]], // audi
+  [[2107,337,782],[2175,297,634]], // audi
+  [[1969,323,821],[1908,417,821]], // panoz
+  [[2103,338,727],[2088,332,893]], // bmw
+  [[1761,280,648],[1762,292,824]], // joest
+  [[1984,470,833],[2045,413,707]], // nissan
+  [[2023,365,670],[2023,365,844]], // courage
+  [[2060,262,752],[1985,374,818]], // lola
+  [[2221,297,702],[2219,297,837]], // ferrari
+  [[1759,369,768]], // rileyscott
+  [[1693,509,541],[1685,537,728]], // lister
+  [[2021,475,714],[2122,410,513]], // mercedes
+  [[2191,243,790]], // pilot
+  [[2031,366,745],[2095,223,745]], // nissan
+  [[1843,545,448],[1797,556,599]], // marcos
+  [[1962,453,547],[1804,560,655]], // agusta
+  [[2176,344,647],[2123,363,804]], // jaguarxjr
+  [[1949,342,750],[1876,432,750]], // peugeot
+  [[1912,367,655],[1897,363,780]], // sauberc
+  [[1786,296,633]], // lancia
+];
+// for a car that is too far away to tell which mould it has
+const COMMON = [[1950,420,720]];
+export const lampsOf = unit => spots[unit-1] ?? COMMON;
+
 export function lenses(parts) {
   let unit = 0;
   for (const { v, t } of parts) if (t === 2) for (const side of [-1, 1]) {
