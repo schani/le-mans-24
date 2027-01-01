@@ -358,8 +358,8 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
       const f64 loss = cp.loss * smooth(0.04, 0.94, mm);
       // What no tread gets back: a cool tyre on a film that never quite leaves the
       // stones. Most of it is gone as soon as the road shines. With the fitting tyre
-      // about 0.74 of the dry grip are left when damp, 0.67 in rain, 0.56 in a storm.
-      const f64 soak = 1 - 0.085 * smooth(0.0, 0.3, sim_weather.wet) - (0.135 + 0.02 * style) * sim_weather.wet;
+      // about 0.73 of the dry grip are left when damp, 0.68 in rain, 0.58 in a storm.
+      const f64 soak = 1 - 0.11 * smooth(0.0, 0.3, sim_weather.wet) - (0.085 + 0.02 * style) * sim_weather.wet;
       // Ground has already applied the wet surface loss. Recover some of it
       // on grooved tyres, leaving paint and kerbs appreciably more slippery.
       st.wet_grip = (1 + (0.17 - 0.08 * style) * sim_weather.wet) * (1 - loss * (1 - 0.4 * style)) * (1 - lift) * soak;

@@ -1,4 +1,4 @@
-// DISC=... node verify/simwet.mjs. GRID=1 for a full storm lap with 24 cars on each track (slow), TRACK=lemans for one.
+// DISC=... node verify/simwet.mjs. GRID=1 for a full storm lap with 24 cars on each track (slow), TRACK=lemans for one, ARC=1 for arcade, SIM=another sim.wasm.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { nodeDisc, root } from '../engine/node.mjs';
@@ -7,7 +7,7 @@ import { openSimData, TRIM } from '../web/simdata.js';
 import { Bridge } from '../web/bridge.js';
 import { Showers } from '../web/showers.js';
 import { depth, roadWeather } from '../web/weather.js';
-const data = await openSimData(await nodeDisc()), sim = await openSim(fs.readFileSync(root + '/web/data/sim.wasm'));
+const data = await openSimData(await nodeDisc()), sim = await openSim(fs.readFileSync(process.env.SIM ?? root + '/web/data/sim.wasm'));
 const model = 'porsche64', car = await data.car(null, model), seed = 5;
 sim.clear();
 const storm = roadWeather(sim, { kind: 'storm', seed });
@@ -92,7 +92,7 @@ for (const track of process.env.TRACK?.split(',') ?? Object.keys(TRIM)) {
     }
     // As in Bridge.step120, a marshal moves a stranded opponent after
     // four seconds. No human on this grid, so no camera exclusion zone.
-    const field = { sim, rescues: 0, meta: Array.from({ length: n }, (_, slot) => ({ slot, stuckTicks: 0, rescueCooldown: 0 })) };
+    const field = { sim, ini: { arcade: sim.weather.style > 0 }, rescues: 0, meta: Array.from({ length: n }, (_, slot) => ({ slot, stuckTicks: 0, rescueCooldown: 0 })) };
     const off = new Set(), hits = new Set(), prev = sim.cars.map(c => c.line_s), done = new Set(), away = new Set();
     let begin = performance.now(), k = 0;
     for (; k < steps; k++) {

@@ -1060,7 +1060,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 grip_speed_fac = sqrt(clamp(st.grip_est, 0.14, 1.06));
   // Extra hydroplaning caution in standing water (especially on slicks / low grip)
   if (wet_now > 0.25) {
-    grip_speed_fac *= (1.0 - 0.033 * wet_now - 0.023 * smooth(0.7, 0.9, wet_now));
+    grip_speed_fac *= (1.0 - 0.025 * smooth(0.0, 0.3, wet_now) - 0.025 * wet_now - 0.023 * smooth(0.7, 0.9, wet_now));
     if (st.grip_est < 0.55) grip_speed_fac *= clamp(0.84 + 0.28 * st.grip_est, 0.85, 1.0);
   }
   // Account for extra race fuel mass, dirty-air downforce loss (draught), and tighter off-line corner radius
@@ -1087,7 +1087,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 az_now = G_ACC + k_df_live * v * v;
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
-  if (wet_now > 0) a_brk_eff *= 1 - 0.08 * wet_now;
+  if (wet_now > 0) a_brk_eff *= 1 - 0.07 * smooth(0.0, 0.3, wet_now) - 0.08 * wet_now;
   f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
   f64 v_ref = min(v_now_tgt, v_nxt_tgt + max(0.0, -a_ff_ggv) * 0.10);
   f64 a_dec_look = 0.0;
@@ -1153,7 +1153,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       }
     }
     if (min_slip < -0.11) {
-      f64 ease = clamp((-0.11 - min_slip) * 4.5, 0.0, 0.80);
+      // On a wet road even a fifth of the pedal keeps a wheel locked that has stopped: let go
+      const f64 wet_foot = smooth(0.0, 0.3, wet_now);
+      f64 ease = clamp((-0.11 - min_slip) * (4.5 + 2.5 * wet_foot), 0.0, 0.80 + 0.19 * wet_foot);
       u_brk *= (1.0 - ease);
       // Online braking-efficiency learning: if straight-line threshold braking locks early (e.g. rear-biased front-engine
       // car like Viper, or fading/cold brakes), adapt st.brk_eff_est down so subsequent braking zones brake earlier!
