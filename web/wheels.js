@@ -183,6 +183,7 @@ export class Wheels {
       if (Math.abs(v) < 130) {
         const slow = Math.max(0, (k.speed - v) / dt);
         k.brake += (Math.min(slow, 30) - k.brake) * Math.min(1, dt * 8);
+        car.braking = Math.max(car.braking ?? 0, Math.min(1, Math.max(0, (k.brake - 3) / 4)));
         k.speed = v;
         const guess = -v * (e1x * ah[0] + e1y * ah[1] + e1z * ah[2]) / k.R * dt, turned = angle - k.la;
         k.spin = (turned + Math.round((guess - turned) / 6.2831853) * 6.2831853) / dt;

@@ -23,7 +23,7 @@ function roof(f) {
   }
   for (const x of [-0.24, 0.24]) {
     f.box(x - 0.087, x + 0.087, 4.65, 5.2, 8.52, 8.95, dark);
-    for (const s of [-0.04, 0.04]) f.box(x + s - 0.032, x + s + 0.032, 4.73, 5.09, 8.94, 8.99, ivory);
+    for (const s of [-0.04, 0.04]) f.box(x + s - 0.032, x + s + 0.032, 4.73, 5.09, 8.94, 8.99, ivory, 11);
   }
   f.box(-0.005, 0.005, 4.45, 8.6, 1, 1.09, ivory);
   for (let i = 0; i < 8; i++) {
