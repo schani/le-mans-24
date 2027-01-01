@@ -45,30 +45,39 @@ void main() {
   mist = vec4(squeeze(c), opacity * smoothstep(0.65, 2.7, e.z));
   detail = vec4(aFlow.xy, e.z, 1.0 / aAt.w);
 }`;
-// What a tyre throws up: a sheet from the place where it leaves the road,
-// rising and spreading against the way the car goes, torn into streaks that
-// stay where they are on the track while the car drives out of them.
-const JET = F + LIT + `
+// What a tyre throws up: water that leaves the road with the tyre, rises and
+// spreads against the way the car goes. Streaks where it starts, torn into
+// lumps and mist further out. Drawn as a round body along the way of the throw
+// (seen from the end it is a blob), so that there is no edge to be seen, and
+// bent and torn by noise on the scale of metres.
+const JET = F + LIT + QUAD + `
 layout(location=0) in vec4 aFoot; layout(location=1) in vec4 aThrow; layout(location=2) in vec4 aTorn;
-out vec2 v; out float far; flat out vec4 mist, torn;
+out vec3 at; flat out vec4 mist, torn, form;
 void main() {
-  float y = float(gl_VertexID >> 1) / 6.0; v = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, y);
-  vec3 D = aThrow.xyz, p = aFoot.xyz - uEye.xyz + vec3(D.x*y, D.y*y*(2.0-y), D.z*y), c = cross(vec3(D.x, D.y*2.0*(1.0-y)+0.01, D.z), p);
-  p += c / max(1e-3, length(c)) * v.x * aFoot.w * (1.0 + aTorn.z * sqrt(y));
-  vec3 e = mat3(uView) * p; gl_Position = vec4(e.xy * uProj.xy, 0.0, e.z); far = e.z;
+  vec3 A = aFoot.xyz - uEye.xyz, D = aThrow.xyz, a = mat3(uView)*A, b = mat3(uView)*(A + D);
+  if (max(a.z, b.z) <= 0.5) { gl_Position = vec4(2,2,2,1); return; }
+  if (b.z < 0.5) b = mix(a, b, (a.z-0.5)/(a.z-b.z)); else if (a.z < 0.5) a = mix(b, a, (b.z-0.5)/(b.z-a.z));
+  vec2 u = b.xy/b.z - a.xy/a.z, k = corner(); float l = length(u), z = 0.5*(a.z+b.z), L = l*z; u = l > 1e-4 ? u/l : vec2(0,1);
+  vec2 n = vec2(-u.y, u.x); float r0 = aFoot.w*1.25, r1 = aFoot.w*(1.0+aTorn.z)*1.45, bend = dot(n, mat3(uView)[1].xy)*D.y, wide = r1 + 0.25*abs(bend);
+  vec3 e = k.y < 0.0 ? a : b; e.xy += n*k.x*wide + u*(k.y < 0.0 ? -r0 : r1);
+  at = vec3(k.x*wide, k.y < 0.0 ? -r0 : L+r1, e.z); gl_Position = vec4(e.xy * uProj.xy, 0.0, e.z);
   if (gl_VertexID < 2) return;
-  vec3 m = aFoot.xyz - uEye.xyz + D * vec3(0.4,0.6,0.4);
-  mist = vec4(squeeze(lit(m)*1.5), aThrow.w * smoothstep(0.5, 2.2, far)); torn = vec4(aTorn.xy, length(D), aTorn.w);
+  vec3 m = A + D * vec3(0.4,0.6,0.4);
+  mist = vec4(squeeze(lit(m)*1.5), aThrow.w * smoothstep(0.5, 2.2, z)); torn = vec4(aTorn.x, aTorn.x*7.31 + aTorn.w*9.0, aTorn.y, 0.0); form = vec4(L, r0, r1, bend);
 }`;
 const SHEET = F + `
-in vec2 v; in float far; flat in vec4 mist, torn; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
+in vec3 at; flat in vec4 mist, torn, form; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
 void main() {
-  float z = uProj.z / max(1e-7, NEAR(texture(uNear, gl_FragCoord.xy * uPixel)).r), y = v.y*torn.z;
-  vec2 q = vec2(v.x*torn.w + torn.x, (y + torn.y)*0.045);
-  float streak = texture(uNoise, q).r, fine = texture(uNoise, q*vec2(3.1,3.7) + 0.37).r;
-  float body = smoothstep(0.33, 0.74, 0.62*streak + 0.38*fine + 0.27*(1.0-v.y) - 0.34*v.x*v.x);
-  float a = body * (1.0 - v.x*v.x) * smoothstep(0.0,0.05,v.y) * pow(1.0-v.y, 1.15) * smoothstep(-0.1,0.5,z-far);
-  o = vec4(mist.rgb * (0.86 + 0.34*fine), min(0.93, mist.a * a));
+  float z = uProj.z / max(1e-7, NEAR(texture(uNear, gl_FragCoord.xy * uPixel)).r), s = clamp(at.y, 0.0, form.x), c = s/max(form.x, 1e-3);
+  float t = clamp((at.y+form.y)/(form.x+form.y+form.z), 0.0, 1.0), r = mix(form.y, form.z, t*(1.7-0.7*t));
+  vec2 m = vec2(at.x, at.y + torn.z), f = vec2(at.x, at.y + torn.z*0.25); // (the frequencies: whole numbers of turns in the way after which torn.z starts again)
+  vec2 w = vec2(texture(uNoise, f*0.126 + torn.xy).r, texture(uNoise, f.yx*0.225 + torn.yx).r) - 0.5;
+  vec2 q = vec2(at.x - form.w*c*(1.0-c), at.y-s) + w*r*(0.35 + 1.5*t);
+  float d = length(q)/r, streak = texture(uNoise, vec2(m.x*0.5 + w.x*0.3, m.y*0.0675) + torn.yx).r;
+  float lump = texture(uNoise, f*0.315 + w*0.3 + torn.xy).r, fine = texture(uNoise, f*0.945 + w.yx*0.4 + torn.yx).r;
+  float n = 0.66*mix(streak, lump, smoothstep(0.05,0.55,t)) + 0.34*fine;
+  float a = smoothstep(0.30, 0.95, n + 0.46*(1.0-d*d) - 0.16*t) * smoothstep(1.0,0.35,d) * pow(1.0-t, 0.8) * smoothstep(-0.15,0.6,z-at.z);
+  o = vec4(mist.rgb * (0.84 + 0.36*fine), min(0.93, mist.a * a));
 }`;
 const CLOUD = F + `
 in vec2 v; flat in vec4 mist, detail; out vec4 o; uniform sampler2D uNear, uNoise; uniform vec2 uPixel;
@@ -78,7 +87,7 @@ void main() {
   float n = texture(uNoise,v*0.26+detail.xy).r;
   float eddy = texture(uNoise,v*0.72-detail.yx*0.64).r;
   float density = 0.68*n+0.32*eddy;
-  float a = clamp(0.85-dot(v,v)+(density-0.5)*0.79,0.0,1.0);
+  float a = clamp(0.85-dot(v,v)+(density-0.5)*0.79,0.0,1.0)*smoothstep(1.0,0.70,length(v)); // (round: no mist at the edge of the square)
   o = vec4(mist.rgb*(0.88+0.36*density+0.08*a), min(0.94,mist.a*a*soft*(0.16+1.5*density)));
 }`;
 // Leave some contrast on the near road even inside several overlapping wakes.
@@ -347,7 +356,7 @@ export class Air {
         const dx1=dx0+f[i+4], dy1=dy0+f[i+5], dz1=dz0+f[i+6];
         const z0=m2*dx0+m5*dy0+m8*dz0, z1=m2*dx1+m5*dy1+m8*dz1;
         if (z0<=0.5 && z1<=0.5) continue;
-        const rad=f[i+3]*(1+f[i+10]);
+        const rad=f[i+3]*(1+f[i+10])*1.45+0.25*Math.abs(f[i+5]);
         if (z0>0.5 && z1>0.5) {
           const x0=(m0*dx0+m3*dy0+m6*dz0)*px, y0=(m1*dx0+m4*dy0+m7*dz0)*py;
           const x1=(m0*dx1+m3*dy1+m6*dz1)*px, y1=(m1*dx1+m4*dy1+m7*dz1)*py;
@@ -362,7 +371,7 @@ export class Air {
     if (fn || jn) {
       gl.activeTexture(gl.TEXTURE0+28); gl.bindTexture(T,this.noise); gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.out,fn,4],[this.sheet,this.fans,this.thrown,this.jetsOut,jn,14]]) if (n) {
+      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.out,fn,4],[this.sheet,this.fans,this.thrown,this.jetsOut,jn,4]]) if (n) {
         gl.useProgram(p.p); gl.uniform2f(p.u.uPixel,1/w,1/h); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
         gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW,0,n); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,points,n/12);
       }
