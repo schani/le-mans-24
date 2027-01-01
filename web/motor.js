@@ -3,7 +3,8 @@
 import { SLOTS, FRAMES, HEAD, WORDS, RECORD, M, F } from './motors.js'; const LOUD = 0.7; // against the samples of the original, see verify/motors.mjs
 export class Bench { // the slots of one worker; also used by the tests
   constructor(module) { const x = this.x = new WebAssembly.Instance(module).exports; x.__wasm_call_ctors(); const n = x.init(SLOTS), u8 = new Uint8Array(x.memory.buffer), str = p => { let e = p; while (u8[e]) e++; return new TextDecoder().decode(u8.slice(p, e)); };
-    this.cars = Array.from({ length: n }, (_, k) => str(x.names(k)).split(' ')); this.text = Array.from({ length: n }, (_, k) => str(x.text(k))); this.out = new Float32Array(x.memory.buffer, x.mix(), 4096); this.id = Array(SLOTS).fill(0); this.asleep = Array(SLOTS).fill(false); }
+    this.cars = Array.from({ length: n }, (_, k) => str(x.names(k)).split(' ')); this.text = Array.from({ length: n }, (_, k) => str(x.text(k))); this._mix = x.mix(); this._out = new Float32Array(x.memory.buffer, this._mix, 4096); this.id = Array(SLOTS).fill(0); this.asleep = Array(SLOTS).fill(false); }
+  get out() { const b = this.x.memory.buffer; if (this._out.buffer !== b) this._out = new Float32Array(b, this._mix, 4096); return this._out; }
   // the engine for a car: the longest beginning of its name that is in the list (engine/motor/cars.h)
   engine(name) { let best = 0, long = 0; this.cars.forEach((l, k) => l.forEach(n => { if (name.startsWith(n) && n.length > long) { best = k; long = n.length; } })); return best; }
   // the motors of one frame, added up in this.out: r: frame, mine: slots, most: how many there is time for

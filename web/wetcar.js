@@ -49,21 +49,23 @@ void main() {
 
 export class Inverted {
   constructor(s) {
-    const { gl } = s;
+    this.s = s; const { gl } = s;
     this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
-    this.fb = gl.createFramebuffer(); this.depth = gl.createRenderbuffer();
+    this.fb = gl.createFramebuffer(); this.depth = null;
     this.planes = new Map(); this.moulds = new Map(); this.opacity = new Map(); this.list = [];
     this._dist = []; this._placePool = []; this._recPool = [];
   }
+  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); this.image = null; } if (this.depth) { gl.deleteRenderbuffer(this.depth); this.depth = null; } this.a = this.b = 0; this.planes.clear(); this.moulds.clear(); this.opacity.clear(); this.list.length = 0; }
   draw(s, a, b) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
     a = Math.ceil(a*0.63); b = Math.ceil(b*0.63);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
-    if (this.a !== a || this.b !== b) {
+    if (!this.image || this.a !== a || this.b !== b) {
       this.a = a; this.b = b;
       if (this.image) gl.deleteTexture(this.image);
       this.image = s.make(gl.TEXTURE_2D, gl.RGBA8, a, b);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.image, 0);
+      this.depth ??= gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, a, b);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
     }

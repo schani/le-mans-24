@@ -75,7 +75,7 @@ float soft(vec3 c, float layer) { const float S = 2048.0; vec2 uv = c.xy * S, b 
   float s = 0.0; for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) s += w0[i] * w1[j] * texture(uShadowMap, vec4(b + vec2(u[i], v[j]), layer, c.z)); return s / 144.0; }
 // p: relative to the camera, n: surface normal, both in the world. Towards its rim each map gives way to the next one little by little: the edge of the sharp one moves along with the car, and must not be seen
 float bySun(vec3 p, vec3 n) { float slope = clamp(1.0 - dot(n, uSun.xyz), 0.0, 1.0), sum = 0.0, left = 1.0;
-  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.24 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }
+  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.38 : k < 3 ? 0.43 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }
   return sum + left; }
 float sunlight(vec3 p, vec3 n) { float s = bySun(p, n); if (s > 0.0) s *= mix(1.0, textureLod(uCloudShade, (p.xz + uEye.xz + uDome.yz) / 9000.0 + 0.5, 0.0).r, uSunCol.w); return s; }
 `;
@@ -95,9 +95,9 @@ uniform sampler2D uMirror, uMirrorSoft; const float SIDE = ${SIDE}.0;
 vec3 side(vec3 d) { vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? vec3(-d.z / a.x, -d.y / a.x, 0.0) : vec3(d.z / a.x, -d.y / a.x, 1.0); if (a.y >= a.z) return d.y > 0.0 ? vec3(d.x / a.y, d.z / a.y, 2.0) : vec3(d.x / a.y, -d.z / a.y, 3.0); return d.z > 0.0 ? vec3(d.x / a.z, -d.y / a.z, 4.0) : vec3(-d.x / a.z, -d.y / a.z, 5.0); }
 vec2 cellOf(float f) { return f < 2.5 ? vec2(f, 0.0) : vec2(f - 3.0, 1.0); }
 vec3 sharp(vec3 s) { return textureLod(uMirror, (cellOf(s.z) + 0.5 + s.xy * (0.5 - 2.0 / SIDE)) / vec2(3.0, 2.0), 0.0).rgb; }
-float sizeOf(float l) { return SIDE * exp2(-l); } vec2 cornerOf(float l) { return l < 1.5 ? vec2(0.0) : vec2(SIDE * 1.5, l < 2.5 ? 0.0 : l < 3.5 ? SIDE * 0.5 : SIDE * 0.75); }
+float sizeOf(float l) { return l < 1.5 ? SIDE * 0.5 : l < 2.5 ? SIDE * 0.25 : l < 3.5 ? SIDE * 0.125 : SIDE * 0.0625; } vec2 cornerOf(float l) { return l < 1.5 ? vec2(0.0) : vec2(SIDE * 1.5, l < 2.5 ? 0.0 : l < 3.5 ? SIDE * 0.5 : SIDE * 0.75); }
 vec3 softer(vec3 s, float l) { float n = sizeOf(l); return textureLod(uMirrorSoft, (cornerOf(l) + (cellOf(s.z) + 0.5 + s.xy * (0.5 - 1.0 / n)) * n) / vec2(SIDE * 2.25, SIDE), 0.0).rgb; }
-vec3 mirrored(vec3 d, float level) { vec3 s = side(d); level = min(level, 4.0); float l = floor(level), f = level - l; vec3 a = l < 0.5 ? sharp(s) : softer(s, l); return f > 0.01 ? mix(a, softer(s, l + 1.0), f) : a; }
+vec3 mirrored(vec3 d, float level) { vec3 s = side(d); if (level >= 4.0) { const float n = SIDE * 0.0625; return textureLod(uMirrorSoft, (vec2(SIDE * 1.5, SIDE * 0.75) + (cellOf(s.z) + 0.5 + s.xy * (0.5 - 1.0 / n)) * n) / vec2(SIDE * 2.25, SIDE), 0.0).rgb; } float l = floor(level), f = level - l; vec3 a = l < 0.5 ? sharp(s) : softer(s, l); return f > 0.01 ? mix(a, softer(s, l + 1.0), f) : a; }
 `;
 // full-screen triangle
 export const SCREEN = HEAD + `out vec2 uv; void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
