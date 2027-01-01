@@ -183,6 +183,7 @@ void sim_tyre_fit(const SimTyre &t, SimTyreState &st, f64 temperature, int compo
   st.pressure = (t.p_cold + P_ATM) * (t0 + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
   for (int i = 0; i < 4; i++) st.area[i] = -1;
   st.line_seg = -1;
+  st.road_grip_mult = 1.0;
 }
 
 void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
@@ -199,10 +200,28 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   SimGround g[4];
   f64 off = 4;
-  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off);
+  const bool refresh_road = (st.acc_dt == 0.0);
+  RoadSample rsmp = {st.road_valid, st.road_si, st.road_wi, st.road_grip_mult, st.road_rubber,
+                     st.road_marbles, st.road_dirt, st.road_water_clear, st.road_temp_delta, 4.0,
+                     st.road_lx, st.road_ly};
+  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off, &rsmp, refresh_road);
+  if (refresh_road && sim_weather.style == 0.0) {
+    st.road_valid = rsmp.valid; st.road_si = rsmp.si; st.road_wi = rsmp.wi;
+    st.road_grip_mult = rsmp.grip_mult; st.road_rubber = rsmp.rubber;
+    st.road_marbles = rsmp.marbles; st.road_dirt = rsmp.dirt;
+    st.road_water_clear = rsmp.water_clear; st.road_temp_delta = rsmp.temp_delta;
+    st.road_lx = rsmp.lx; st.road_ly = rsmp.ly;
+  }
   if (sim_weather.film > 0 && st.acc_dt == 0) {
-    st.water = sim_depth(in.hub.x, -in.hub.y, off) * (1 - st.wake);
+    const f64 base_mm = sim_depth(in.hub.x, -in.hub.y, off);
+    st.road_water_base = base_mm;
+    const f64 clear_mm = (sim_weather.style == 0.0 && st.road_valid) ? st.road_water_clear : 0.0;
+    st.water = max(0.0, base_mm - clear_mm) * (1 - st.wake);
     st.lift = 0; st.wet_valid = false;
+  } else if (sim_weather.film == 0 && st.acc_dt == 0) {
+    st.road_water_base = sim_weather.wet > 0 ? sim_weather.wet : 0.0;
+    const f64 clear_mm = (sim_weather.style == 0.0 && st.road_valid) ? st.road_water_clear : 0.0;
+    st.water = max(0.0, st.road_water_base - clear_mm);
   }
   f64 w_sum = 0, z_sum = 0, grip_sum = 0, drag_sum = 0;
   V3 n_avg = {0, 0, 0};
@@ -591,10 +610,15 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   st.acc_slip_speed += slip_spd * h;
   st.acc_normal  += zc * h;
   st.acc_contact += at * h;
+  if (dom_surf == ROAD || dom_surf == PAINT) {
+    st.acc_road_dt += h;
+    st.acc_fy_wx += (yc.x * fy) * h;
+    st.acc_fy_wy += (yc.y * fy) * h;
+  }
 
   if (dom_surf >= GRASS) st.acc_dirt += abs(vx) * h * 0.08;
-  else if (dom_surf == ROAD && grip_g < 0.96 * (1.0 - 0.38 * clamp(sim_weather.wet, 0.0, 1.0)))
-    st.acc_dirt += abs(vx) * h * 0.012; // marbles off-line
+  else if (dom_surf == ROAD && style > 0.0 && grip_g < 0.96 * (1.0 - 0.38 * clamp(sim_weather.wet, 0.0, 1.0)))
+    st.acc_dirt += abs(vx) * h * 0.012; // arcade path preserved; realistic uses road_marbles -> pickup
 
   // Flat-spot accumulation under wheel lockup above 8 m/s
   if (sim_weather.tyre_wear > 0.0 && abs(vx) > 8.0 && abs(v_rim) < 0.15 * abs(vx)) {
@@ -626,7 +650,8 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // 3 tread surface zones T_zone[0..2] + 3 corresponding carcass bulk bands T_b_zone[0..2]
   // with lateral conduction (G_lat_s, G_lat_b) between inside/middle/outside, coupled to shared inner gas Tg.
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-  const f64 T_air = sim_weather.air, T_road = sim_weather.road;
+  const f64 T_air = sim_weather.air;
+  const f64 T_road = sim_weather.road + (sim_weather.style == 0.0 && st.road_valid ? st.road_temp_delta : 0.0);
   const f64 h_air = 6.5 + 1.15 * pow(max(0.0, v_avg), 0.8) + (sim_weather.film > 0 ? 95.0 * min(1.6, st.water) : 25.0 * wet);
   const f64 G_sa = h_air * t.A_tread;
   const f64 G_ba = 0.45 * h_air * t.A_side;
@@ -714,10 +739,32 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
     }
   }
 
-  // Contamination buildup & scrub-off over ~45 m of clean rolling
+  // Contamination buildup & scrub-off over ~45 m of clean rolling (and transfer to living road lattice)
+  const f64 dirt_before = st.dirt;
   st.dirt = clamp(st.dirt + st.acc_dirt, 0.0, 1.0);
+  f64 dirt_scrubbed = 0.0;
   if (st.acc_dirt <= 0.0 && st.acc_touch_dt > 0.0) {
-    st.dirt *= exp(-v_avg * st.acc_touch_dt / 45.0);
+    const f64 dirt_after = st.dirt * exp(-v_avg * st.acc_touch_dt / 45.0);
+    dirt_scrubbed = max(0.0, st.dirt - dirt_after);
+    st.dirt = dirt_after;
+  }
+
+  // Deposit rubber, marbles, dirt, water clearing, and heat into the living road lattice (style=0)
+  if (sim_weather.style == 0.0 && st.road_valid && st.acc_road_dt > 1e-9 && sim_weather.evolve > 0.0) {
+    const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
+    const CompoundProps cp = compound_props(t, cmp);
+    const f64 fy_wx = st.acc_fy_wx / st.acc_road_dt, fy_wy = st.acc_fy_wy / st.acc_road_dt;
+    const f64 fy_abs = sqrt(fy_wx * fy_wx + fy_wy * fy_wy);
+    const f64 out_proj = -(fy_wx * st.road_lx + fy_wy * st.road_ly);
+    const int out_dir = out_proj > 200.0 ? 1 : (out_proj < -200.0 ? -1 : 0);
+    const f64 q_cond = G_sr * (st.T_s - T_road);
+    const f64 q_to_road = 0.69 * p_fric + q_cond;
+    const f64 w_fac = cp.wear_mult * max(0.2, sim_weather.tyre_wear);
+    f64 dirt_from_road = 0.0;
+    sim_road_deposit(st.road_si, st.road_wi, dt, p_fric, q_to_road, fz_avg, fy_abs, v_avg,
+                     w_fac, dirt_scrubbed, dirt_before, st.road_water_base, cp.drain, 0.0,
+                     st.T_s, out_dir, dirt_from_road);
+    if (dirt_from_road > 0.0) st.dirt = min(1.0, st.dirt + dirt_from_road);
   }
 
   // Reset step accumulators
@@ -726,6 +773,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   for (int z = 0; z < 3; z++) { st.acc_p_zone[z] = 0; st.acc_wz[z] = 0; }
   st.acc_slip_speed = st.acc_touch_dt = 0;
   st.acc_normal = {}; st.acc_contact = {};
+  st.acc_fy_wx = st.acc_fy_wy = st.acc_road_dt = 0;
 }
 
 void sim_tyre_show(const SimTyre &t, const SimTyreState &st, const SimWheelOut &out, SimWheelState &w) {
@@ -748,4 +796,5 @@ void sim_tyre_show(const SimTyre &t, const SimTyreState &st, const SimWheelOut &
   w.flat = mf;
   w.surface = (f64)out.surface;
   w.touching = out.touching ? 1.0 : 0.0;
+  w.under = st.water;
 }

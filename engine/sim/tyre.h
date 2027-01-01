@@ -57,6 +57,12 @@ struct SimTyreState {
   f64 water, lift, wake, wet_grip, spray;
   bool wet_valid;
   int compound;                         // 1 soft slick, 2 hard slick, 3 intermediate, 4 wet (inside SimWorld)
+  // Per-1/120s-step cached living-road lattice sample (read once on substep 0, deposited in sim_tyre_slow)
+  int road_valid, road_si, road_wi;
+  f64 road_grip_mult, road_rubber, road_marbles, road_dirt, road_water_clear, road_temp_delta;
+  f64 road_water_base, road_lx, road_ly;
+  f64 acc_fy_wx, acc_fy_wy;             // world lateral force*h for outward marble fling direction
+  f64 acc_road_dt;                      // time spent on ROAD/PAINT this step
 };
 
 void sim_tyre_fit(const SimTyre &, SimTyreState &, f64 temperature, int compound); // fit compound 1..4
@@ -78,7 +84,16 @@ struct TrackEdge {
 int sim_query_faces(V3 bmin, V3 bmax, const TrackFace **out, int max_out, f64 &thickness);
 int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
 f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
-int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off);
+struct RoadSample {
+  int valid, si, wi;
+  f64 grip_mult, rubber, marbles, dirt, water_clear, temp_delta, off, lx, ly;
+};
+
+int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off, RoadSample *road_io = nullptr, bool refresh_road = true);
+void sim_road_deposit(int si, int wi, f64 dt, f64 p_fric, f64 q_to_road, f64 fz, f64 fy_abs,
+                      f64 v_spd, f64 wear_fac, f64 dirt_drop, f64 dirt_tyre,
+                      f64 water_base, f64 drain, f64 pickup_take, f64 T_s,
+                      int outward_dir, f64 &dirt_pickup_out);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
 // Living road lattice along the racing line (pointer-free POD inside SimWorld, ~328 KB)
 static constexpr int ROAD_S = 1024, ROAD_W = 16;
