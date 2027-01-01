@@ -171,10 +171,10 @@ static bool read_grid(Reader &r, Grid2D &g) {
   g.sub_grids   = (int16_t  *)sim_take((size_t)max(1, n_sg) * sizeof(int16_t));
   g.sub_offsets = (uint32_t *)sim_take((size_t)max(1, g.n_sub) * sizeof(uint32_t));
   g.index_list  = (uint16_t *)sim_take((size_t)max(1, g.n_idx) * sizeof(uint16_t));
-  for (int i = 0; i < n_ig; i++) g.index_grid[i] = r.u16();
-  for (int i = 0; i < n_sg; i++) g.sub_grids[i] = r.i16();
-  for (int i = 0; i < g.n_sub; i++) g.sub_offsets[i] = r.u32();
-  for (int i = 0; i < g.n_idx; i++) g.index_list[i] = r.u16();
+  if (n_ig > 0) { __builtin_memcpy(g.index_grid, r.p + r.at, (size_t)n_ig * 2); r.at += n_ig * 2; }
+  if (n_sg > 0) { __builtin_memcpy(g.sub_grids, r.p + r.at, (size_t)n_sg * 2); r.at += n_sg * 2; }
+  if (g.n_sub > 0) { __builtin_memcpy(g.sub_offsets, r.p + r.at, (size_t)g.n_sub * 4); r.at += g.n_sub * 4; }
+  if (g.n_idx > 0) { __builtin_memcpy(g.index_list, r.p + r.at, (size_t)g.n_idx * 2); r.at += g.n_idx * 2; }
   return true;
 }
 
@@ -284,6 +284,18 @@ static EdgeSlot *edge_find_or_add(EdgeSlot *tab, int mask, int a, int b) {
   return nullptr;
 }
 
+static bool edge_has_other(const EdgeSlot *tab, int mask, int a, int b) {
+  if (a > b) { int t = a; a = b; b = t; }
+  uint32_t slot = hash_edge(a, b) & (uint32_t)mask;
+  for (int probe = 0; probe <= mask; probe++) {
+    const EdgeSlot &e = tab[slot];
+    if (!e.count) return false;
+    if (e.v0 == a && e.v1 == b) return e.has_other != 0;
+    slot = (slot + 1) & (uint32_t)mask;
+  }
+  return false;
+}
+
 static inline f64 hypot_xy(V3 a) { return sqrt(a.x * a.x + a.y * a.y); }
 
 static void build_road_smoothing(Track &t) {
@@ -318,6 +330,8 @@ static void build_road_smoothing(Track &t) {
   int e_cap = 1; while (e_cap < t.n_areas * 6) e_cap <<= 1;
   const int e_mask = e_cap - 1;
   EdgeSlot *etab = (EdgeSlot *)sim_take((size_t)e_cap * sizeof(EdgeSlot));
+  int32_t *road_vid = (int32_t *)sim_take((size_t)n_road * 3 * sizeof(int32_t));
+  int road_i = 0;
 
   // Pass 1: weld vertices, accumulate angle-weighted road normals, and tag road/non-road edges for painted lines
   for (int i = 0; i < t.n_areas; i++) {
@@ -344,6 +358,10 @@ static void build_road_smoothing(Track &t) {
       }
     }
     if (!is_road) continue;
+    road_vid[road_i * 3 + 0] = vid[0];
+    road_vid[road_i * 3 + 1] = vid[1];
+    road_vid[road_i * 3 + 2] = quad ? vid[3] : vid[2];
+    road_i++;
     V3 fn = t.normals[a.norm_idx];
     if (fn.z < 0) fn = -fn;
     for (int k = 0; k < nv; k++) {
@@ -364,26 +382,25 @@ static void build_road_smoothing(Track &t) {
   t.n_patches = 0;
   t.smooth_max_dev = 0;
   static constexpr f64 MAX_DEV = 0.025; // 25 mm cap so wheels stay flush with drawn track
+  road_i = 0;
 
   for (int i = 0; i < t.n_areas; i++) {
     Area &a = t.areas[i];
     if (a.surface != ROAD && a.surface != PIT) continue;
+    const int v0 = road_vid[road_i * 3 + 0];
+    const int v1 = road_vid[road_i * 3 + 1];
+    const int v2 = road_vid[road_i * 3 + 2];
+    road_i++;
     const bool quad = (a.flags & 0x08000000u) != 0;
-    const V3 s = t.surfaces[a.surf_idx];
-    const V3 p0 = area_vertex(a, s, 0, 0), p1 = area_vertex(a, s, 1, 0), p2 = area_vertex(a, s, 0, 1);
+    if (quad || v0 < 0 || v1 < 0 || v2 < 0) continue;
 
     // Record road-boundary edges for painted white lines (edge 0: p0-p1, edge 1: p1-p2, edge 2: p2-p0)
-    int v0 = weld_find_or_add(vtab, v_mask, p0);
-    int v1 = weld_find_or_add(vtab, v_mask, p1);
-    int v2 = weld_find_or_add(vtab, v_mask, p2);
-    if (!quad && v0 >= 0 && v1 >= 0 && v2 >= 0) {
-      int pairs[3][2] = {{v0, v1}, {v1, v2}, {v2, v0}};
-      for (int e = 0; e < 3; e++) {
-        EdgeSlot *es = edge_find_or_add(etab, e_mask, pairs[e][0], pairs[e][1]);
-        if (es && es->has_other) a.edge_paint |= (uint8_t)(1u << e);
-      }
-    }
-    if (quad || v0 < 0 || v1 < 0 || v2 < 0) continue;
+    if (edge_has_other(etab, e_mask, v0, v1)) a.edge_paint |= 1u;
+    if (edge_has_other(etab, e_mask, v1, v2)) a.edge_paint |= 2u;
+    if (edge_has_other(etab, e_mask, v2, v0)) a.edge_paint |= 4u;
+
+    const V3 s = t.surfaces[a.surf_idx];
+    const V3 p0 = area_vertex(a, s, 0, 0), p1 = area_vertex(a, s, 1, 0), p2 = area_vertex(a, s, 0, 1);
 
     // Guard sliver triangles (aspect ratio > 10 keeps flat plane to avoid cross-slope oscillations)
     f64 l0 = length(p1 - p0), l1 = length(p2 - p1), l2 = length(p0 - p2);
@@ -650,6 +667,59 @@ static bool load_raceline(Track &t, const char *buf, int len) {
       const f64 lx = -ls.ty, ly = ls.tx; // unit left
       ls.slope = -(g.normal.x * ls.tx + g.normal.y * ls.ty) / nz;
       ls.bank  = -(g.normal.x * lx    + g.normal.y * ly) / nz;
+      auto query_road_z = [&](f64 x, f64 y, f64 z, int &area_io, f64 &z_out) -> bool {
+        int best_i = -1;
+        f64 best_z = t.def_height, best_u = 0, best_v = 0;
+        if (area_io >= 0 && area_io < t.n_areas) {
+          const Area &a = t.areas[area_io];
+          if ((a.flags & 0x30000000u) == 0) {
+            f64 u, v;
+            if (area_contains(a, x, y, u, v)) {
+              const V3 s = t.surfaces[a.surf_idx];
+              const f64 hz = s.x * x + s.y * y + s.z;
+              if (z - hz >= -t.snap_up) { best_i = area_io; best_z = hz; best_u = u; best_v = v; }
+            }
+          }
+        }
+        if (best_i < 0) {
+          const int cx = (int)floor((x - t.hm_grid.min_c.x) * t.hm_grid.inv.x);
+          const int cy = (int)floor((y - t.hm_grid.min_c.y) * t.hm_grid.inv.y);
+          int pos = t.hm_grid.cell_list(cx, cy);
+          if (pos) {
+            while (pos < t.hm_grid.n_idx) {
+              const uint16_t raw = t.hm_grid.index_list[pos++];
+              if (!raw) break;
+              const int idx = (int)raw - 1;
+              if (idx < 0 || idx >= t.n_areas) continue;
+              const Area &a = t.areas[idx];
+              f64 u, v;
+              if (!area_contains(a, x, y, u, v)) continue;
+              const V3 s = t.surfaces[a.surf_idx];
+              const f64 hz = s.x * x + s.y * y + s.z;
+              if (z - hz < -t.snap_up) continue;
+              if (hz >= best_z) {
+                best_z = hz; best_i = idx; best_u = u; best_v = v;
+                if ((a.flags & 0x20000000u) == 0 && (a.flags & 0x10000000u) == 0) break;
+              }
+            }
+          }
+        }
+        if (best_i < 0) { area_io = -1; return false; }
+        const Area &a = t.areas[best_i];
+        area_io = (a.flags & 0x10000000u) ? -1 : best_i;
+        if (a.surface != ROAD && a.surface != PAINT) return false;
+        f64 hz = best_z;
+        if (a.patch_idx >= 0) {
+          const RoadPatch &rp = t.patches[a.patch_idx];
+          const f64 u = clamp(best_u, 0.0, 1.0), v = clamp(best_v, 0.0, 1.0), w = 1.0 - u - v;
+          const f64 w2 = w * w, u2 = u * u, v2 = v * v;
+          hz = w2*w*rp.b300 + u2*u*rp.b030 + v2*v*rp.b003
+             + 3*w*w*u*rp.b210 + 3*w*u*u*rp.b120 + 3*u*u*v*rp.b021
+             + 3*u*v*v*rp.b012 + 3*v*v*w*rp.b102 + 3*v*w*w*rp.b201 + 6*w*u*v*rp.b111;
+        }
+        z_out = hz;
+        return true;
+      };
       auto measure_edge = [&](f64 dir_x, f64 dir_y) {
         int ah = area_hint;
         // Stop at the nearest wall (e.g. pit wall) or 22 m, and measure strictly to the edge of the asphalt (kerbs begin there)
@@ -657,23 +727,18 @@ static bool load_raceline(Track &t, const char *buf, int len) {
         f64 lo = 0.0, hi = w_lim, z_cur = ls.pos.z;
         bool hit_edge = false;
         for (f64 d = 0.5; d <= w_lim; d += 0.5) {
-          SimGround sg; f64 su, sv;
-          if (!query_hm_raw(t, ls.pos.x + dir_x * d, ls.pos.y + dir_y * d, z_cur + 0.5, ah, false, sg, su, sv)) {
+          f64 hz;
+          if (!query_road_z(ls.pos.x + dir_x * d, ls.pos.y + dir_y * d, z_cur + 0.5, ah, hz)) {
             hi = d; hit_edge = true; break;
           }
-          const int ss = (int)sg.surface;
-          if (ss != ROAD && ss != PAINT) {
-            hi = d; hit_edge = true; break;
-          }
-          lo = d; z_cur = sg.z;
+          lo = d; z_cur = hz;
         }
         if (!hit_edge) return w_lim;
         for (int it = 0; it < 4; it++) {
           const f64 mid = 0.5 * (lo + hi);
-          SimGround sg; f64 su, sv;
-          if (query_hm_raw(t, ls.pos.x + dir_x * mid, ls.pos.y + dir_y * mid, z_cur + 0.5, ah, false, sg, su, sv)) {
-            const int ss = (int)sg.surface;
-            if (ss == ROAD || ss == PAINT) { lo = mid; z_cur = sg.z; continue; }
+          f64 hz;
+          if (query_road_z(ls.pos.x + dir_x * mid, ls.pos.y + dir_y * mid, z_cur + 0.5, ah, hz)) {
+            lo = mid; z_cur = hz; continue;
           }
           hi = mid;
         }
