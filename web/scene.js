@@ -182,8 +182,10 @@ export class Scene extends Renderer {
   // the sun, or at night the moon: direction, light, and how much of the night it is
   lightOf(s) { const dir = k => { const x = s[k] / 1e5, y = s[k + 1] / 1e5, z = s[k + 2] / 1e5; return norm([x, z, -y]); }, pieces = this.track.E.length, seconds = s[N.SECONDS], sky = this.localSky(pieces, seconds), mans = pieces === 6160 && seconds !== 0;
     const sun = mans ? dir(N.SUN) : sky.sun, moon = mans ? dir(N.MOON) : sky.moon, wet = this.wx.rain > 0.1 || this.wx.wet > 0.48;
-    this.lights = wet ? 1 : mans ? +!!s[N.LIGHTS] : smooth(0.12, 0.01, sun[1]);
-    this.mist = sky.morning ? smooth(-0.16, 0, sun[1]) * smooth(0.32, 0.04, sun[1]) : 0;
+    // The shorter Suzuka and Catalunya races already ran with lamps on.
+    const early = pieces === 936 || pieces === 1000 || pieces === 2141;
+    this.lights = wet || (mans && s[N.LIGHTS]) ? 1 : early ? smooth(0.4, 0.29, sun[1]) : smooth(0.12, 0.01, sun[1]);
+    this.mist = sky.morning ? smooth(-0.16, 0, sun[1]) * smooth(Math.min(0.32, sky.usualHeight), 0.04, sun[1]) : 0;
     const night = smooth(0.02, -0.12, sun[1]), byMoon = sun[1] < -0.06, L = byMoon ? moon : sun, power = [SUN, SUN * 0.98, SUN * 0.95], share = byMoon ? 0.012 * smooth(-0.05, 0.1, moon[1]) * smooth(-0.06, -0.14, sun[1]) : smooth(-0.025, 0.02, sun[1]), lit = high => { const part = high > 1 && !byMoon ? smooth(-0.06, -0.005, sun[1]) : share; /* the clouds see the sun a little longer */ let t = through(Math.max(byMoon ? 0.05 : -0.02, L[1]), this.dust, high); if (byMoon) { const m = (t[0] + t[1] + t[2]) / 3 * (high > 1 ? 0.4 : 1); t = [m, m, m]; } else if (high > 1) { const m = (t[0] + t[1] + t[2]) / 3, k = 0.35 * smooth(0.01, -0.045, sun[1]); t = t.map((x, i) => x + (m * [1.3, 0.85, 0.7][i] - x) * k); } return power.map((p, i) => p * t[i] * part * (byMoon ? [0.62, 0.86, 1.3][i] : 1)); }, light = lit(0.1); this.night = night; return { L, light, night, byMoon, lit, sun, power }; }
   draw(pic, over) {
     const s = pic.scene, U = pic.sceneU; if (!over && !this.track && !this.failed) { this.readRegs(pic.regs); return; } if (over || !this.track || !U?.[N.GROUPS] || !pic.nv) return super.draw(pic, over);

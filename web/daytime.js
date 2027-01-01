@@ -3,16 +3,16 @@
 // solar noon, usual hour, elevation and bearing (from +x towards +z) of the
 // old light. Align north to that light: the models have no compass.
 const races = {
-  lemans: [48, 168, 13.5, 11.5, 69.431, 45],
-  bugatti: [48, 168, 13.5, 11.5, 69.431, 45],
-  brno: [49.2, 225, 13, 19, 8.542, -135],
-  catalunya: [41.6, 145, 13.8, 7, 6.954, 45],
-  catalunya_s: [41.6, 145, 13.8, 19.5, 16.82, 119.59],
-  donnington: [52.8, 180, 13.1, 18.5, 21.574, -135],
-  donnington_s: [52.8, 180, 13.1, 11.5, 54.02, 45],
-  suzuka: [34.8, 235, 12, 10, 54.02, 45],
-  suzuka_m: [34.8, 235, 12, 17.5, 13.054, 104.47],
-  suzuka_s: [34.8, 235, 12, 6.5, 14.472, -108.74]
+  lemans: [48, 168, 13.5, 11.5, 69.4310982, 45],
+  bugatti: [48, 168, 13.5, 11.5, 69.4310982, 45],
+  brno: [49.2, 225, 13, 19, 8.542033, -135],
+  catalunya: [41.6, 145, 13.8, 7, 6.9544168, 45],
+  catalunya_s: [41.6, 145, 13.8, 19.5, 16.8198423, 119.5873387],
+  donnington: [52.8, 180, 13.1, 18.5, 21.5737505, -135],
+  donnington_s: [52.8, 180, 13.1, 11.5, 54.0198031, 45],
+  suzuka: [34.8, 235, 12, 10, 54.0198031, 45],
+  suzuka_m: [34.8, 235, 12, 17.5, 13.0543248, 104.4673715],
+  suzuka_s: [34.8, 235, 12, 6.5, 14.4723951, -108.7377418]
 };
 const layouts = { 6160: 'lemans', 1849: 'bugatti', 1983: 'brno', 1621: 'donnington', 1614: 'donnington_s', 2589: 'catalunya', 2141: 'catalunya_s', 1561: 'suzuka', 936: 'suzuka_s', 1000: 'suzuka_m' };
 const race = track => races[layouts[track] ?? String(track?.TrackPath ?? track).toLowerCase().split(' ')[0].split('/').pop()] ?? races.lemans;
@@ -36,7 +36,7 @@ export function sunOf(track, seconds = usual(track)) {
   // A nearly full moon, a little higher than the antisolar point.
   const moon = site === races.lemans ? vector((47.6 + t * 15 + 4 * sin(t * 15 * rad) ** 2) * rad, (4.4 + 17.4 * cos((t - 5.25) * 15 * rad)) * rad) : vector(atan2(-sun[2], -sun[0]) + 0.13, 0.095 - asin(sun[1]) * 0.9);
   const y = sun[1], warm = clamp(1 - y * 3.5), night = clamp((0.02 - y) / 0.14);
-  return { sun, moon, night, colour: [1, 0.97 - warm * 0.46, 0.84 - warm * 0.67], morning: sin(a) < 0 };
+  return { sun, moon, night, usualHeight: sin(high * rad), colour: [1, 0.97 - warm * 0.46, 0.84 - warm * 0.67], morning: sin(a) < 0 };
 }
 export function called(track, seconds = usual(track)) {
   const { sun, morning } = sunOf(track, seconds), h = asin(sun[1]) / rad, noon = race(track)[2];
