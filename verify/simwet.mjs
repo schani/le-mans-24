@@ -47,6 +47,26 @@ for (const cmp of [1, 2, 3, 4]) for (const speed of [60, 120, 180, 240, 300]) {
 }
 for (let i = 1; i <= 4; i++) assert(peaks[i][60][4] < peaks[i][180][4] && peaks[i][180][4] < peaks[i][240][4]);
 assert(peaks[1][180][4] > peaks[3][180][4] && peaks[3][180][4] > peaks[4][180][4]);
+// Straight-line ABS braking through the same stretch of standing water.
+if (!process.env.GRID) for (const kind of ['dry', 'rain', 'storm']) {
+  const metres = [];
+  for (let cmp = 1; cmp <= 4; cmp++) {
+    sim.clear(); roadWeather(sim, { kind, seed });
+    sim.car(0, car.physics, model, { trim: 1, fuel: 25 });
+    sim.place(0, -80, 0, 0, 0, 50); sim.service(0, -1, cmp);
+    Object.assign(sim.inputs[0], { mode: 1, brake: 1, abs: 1, auto_clutch: 1, auto_gear: 1 });
+    let distance = 0;
+    for (let k = 0; k < 1200 && sim.cars[0].speed > 50 / 3.6; k++) {
+      sim.step(); distance += sim.cars[0].speed / 120;
+    }
+    assert(sim.cars[0].speed <= 50 / 3.6);
+    metres.push(+distance.toFixed(1));
+  }
+  console.log(kind, '180 to 50 km/h, metres by compound', metres);
+  if (kind === 'dry') assert(metres[0] < metres[2] && metres[2] < metres[3]);
+  if (kind === 'rain') assert(metres[2] < metres[0]);
+  if (kind === 'storm') assert(metres[3] < metres[0]);
+}
 for (const track of process.env.TRACK?.split(',') ?? Object.keys(TRIM)) {
   const b = await data.preload('TRACKS/' + track, track, model), { collision, line, trim } = b.track;
   const dv = new DataView(line.buffer, line.byteOffset, line.byteLength), start = 16 + 80 * dv.getInt32(20 + dv.getInt32(8, true) * 80, true);
