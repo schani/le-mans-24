@@ -516,6 +516,17 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
     f64 clf = bl4(s.aero_clf) * df_att * c.wake_df_f;
     f64 clr = bl4(s.aero_clr) * df_att * c.wake_df_r;
+    if (sim_weather.style == 0.0 && s.aero_stall_depth > 0.0) {
+      // Ground-effect underbody separation lag (Katz 2006): asymmetric stall/reattachment yields mild 4-6 Hz porpoising when bottoming at high speed
+      f64 h_eff = 0.55 * hf + 0.45 * hr;
+      f64 tgt = smooth(s.aero_stall_h + 0.012, s.aero_stall_h - 0.002, h_eff) * smooth(40.0, 65.0, V);
+      f64 rate = (tgt > c.floor_stall) ? (1.0 / 0.028) : (1.0 / 0.055);
+      c.floor_stall = clamp(c.floor_stall + (tgt - c.floor_stall) * min(1.0, h * rate), 0.0, 1.0);
+      if (c.floor_stall > 1e-6) {
+        clf *= (1.0 - s.aero_stall_depth * 1.15 * c.floor_stall);
+        clr *= (1.0 - s.aero_stall_depth * 0.85 * c.floor_stall);
+      }
+    }
     f64 cd  = (bl4(s.aero_cd) + s.aero_yaw_drag_gain * sin_b2) * c.wake_drag;
     // In realistic mode (style == 0), positive aero_cy_beta pushes leeward (wind from left -> beta < 0 -> Fy < 0 right)
     f64 cy  = (sim_weather.style > 0.0 ? s.aero_cy_beta : abs(s.aero_cy_beta)) * sin_2b;
@@ -626,16 +637,23 @@ void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBod
   b.box_min = s.box_min - c.cm;
   b.box_max = s.box_max - c.cm;
 
-  // 6 floor/underbody skid points (front, mid, rear; left & right) from CG in own axes
+  // 6 floor/underbody skid points (front splitter, mid plank, rear diffuser; left & right) from CG in own axes
   f64 x0 = s.box_min.x + 0.20, x2 = s.box_max.x - 0.20, x1 = 0.5 * (x0 + x2);
   f64 yw = 0.42 * (s.box_max.y - s.box_min.y);
-  f64 zf = max(0.02, 0.5 * (s.axle[0].ride_height + s.axle[1].ride_height) * 0.6);
-  b.skid[0] = V3{x2,  yw, zf} - c.cm;
-  b.skid[1] = V3{x2, -yw, zf} - c.cm;
-  b.skid[2] = V3{x1,  yw, zf} - c.cm;
-  b.skid[3] = V3{x1, -yw, zf} - c.cm;
-  b.skid[4] = V3{x0,  yw, zf} - c.cm;
-  b.skid[5] = V3{x0, -yw, zf} - c.cm;
+  f64 zf_f, zf_m, zf_r;
+  if (sim_weather.style > 0.0) {
+    zf_f = zf_m = zf_r = max(0.02, 0.5 * (s.axle[0].ride_height + s.axle[1].ride_height) * 0.6);
+  } else {
+    zf_f = max(0.015, s.axle[0].ride_height * 0.85);
+    zf_r = max(0.018, s.axle[1].ride_height * 0.90);
+    zf_m = 0.5 * (zf_f + zf_r);
+  }
+  b.skid[0] = V3{x2,  yw, zf_f} - c.cm;
+  b.skid[1] = V3{x2, -yw, zf_f} - c.cm;
+  b.skid[2] = V3{x1,  yw, zf_m} - c.cm;
+  b.skid[3] = V3{x1, -yw, zf_m} - c.cm;
+  b.skid[4] = V3{x0,  yw, zf_r} - c.cm;
+  b.skid[5] = V3{x0, -yw, zf_r} - c.cm;
   b.skids = 6;
   b.mode = (int)in.mode;
   b.hit = 0;

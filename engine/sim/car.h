@@ -70,6 +70,7 @@ struct CarSpec {
   f64 aero_clf[16], aero_clr[16], aero_cd[16];
   f64 aero_cy_beta, aero_cn_beta;
   f64 aero_yaw_df_loss, aero_roll_df_loss, aero_yaw_drag_gain;
+  f64 aero_stall_h, aero_stall_depth; // underbody ground-effect stall clearance [m] & max DF drop (0 for flat-floor GT)
 
   // Engine & turbo
   f64 rpm_idle, rpm_redline, rpm_cutoff, rpm_cutoff_hyst;
@@ -130,6 +131,7 @@ struct CarState {
   f64 cool_air;          // cooling airflow factor [0.55..1.0], lowered in dirty air
   f64 air_speed, air_side; // exported onset airspeed along car and from left [m/s]
   f64 df_front, df_rear, drag_force, h_front, h_rear;
+  f64 floor_stall;       // lagged underbody separation fraction [0..1] (prototypes)
   f64 hit, scrape;
   V3  accel_cg, prev_vel_cg;
 

@@ -124,6 +124,7 @@ static void parse_disc(const char *txt, int len, DiscPhys &d) {
 }
 
 static void build_aero_map(CarSpec &s, f64 clf0, f64 clr0, f64 cd0, f64 ge_gain, f64 pitch_gain, f64 h_stall, f64 hf_nom, f64 hr_nom) {
+  s.aero_stall_h = h_stall;
   s.aero_hf[0] = max(0.005, h_stall * 0.5);
   s.aero_hf[1] = max(0.015, h_stall + 0.012);
   s.aero_hf[2] = max(s.aero_hf[1] + 0.015, hf_nom);
@@ -195,6 +196,7 @@ static void init_common_gt(CarSpec &s) {
   s.aero_yaw_df_loss = 0.60;
   s.aero_roll_df_loss = 0.40;
   s.aero_yaw_drag_gain = 0.35;
+  s.aero_stall_depth = 0.0;
 
   s.throttle_exp = 1.10;
   s.engine_spin_dir = -1.0; // CW viewed from rear (+X forward) for standard longitudinal crank
@@ -273,6 +275,7 @@ static void init_common_proto(CarSpec &s, bool carbon_brakes) {
   if (sim_weather.style == 0.0) {
     s.aero_cy_beta = 0.90;  // long sidepods / rear wing endplates -> larger side-force slope
     s.aero_cn_beta = -0.05; // rear wing/tail vertical area -> mild weathercock stability
+    s.aero_stall_depth = 0.24; // underbody diffuser stall on ground-effect LMP/LMGTP
   }
   s.shift_type = SHIFT_SEQUENTIAL;
   s.shift_cut_time = 0.065;
@@ -494,6 +497,7 @@ static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64
 
 static void setup_group_c(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 peak_kw, f64 peak_trq, f64 rpm_red, f64 rpm_peak_p, bool turbo, f64 vmax_lm, f64 cl_lm, f64 cl_sz, f64 cd_lm, f64 cd_sz, int n_gears, f64 trim) {
   init_common_proto(s, false); // Group C 1984-93 steel/early carbon; XJR-9/C9/LC2 ran iron or early carbon
+  if (sim_weather.style == 0.0) s.aero_stall_depth = 0.30; // deep venturi tunnels of Group C stall harder at extreme compression
   s.shift_type = SHIFT_H_MANUAL;
   s.shift_cut_time = 0.14;
   s.shift_engage_time = 0.05;
