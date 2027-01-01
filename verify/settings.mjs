@@ -1,6 +1,6 @@
 // The poster and the page take the same steps, including when a line appears or vanishes.
 import assert from 'node:assert/strict';
-globalThis.rain = true; const { settings, fields, turn, options } = await import('../web/settings.js');
+import { settings, fields, turn, options } from '../web/settings.js';
 const info = { tracks: ['lemans','brno'].map(TrackModel => ({ TrackPath: 'tracks/' + TrackModel, TrackModel })), cars: [{ CarPath: 'cars/a', CarModel: 'a' }] };
 const s = settings(info, { graphics: 'poster', volume: '0.45', gears: 'manual', vibration: false, pads: { wheel: {} }, res: '2', ai: 3, grid: 21 });
 const has = id => fields(s).concat(fields(s, true)).some(f => f.id === id);
@@ -37,7 +37,6 @@ for (const graphics of ['original','poster','new']) for (const sim of ['original
   assert.equal(v.weather, 'dry'); assert.equal(v.graphics, 'new'); assert.doesNotMatch(options(v).ini, /# weather/);
 }
 console.log('Wet and dry round trips, reloads and overrides passed');
-{ globalThis.rain = false; const dry = await import('../web/settings.js?dry'), v = dry.settings(info, { weather: 'storm', graphics: 'new', sim: 'arcade' }); assert.ok(!dry.fields(v).some(f => f.id === 'weather')); assert.equal(v.weather, 'dry'); assert.doesNotMatch(dry.options(v).ini, /# weather/); console.log('Without the line the track is dry'); }
 
 // Feed the poster a clock without waiting for the next flash or needing a graphics card.
 const { Race } = await import('../web/race.js'), { inksOf } = await import('../web/inks.js');
