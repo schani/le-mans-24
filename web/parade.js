@@ -37,8 +37,22 @@ void main() { vec2 p = vec2(vAt.x * uSize.x / uSize.y, vAt.y), n = vAt * 2.0 - 1
     vec2 q = p * 39.0; float star = hash(floor(q));
     c = mix(c, CREAM, 0.68 * step(0.865, star) * cut(0.053 - length(fract(q) - 0.22 - 0.54 * fract(star * vec2(33.0,92.0)))));
   }
-  vec2 s = p - uDisc.xy; float r = length(s); c = mix(c, SOL, cut(uDisc.z - r)); if (uDisc.w > 0.5) { c = mix(c, SKY1, cut(0.89 * uDisc.z - length(s - vec2(0.064, 0.052))) * cut(uDisc.z - r)); } else if (r < uDisc.z + 0.05) { vec2 u = vec2(s.x, 0.10 - s.y) / uDisc.z * uSpan.x + 0.5; float a = texture(uNumber, u).a; c = mix(c, mix(SOL, SKY1, 0.5), clamp((a - 0.5) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0) * step(r, uDisc.z) * step(abs(u.x - 0.5), 0.5) * step(abs(u.y - 0.5), 0.5)); }
-  for (int i = 0; i < 6; i++) { float k = float(i), y = uSkyline + 0.07 + 0.085 * k + 0.02 * hash(vec2(k, 3.0)), l = 0.18 + 0.34 * hash(vec2(k, 9.0)), W = uSize.x / uSize.y + 1.4, x = mod(hash(vec2(k, 7.0)) * W + drift * (2.0 + k) * 1.5, W) - 0.7; vec2 q = vec2((p.x - x) / l, (p.y - y) / (0.006 + 0.012 * hash(vec2(k, 5.0)))); if (abs(q.x) < 2.0 && abs(q.y) < 4.5) { float f = 1.0 - q.x * q.x - abs(q.y + 0.8 * (value(vec2(p.x * 14.0, k)) - 0.5)) - 0.9 * torn(p + k); c = mix(c, CLOUD, cut(f) * step(abs(q.x), 1.4) * step(abs(q.y), 2.5)); } }
+  vec2 s = p - uDisc.xy; float r = length(s);
+  if (uWeather.z > 0.5) {
+    // Layers of ink run across the entire sky. Only a little light gets through.
+    float storm = step(1.5, uWeather.z), bank = torn(p * vec2(1.2, 0.45) + vec2(drift * 3.0, 0.0));
+    float line = up - 0.44 * bank;
+    vec3 low = mix(SKY0, NIGHT3, 0.34 + 0.32 * storm);
+    c = mix(low, mix(SKY1, DARK, 0.42 + 0.35 * storm), cut(line - 0.06));
+    c = mix(c, mix(SKY2, DARK, 0.60 + 0.28 * storm), cut(line - 0.42));
+    c = mix(c, CREAM, (0.12 - 0.09 * storm) * (1.0 - smoothstep(0.0, 0.42, r)) * bank);
+  } else if (uDisc.w > 0.5) {
+    float shadow = length(s - vec2(0.064, 0.052)) - 0.89 * uDisc.z;
+    c = mix(c, SOL, cut(min(uDisc.z - r, shadow)));
+  } else {
+    c = mix(c, SOL, cut(uDisc.z - r)); if (r < uDisc.z + 0.05) { vec2 u = vec2(s.x, 0.10 - s.y) / uDisc.z * uSpan.x + 0.5; float a = texture(uNumber, u).a; c = mix(c, mix(SOL, SKY1, 0.5), clamp((a - 0.5) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0) * step(r, uDisc.z) * step(abs(u.x - 0.5), 0.5) * step(abs(u.y - 0.5), 0.5)); }
+  }
+  if (uWeather.z < 0.5) for (int i = 0; i < 6; i++) { float k = float(i), y = uSkyline + 0.07 + 0.085 * k + 0.02 * hash(vec2(k, 3.0)), l = 0.18 + 0.34 * hash(vec2(k, 9.0)), W = uSize.x / uSize.y + 1.4, x = mod(hash(vec2(k, 7.0)) * W + drift * (2.0 + k) * 1.5, W) - 0.7; vec2 q = vec2((p.x - x) / l, (p.y - y) / (0.006 + 0.012 * hash(vec2(k, 5.0)))); if (abs(q.x) < 2.0 && abs(q.y) < 4.5) { float f = 1.0 - q.x * q.x - abs(q.y + 0.8 * (value(vec2(p.x * 14.0, k)) - 0.5)) - 0.9 * torn(p + k); c = mix(c, CLOUD, cut(f) * step(abs(q.x), 1.4) * step(abs(q.y), 2.5)); } }
   // what stands in rows along the road, the farthest first: a point on each of these planes
   float side = d.z < 0.0 ? -1.0 : 1.0, l = 1.0 / max(abs(d.z), 1e-4), near = side * e.z;
 #define ROW(D) vec2(e.x + d.x * l * ((D) - near) + go + side * 137.0, e.y + d.y * l * ((D) - near))
@@ -132,7 +146,7 @@ export class Parade {
     if (m.whole && shade) m.shade = this.deepMap(DEPTH); m.free = () => { B.forEach(b => gl.deleteBuffer(b)); V.forEach(v => gl.deleteVertexArray(v)); gl.deleteTexture(m.pictures); if (m.shade) { gl.deleteTexture(m.shade.t); gl.deleteFramebuffer(m.shade.f); } if (m.number) gl.deleteTexture(m.number); }; m.roll = m.x = m.z = 0; return m; }
   // the number in the sun
   number(m, text) { m.number = this.letter(this.s.gl.createTexture(), 512, 512, (g, w) => { const high = Math.min(330, 330 * 400 / long(text, 330)), wide = long(text, high); g.translate(w / 2, w / 2); g.transform(1, 0, -0.21, 1, 0, 0); words(g, text, -wide / 2, -high / 2, high); }); }
-  use(q, f) { const { gl } = this.s, { p, u } = q; gl.useProgram(p); gl.uniform3fv(u.uInk, f.inks); if (u.uView) gl.uniformMatrix4fv(u.uView, false, f.cam.m); if (u.uEye) gl.uniform4f(u.uEye, ...f.cam.eye, f.time); if (u.uSize) gl.uniform4f(u.uSize, f.width, f.height, f.go, f.pace); if (u.uSun) gl.uniform4f(u.uSun, ...f.light, f.lit ?? 0); if (u.uWeather) gl.uniform4f(u.uWeather, f.rain ?? 0, f.dim ?? 0, 0, f.flash ?? 0); return u; }
+  use(q, f) { const { gl } = this.s, { p, u } = q; gl.useProgram(p); gl.uniform3fv(u.uInk, f.inks); if (u.uView) gl.uniformMatrix4fv(u.uView, false, f.cam.m); if (u.uEye) gl.uniform4f(u.uEye, ...f.cam.eye, f.time); if (u.uSize) gl.uniform4f(u.uSize, f.width, f.height, f.go, f.pace); if (u.uSun) gl.uniform4f(u.uSun, ...f.light, f.lit ?? 0); if (u.uWeather) gl.uniform4f(u.uWeather, f.rain ?? 0, f.dim ?? 0, f.cover ?? 0, f.flash ?? 0); return u; }
   parts(m, u, body, wheels = true) { const { gl } = this.s, C = place([m.x, m.bounce ?? 0, m.z]); C.set([Math.cos(m.nod ?? 0), Math.sin(m.nod ?? 0), 0, 0, -Math.sin(m.nod ?? 0), Math.cos(m.nod ?? 0)], 0); gl.uniformMatrix4fv(u.uCar, false, C); if (u.uSpin) gl.uniform4f(u.uSpin, 0, 0, 0, 0); gl.bindVertexArray(m.body); if (body) body(); else if (m.whole) gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0); else gl.drawArrays(gl.TRIANGLES, 0, m.n); if (wheels) m.wheels.forEach((w, i) => { gl.uniformMatrix4fv(u.uCar, false, place([w.at[0] + m.x, w.high, w.at[2] + m.z], i < 2 ? m.steer ?? 0 : 0, m.roll / w.high)); if (u.uSpin) gl.uniform4f(u.uSpin, w.at[0] + m.x, w.high, w.at[2] + m.z, 1); gl.bindVertexArray(w.v); gl.drawArrays(gl.TRIANGLES, 0, w.n); }); }
   // the light's view of a box in the world: [least x, y, z], [greatest]; its picture lies along the road, so that none of it is wasted
   sight([lo, hi], light) { const f = light.map(v => -v), r = unit([1 - f[0] * f[0], -f[0] * f[1], -f[0] * f[2]]), up = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], o = new Float32Array(16); [r, up, f].forEach((a, i) => { let min = 1e9, max = -1e9; for (let c = 0; c < 8; c++) { const v = a.reduce((s, x, k) => s + x * (c >> k & 1 ? hi : lo)[k], 0); min = Math.min(min, v); max = Math.max(max, v); } const S = 2 / (max - min + 0.1); for (let k = 0; k < 3; k++) o[k * 4 + i] = a[k] * S; o[12 + i] = -(min + max) / 2 * S; }); o[15] = 1; return o; }

@@ -44,7 +44,8 @@ export class Race {
     const rise = lunar ? moon[1] : sun[1], arc = Math.sin((time / 3600 - (lunar ? 1 : 13)) * Math.PI / 12);
     f.disc = [aspect * (0.67 + arc * 0.18), Math.min(lunar ? 0.79 : 0.70, v.horizon + 0.105 + rise * 0.19), lunar ? 0.155 : 0.29];
     f.lit = Math.max(night, low, wx.cloud); f.wet = kind !== 'dry'; f.rain = kind === 'showers' ? 0.24 : wx.rain;
-    f.flash = kind === 'storm' ? 0.14 * Math.max(0, 1 - Math.abs(t % 5.6 - 2) * 4) : 0;
+    f.cover = kind === 'storm' ? 2 : kind === 'rain' ? 1 : 0;
+    f.flash = !s.reduced && kind === 'storm' ? 0.14 * Math.max(0, 1 - Math.abs(t % 5.6 - 2) * 4) : 0;
     f.dim = dark; f.moon = lunar;
     const ink = f.inks.slice();
     for (let i = 0; i < 26; i++) for (let j = 0; j < 3; j++) {

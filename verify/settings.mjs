@@ -37,3 +37,17 @@ for (const graphics of ['original','poster','new']) for (const sim of ['original
   assert.equal(v.weather, 'dry'); assert.equal(v.graphics, 'new'); assert.doesNotMatch(options(v).ini, /# weather/);
 }
 console.log('Wet and dry round trips, reloads and overrides passed');
+
+// Feed the poster a clock without waiting for the next flash or needing a graphics card.
+const { Race } = await import('../web/race.js'), { inksOf } = await import('../web/inks.js');
+let frame;
+const stage = { width: 1920, height: 1080, aspect: 16 / 9, W: 1920, H: 1080, info: info.tracks[0], target() {},
+  screens: { car: { board() {}, inks: inksOf('miami'), parade: { draw(cars, f) { frame = f; } } } } };
+const grid = new Race(stage); grid.own = {}; grid.since = 0;
+for (const [weather, cover] of [['dry',0], ['showers',0], ['rain',1], ['storm',2]]) {
+  stage.fields = [{ id: 'weather', value: weather }]; stage.reduced = false;
+  grid.draw(2); assert.equal(frame.cover, cover); assert.equal(frame.flash, weather === 'storm' ? 0.14 : 0);
+  grid.draw(2.5); assert.equal(frame.flash, 0);
+  stage.reduced = true; grid.draw(7.6); assert.equal(frame.flash, 0);
+}
+console.log('Cloud cover and suppression of storm flashes passed');
