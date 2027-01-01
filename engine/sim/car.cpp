@@ -148,6 +148,9 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
   c.cool_air = 1.0;
   c.air_speed = speed;
   c.air_side = 0.0;
+  c.water_temp = max(sim_weather.air + 10.0, 86.0);
+  c.oil_temp = max(sim_weather.air + 15.0, 94.0);
+  c.eng_air_mult = c.eng_therm_mult = c.eng_fric_mult = 1.0;
   c.h_front = s.axle[0].ride_height;
   c.h_rear = s.axle[1].ride_height;
   c.line_seg = -1;
@@ -826,6 +829,8 @@ void car_export(const CarDef &def, CarState &c, const SimInput &inp, SimCarState
   st.off_road = off;
   st.hit = c.hit;
   st.scrape = c.scrape;
+  st.water = c.water_temp;
+  st.oil = c.oil_temp;
   st.air_speed = c.air_speed;
   st.air_side = c.air_side;
   st.line_s = c.line_s;

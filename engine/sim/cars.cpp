@@ -393,7 +393,7 @@ static void setup_porsche_993_gt2(CarSpec &s, const char *name, int nlen, f64 tr
   s.turbo_rpm_hi = 4300.0;
   s.turbo_tau_spool = 0.35;
   s.turbo_tau_bov = 0.08;
-  s.bsfc = 8.0e-8;
+  s.bsfc = (sim_weather.style > 0.0) ? 8.0e-8 : 9.0e-8; // ~324 g/kWh rich race turbo (~7.5 L/lap at Le Mans)
 
   // Minor team tune differences reflected on disc (Larbre #72 / Konrad #70 slightly higher top-end)
   f64 t_scale = 1.0;
@@ -436,7 +436,8 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
   s.rpm_idle = 850; s.rpm_redline = 6000; s.rpm_cutoff = 6200; s.rpm_cutoff_hyst = 150;
   s.engine_inertia = 0.32;
   s.turbo_max_boost = 0.0;
-  s.bsfc = 7.4e-8;
+  s.bsfc = (sim_weather.style > 0.0) ? 7.4e-8 : 8.2e-8; // ~295 g/kWh 8.0L V10 (~8.2 L/lap at Le Mans)
+  if (sim_weather.style == 0.0) { s.eng_fric[0] = 44.0; s.eng_fric[1] = 0.145; s.eng_fric[2] = 1.5e-4; }
   static const f64 rpms[11] = {0, 1000, 2000, 3000, 3800, 4400, 5000, 5400, 5700, 6000, 6200};
   static const f64 trqs[11] = {380, 520, 660, 760, 810, 815, 785, 750, 710, 650, 580};
   fill_torque_curve(s, 11, rpms, trqs, 1.0);
@@ -469,6 +470,7 @@ static void setup_gt2_v8(CarSpec &s, bool corvette, f64 trim) {
   build_aero_map(s, mix(0.24, 0.38, trim), mix(0.36, 0.54, trim), mix(0.49, 0.54, trim), 0.28, 0.85, 0.028, 0.075, 0.088);
   s.rpm_idle = 900; s.rpm_redline = 6400; s.rpm_cutoff = 6600; s.rpm_cutoff_hyst = 150;
   s.engine_inertia = 0.28; s.turbo_max_boost = 0.0;
+  if (sim_weather.style == 0.0) { s.bsfc = 8.2e-8; s.eng_fric[0] = 36.0; s.eng_fric[1] = 0.120; s.eng_fric[2] = 1.2e-4; }
   static const f64 rpms[10] = {0, 1000, 2000, 3000, 4000, 4800, 5400, 5800, 6200, 6600};
   static const f64 trqs[10] = {300, 420, 550, 640, 695, 705, 675, 640, 585, 510};
   fill_torque_curve(s, 10, rpms, trqs, 1.0);
@@ -504,9 +506,14 @@ static void setup_proto_modern(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64
   s.engine_inertia = rpm_red > 10000 ? 0.14 : 0.20;
   if (turbo) {
     s.turbo_max_boost = 1.05; s.turbo_rpm_lo = 0.32 * rpm_red; s.turbo_rpm_hi = 0.58 * rpm_red;
-    s.turbo_tau_spool = 0.28; s.turbo_tau_bov = 0.07; s.bsfc = 7.8e-8;
+    s.turbo_tau_spool = 0.28; s.turbo_tau_bov = 0.07; s.bsfc = (sim_weather.style > 0.0) ? 7.8e-8 : 9.1e-8;
+    if (sim_weather.style == 0.0) { s.eng_fric[0] = 26.0; s.eng_fric[1] = 0.085; s.eng_fric[2] = 9.5e-5; }
   } else {
-    s.turbo_max_boost = 0.0; s.bsfc = 7.0e-8;
+    s.turbo_max_boost = 0.0; s.bsfc = (sim_weather.style > 0.0) ? 7.0e-8 : 8.1e-8;
+    if (sim_weather.style == 0.0) {
+      if (rpm_red > 10000) { s.eng_fric[0] = 22.0; s.eng_fric[1] = 0.055; s.eng_fric[2] = 4.5e-5; }
+      else                 { s.eng_fric[0] = 34.0; s.eng_fric[1] = 0.115; s.eng_fric[2] = 1.15e-4; }
+    }
   }
   f64 trq_at_p = (peak_kw * 1000.0) / (rpm_peak_p * (PI / 30.0));
   f64 r0 = rpm_peak_p;
@@ -562,8 +569,14 @@ static void setup_group_c(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 peak
   if (turbo) {
     s.turbo_max_boost = 1.25; s.turbo_rpm_lo = 0.35 * rpm_red; s.turbo_rpm_hi = 0.60 * rpm_red;
     s.turbo_tau_spool = 0.38; s.turbo_tau_bov = 0.08;
+    if (sim_weather.style == 0.0) { s.bsfc = 8.4e-8; s.eng_fric[0] = 30.0; s.eng_fric[1] = 0.095; s.eng_fric[2] = 1.0e-4; }
   } else {
     s.turbo_max_boost = 0.0;
+    if (sim_weather.style == 0.0) {
+      s.bsfc = 7.8e-8;
+      if (rpm_red > 10000) { s.eng_fric[0] = 20.0; s.eng_fric[1] = 0.048; s.eng_fric[2] = 3.8e-5; }
+      else                 { s.eng_fric[0] = 40.0; s.eng_fric[1] = 0.130; s.eng_fric[2] = 1.3e-4; }
+    }
   }
   f64 trq_at_p = (peak_kw * 1000.0) / (rpm_peak_p * (PI / 30.0));
   f64 rpms[8] = {0, 0.15 * s.rpm_cutoff, 0.35 * s.rpm_cutoff, 0.55 * s.rpm_cutoff, 0.72 * s.rpm_cutoff, rpm_peak_p, rpm_red, s.rpm_cutoff};
@@ -822,6 +835,9 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
   s.tan_caster = tan(s.caster);
   s.sin_kpi = sin(s.kpi);
   s.aero_side_z = s.cg_z + 0.14;
+  f64 p_peak = 0.0;
+  for (int i = 0; i < 32; i++) p_peak = max(p_peak, s.torque_wot[i] * (s.rpm_cutoff * (i / 31.0) * (PI / 30.0)));
+  s.eng_peak_power = max(p_peak, 15000.0);
   default_fuel = s.fuel_cap;
   def.loaded = 1;
   return true;

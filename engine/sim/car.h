@@ -79,7 +79,7 @@ struct CarSpec {
   f64 engine_inertia, engine_spin_dir; // engine_spin_dir: -1 CW from rear (+X axis), +1 CCW, 0 off/transverse
   f64 torque_wot[32], torque_na[32];   // N m evenly from 0..rpm_cutoff
   f64 eng_fric[3];                     // T0, c1, c2 vs rad/s
-  f64 throttle_exp, bsfc, fuel_idle;
+  f64 throttle_exp, bsfc, fuel_idle, eng_peak_power;
   f64 turbo_max_boost, turbo_rpm_lo, turbo_rpm_hi, turbo_tau_spool, turbo_tau_bov;
 
   // Driveline
@@ -126,6 +126,8 @@ struct CarState {
   int gear, target_gear, shift_phase, shift_dir; // shift_phase: 0 idle, 1 cut/disengage, 2 engage; shift_dir: +1 up, -1 down
   f64 shift_timer, prev_input_gear, auto_shift_cd, over_rev, last_shift;
   f64 throttle_eff, engine_torque, limiter_cut, stalled;
+  f64 water_temp, oil_temp, eng_heat_w, eng_heat_o;
+  f64 eng_air_mult, eng_therm_mult, eng_fric_mult;
   f64 abs_act, tc_act;
 
   f64 brake_temp[WHEELS], brake_torque[WHEELS], brake_work[WHEELS];

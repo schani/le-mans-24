@@ -49,6 +49,28 @@ static inline f64 brake_mu_factor(int mat, f64 temp_c) {
 }
 
 void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
+  if (sim_weather.style > 0.0) {
+    c.eng_air_mult = c.eng_therm_mult = c.eng_fric_mult = 1.0;
+  } else {
+    // Air density & intake temperature: SAE J1349 for NA vs choked ACO/FIA intake restrictor + intercooler for turbo
+    f64 t_in_k = max(220.0, sim_weather.air + 6.0 * c.draught + 273.15);
+    f64 rho_r = clamp(sim_weather.density / 1.20, 0.70, 1.30);
+    if (s.turbo_max_boost <= 1e-6) {
+      c.eng_air_mult = clamp(rho_r * sqrt(295.15 / t_in_k), 0.75, 1.20);
+    } else {
+      f64 choked = rho_r * sqrt(t_in_k / 295.15);
+      f64 unchoked = 0.5 + 0.5 * rho_r; // wastegate headroom compensates partly below choke
+      f64 bf = smooth(0.45, 0.90, c.boost / s.turbo_max_boost);
+      f64 ic = 1.0 - 0.0020 * (t_in_k - 295.15); // intercooler charge heating
+      c.eng_air_mult = clamp(mix(unchoked, choked, bf) * ic, 0.78, 1.16);
+    }
+    // Engine thermal power protection (never fails permanently) & cold/hot oil viscous friction
+    f64 hot_w = smooth(102.0, 122.0, c.water_temp);
+    f64 hot_o = smooth(124.0, 145.0, c.oil_temp);
+    c.eng_therm_mult = 1.0 - 0.08 * hot_w - 0.04 * hot_o;
+    c.eng_fric_mult = 1.0 + 0.35 * smooth(75.0, 25.0, c.oil_temp) + 0.15 * hot_o;
+  }
+
   if (c.auto_shift_cd > 0) c.auto_shift_cd = max(0.0, c.auto_shift_cd - dt);
   c.last_shift -= clamp(c.last_shift, -dt, dt); // seconds left of 1.2 after a change, + up, - down
 
@@ -406,13 +428,21 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
 
   // Engine torque = combusted torque - friction/pumping loss
   f64 t_wot = drive_torque_wot(s, rpm, c.boost);
+  if (sim_weather.style == 0.0) t_wot *= c.eng_air_mult * c.eng_therm_mult;
   f64 we = c.engine_omega;
   f64 t_fric = (s.eng_fric[0] + s.eng_fric[1] * we + s.eng_fric[2] * we * we) * smooth(0.0, 40.0, we);
+  if (sim_weather.style == 0.0) t_fric *= c.eng_fric_mult;
   f64 f_thr = pow(c.throttle_eff, s.throttle_exp);
   f64 t_eng = f_thr * t_wot - (1.0 - c.throttle_eff) * t_fric;
   if (c.limiter_cut > 0.5) t_eng = -t_fric;
   if (c.fuel <= 0.0) t_eng = -t_fric;
   c.engine_torque = t_eng;
+
+  // Accumulate combustion & friction heat for 120 Hz coolant/oil thermal model
+  f64 p_comb = (c.limiter_cut > 0.5 || c.fuel <= 0.0) ? 0.0 : max(0.0, f_thr * t_wot * we);
+  f64 p_fric = t_fric * we;
+  c.eng_heat_w += (0.62 * p_comb + 0.35 * p_fric + 2200.0) * h;
+  c.eng_heat_o += (0.14 * p_comb + 0.65 * p_fric + 500.0) * h;
 
   // Fuel burn
   if (sim_weather.fuel_use > 0.0 && c.fuel > 0.0) {
@@ -497,4 +527,19 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
     c.brake_work[i] = 0.0;
     c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
   }
+
+  // Engine coolant & oil thermal balance (radiator + thermostat + oil-water exchanger + oil cooler, cooled by onset air_speed * cool_air)
+  f64 p_ref = max(s.eng_peak_power, 20000.0);
+  f64 p_scale = clamp(p_ref / 360000.0, 0.25, 1.8);
+  f64 cap_w = 55000.0 * p_scale, cap_o = 26000.0 * p_scale;
+  f64 k_rad = (0.64 * p_ref) / 68.0;
+  f64 t_cool = sim_weather.air + 6.0 * c.draught;
+  f64 air_f = (0.18 + 0.82 * pow(clamp(c.air_speed / 55.0, 0.0, 1.5), 0.75)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
+  f64 thermo = 0.08 + 0.92 * smooth(78.0, 90.0, c.water_temp);
+  f64 q_rad = k_rad * air_f * thermo * max(0.0, c.water_temp - t_cool) * dt;
+  f64 q_ow = 0.36 * k_rad * (c.oil_temp - c.water_temp) * dt;
+  f64 q_oil_air = 0.28 * k_rad * air_f * max(0.0, c.oil_temp - t_cool) * dt;
+  c.water_temp = clamp(c.water_temp + (c.eng_heat_w + q_ow - q_rad) / cap_w, sim_weather.air, 130.0);
+  c.oil_temp   = clamp(c.oil_temp   + (c.eng_heat_o - q_ow - q_oil_air) / cap_o, sim_weather.air, 150.0);
+  c.eng_heat_w = c.eng_heat_o = 0.0;
 }
