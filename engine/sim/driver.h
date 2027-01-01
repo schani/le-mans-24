@@ -15,6 +15,7 @@ struct SimDriverState {
   f64 brk_prev;          // previous brake output [0..1]
   f64 clutch_prev;       // previous clutch output [0..1] for smooth engagement
   f64 shift_cd;          // cooldown timer after a gear shift [s]
+  f64 water_side;       // preference on an open straight
   f64 side_target;       // smoothed lateral offset from racing line [m]
   f64 side_vel;          // rate of change of side_target [m/s]
   f64 overtake_timer;    // hysteresis timer for committed passing lane [s]
