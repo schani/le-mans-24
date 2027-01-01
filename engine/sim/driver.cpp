@@ -27,6 +27,9 @@ struct TrackNode {
   f64 clrL, clrR;  // asphalt clearance left/right of racing line [m]
   f64 kerbL, kerbR;// extra usable kerb width beyond asphalt (0 if wall/grass/gravel) [m]
   f64 wallL, wallR;// wall clearance left/right of racing line [m]
+  f64 cos_eff;     // 1 / sqrt(1 + slope^2 + bank^2)
+  f64 k_z;         // crest curvature clamp((slope[jp]-slope[jm])/ds2, -0.006, 0.001)
+  f64 dk;          // chicane curvature rate |kappa_peak[jp]-kappa_peak[jm]|/ds2
 };
 
 struct DriverTrack {
@@ -46,6 +49,8 @@ struct DriverCarProf {
   f64 k_df;        // downforce / (m * rho_ratio) per (m/s)^2
   f64 k_d;         // drag / (m * rho_ratio) per (m/s)^2
   f64 mass_ref;
+  f64 rho_ref;
+  f64 style_ref;
   f64 v[MAX_K];    // dry nominal GGV target speed at each station [m/s]
 };
 
@@ -116,11 +121,28 @@ static void build_car_ggv(int slot) {
   if (g_trk.n < 8) return;
 
   const int n = g_trk.n;
+  const f64 rho_now = max(0.2, sim_weather.density);
+  const f64 style_now = clamp(sim_weather.style, 0.0, 1.0);
+  // Reuse identical GGV profile from another slot with matching physical parameters
+  for (int k = 0; k < CARS; k++) {
+    if (k == slot || !g_car[k].valid) continue;
+    const DriverCarProf &o = g_car[k];
+    if (o.rho_ref == rho_now && o.style_ref == style_now &&
+        o.f.mass == f.mass && o.f.downforce == f.downforce && o.f.drag == f.drag &&
+        o.f.grip == f.grip && o.f.power == f.power && o.f.brake == f.brake && o.f.wheelbase == f.wheelbase) {
+      cp.v_max = o.v_max; cp.mu_lat = o.mu_lat; cp.mu_brk = o.mu_brk; cp.mu_acc = o.mu_acc;
+      cp.k_df = o.k_df; cp.k_d = o.k_d; cp.mass_ref = o.mass_ref; cp.rho_ref = o.rho_ref; cp.style_ref = o.style_ref;
+      __builtin_memcpy(cp.v, o.v, (size_t)n * sizeof(f64));
+      cp.valid = 1;
+      return;
+    }
+  }
   const f64 m = max(80.0, f.mass + 25.0);
   cp.mass_ref = m;
+  cp.rho_ref = rho_now;
+  cp.style_ref = style_now;
 
   // Normalize aero to standard rho = 1.2 (online step scales if weather.density differs)
-  f64 rho_now = max(0.2, sim_weather.density);
   f64 df_12 = f.downforce * (1.2 / rho_now);
   f64 cd_12 = f.drag * (1.2 / rho_now);
   cp.k_df = df_12 / m;
@@ -142,7 +164,7 @@ static void build_car_ggv(int slot) {
 
   // Helper: Pacejka outer-tyre load sensitivity (pDy2 ~ -0.16 under lateral load transfer) reduces effective mu
   // as aero downforce multiplies vertical load on high-DF LMP / Group C prototypes!
-  const f64 sens = 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)); // (less in arcade cars, as in sim_tyre_make())
+  const f64 sens = 0.195 * (1.0 - 0.7 * style_now); // (less in arcade cars, as in sim_tyre_make())
   auto load_sens = [sens](f64 az_over_g) {
     return clamp(1.0 - sens * max(0.0, az_over_g - 1.05), 0.62, 1.0);
   };
@@ -158,15 +180,11 @@ static void build_car_ggv(int slot) {
       cp.v[j] = v_top;
       continue;
     }
-    int jm = (j + n - 1) % n, jp = (j + 1) % n;
-    f64 ds2 = max(1.0, p.rds + g_trk.p[jm].rds);
-    f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
+    f64 cos_eff = p.cos_eff;
     // Vertical crest unloading: k_z = d(slope)/ds < 0 over a hill crest reduces normal force by k_z * v^2
-    f64 k_z = clamp((g_trk.p[jp].slope - g_trk.p[jm].slope) / ds2, -0.006, 0.001);
-    f64 k_df_eff = cp.k_df + min(0.0, k_z);
+    f64 k_df_eff = cp.k_df + min(0.0, p.k_z);
     // Chicane roll/yaw reversal transition penalty: rapid sign-change in kappa reduces transient peak grip
-    f64 dk = abs(g_trk.p[jp].kappa_peak - g_trk.p[jm].kappa_peak) / ds2;
-    f64 mu_base = cp.mu_lat / (1.0 + dk_gain * dk);
+    f64 mu_base = cp.mu_lat / (1.0 + dk_gain * p.dk);
     f64 s_k = (kp >= 0.0) ? 1.0 : -1.0;
 
     // 3 fixed-point iterations so mu(az) matches the exact aero load at cornering speed v
@@ -189,7 +207,7 @@ static void build_car_ggv(int slot) {
       int jn = (j + 1) % n;
       const TrackNode &p = g_trk.p[j];
       f64 v = cp.v[j];
-      f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
+      f64 cos_eff = p.cos_eff;
       f64 az = G_ACC * cos_eff + cp.k_df * v * v;
       f64 ls = load_sens(az / G_ACC);
       f64 ay_tyre = p.kappa_peak * v * v + G_ACC * p.bank;
@@ -213,7 +231,7 @@ static void build_car_ggv(int slot) {
       int jp = (j + n - 1) % n;
       const TrackNode &p = g_trk.p[jp];
       f64 v = cp.v[j];
-      f64 cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
+      f64 cos_eff = p.cos_eff;
       f64 az = G_ACC * cos_eff + cp.k_df * v * v;
       f64 ls = load_sens(az / G_ACC);
       f64 ay_tyre = p.kappa_peak * v * v + G_ACC * p.bank;
@@ -448,24 +466,121 @@ void sim_driver_track() {
     for (int j = 0; j < K; j++) { d_min[j] = nmin[j]; d_max[j] = nmax[j]; d[j] = clamp(d[j], d_min[j], d_max[j]); }
   }
 
-  // Iterative coordinate descent minimizing integrated squared Menger curvature sum(kappa^2 * ds)
+  // Iterative coordinate descent minimizing integrated squared Menger curvature sum(kappa^2 * ds).
+  // Cache node coordinates, segment lengths and node energies; evaluate (d0+eps, d0-eps) together in f64x2 SIMD (bit-exact).
+  f64 px[MAX_K], py[MAX_K], seg_l[MAX_K], e_node[MAX_K];
+  for (int j = 0; j < K; j++) {
+    px[j] = g_trk.p[j].cx + d[j] * g_trk.p[j].nx;
+    py[j] = g_trk.p[j].cy + d[j] * g_trk.p[j].ny;
+  }
+  for (int j = 0; j < K; j++) {
+    int jp = (j + 1 == K) ? 0 : j + 1;
+    f64 dx = px[jp] - px[j], dy = py[jp] - py[j];
+    seg_l[j] = sqrt(dx * dx + dy * dy);
+  }
+  auto calc_node_e = [&](int j) {
+    int jm = (j == 0) ? K - 1 : j - 1;
+    int jp = (j + 1 == K) ? 0 : j + 1;
+    f64 ax = px[j] - px[jm], ay = py[j] - py[jm];
+    f64 bx = px[jp] - px[j], by = py[jp] - py[j];
+    f64 cx = px[jp] - px[jm], cy = py[jp] - py[jm];
+    f64 la = seg_l[jm], lb = seg_l[j], lc = sqrt(cx * cx + cy * cy);
+    f64 ds = 0.5 * (la + lb);
+    f64 denom = la * lb * lc;
+    f64 k = denom < 1e-6 ? 0.0 : (2.0 * (ax * by - ay * bx)) / denom;
+    return k * k * ds;
+  };
+  for (int j = 0; j < K; j++) e_node[j] = calc_node_e(j);
+
+  const v128_t v_half = wasm_f64x2_const_splat(0.5);
+  const v128_t v_two  = wasm_f64x2_const_splat(2.0);
+  const v128_t v_tiny = wasm_f64x2_const_splat(1e-6);
+  const v128_t v_zero = wasm_f64x2_const_splat(0.0);
   const f64 eps = 0.04;
+  const v128_t v_eps = wasm_f64x2_make(eps, -eps);
+  auto menger_e2 = [&](v128_t ax, v128_t ay, v128_t bx, v128_t by, v128_t la, v128_t lb, v128_t lc) {
+    v128_t ds = wasm_f64x2_mul(v_half, wasm_f64x2_add(la, lb));
+    v128_t denom = wasm_f64x2_mul(wasm_f64x2_mul(la, lb), lc);
+    v128_t cross2 = wasm_f64x2_sub(wasm_f64x2_mul(ax, by), wasm_f64x2_mul(ay, bx));
+    v128_t k = wasm_v128_bitselect(v_zero, wasm_f64x2_div(wasm_f64x2_mul(v_two, cross2), denom), wasm_f64x2_lt(denom, v_tiny));
+    return wasm_f64x2_mul(wasm_f64x2_mul(k, k), ds);
+  };
+  auto menger_e1 = [](f64 ax, f64 ay, f64 bx, f64 by, f64 la, f64 lb, f64 lc) {
+    f64 ds = 0.5 * (la + lb);
+    f64 denom = la * lb * lc;
+    f64 k = denom < 1e-6 ? 0.0 : (2.0 * (ax * by - ay * bx)) / denom;
+    return k * k * ds;
+  };
+
   for (int sweep = 0; sweep < 200; sweep++) {
     for (int j = 0; j < K; j++) {
+      int jm  = (j == 0) ? K - 1 : j - 1;
+      int jmm = (jm == 0) ? K - 1 : jm - 1;
+      int jp  = (j + 1 == K) ? 0 : j + 1;
+      int jpp = (jp + 1 == K) ? 0 : jp + 1;
+
       f64 d0 = d[j];
-      f64 e0 = local_energy(g_trk, d, j);
-      d[j] = d0 + eps;
-      f64 ep = local_energy(g_trk, d, j);
-      d[j] = d0 - eps;
-      f64 em = local_energy(g_trk, d, j);
-      d[j] = d0;
+      f64 e0 = e_node[jm] + e_node[j] + e_node[jp];
+
+      const f64 x_mm = px[jmm], y_mm = py[jmm];
+      const f64 x_m  = px[jm],  y_m  = py[jm];
+      const f64 x_p  = px[jp],  y_p  = py[jp];
+      const f64 x_pp = px[jpp], y_pp = py[jpp];
+      const f64 ax_m = x_m - x_mm, ay_m = y_m - y_mm, la_m = seg_l[jmm];
+      const f64 bx_p = x_pp - x_p, by_p = y_pp - y_p, lb_p = seg_l[jp];
+      const f64 cx_j = x_p - x_m,  cy_j = y_p - y_m,  lc_j = sqrt(cx_j * cx_j + cy_j * cy_j);
+
+      const TrackNode &pj = g_trk.p[j];
+      const v128_t vd = wasm_f64x2_add(wasm_f64x2_splat(d0), v_eps);
+      const v128_t vx = wasm_f64x2_add(wasm_f64x2_splat(pj.cx), wasm_f64x2_mul(vd, wasm_f64x2_splat(pj.nx)));
+      const v128_t vy = wasm_f64x2_add(wasm_f64x2_splat(pj.cy), wasm_f64x2_mul(vd, wasm_f64x2_splat(pj.ny)));
+
+      const v128_t bxm = wasm_f64x2_sub(vx, wasm_f64x2_splat(x_m));
+      const v128_t bym = wasm_f64x2_sub(vy, wasm_f64x2_splat(y_m));
+      const v128_t bxj = wasm_f64x2_sub(wasm_f64x2_splat(x_p), vx);
+      const v128_t byj = wasm_f64x2_sub(wasm_f64x2_splat(y_p), vy);
+      const v128_t cxm = wasm_f64x2_sub(vx, wasm_f64x2_splat(x_mm));
+      const v128_t cym = wasm_f64x2_sub(vy, wasm_f64x2_splat(y_mm));
+      const v128_t cxp = wasm_f64x2_sub(wasm_f64x2_splat(x_pp), vx);
+      const v128_t cyp = wasm_f64x2_sub(wasm_f64x2_splat(y_pp), vy);
+
+      const v128_t l_mj = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(bxm, bxm), wasm_f64x2_mul(bym, bym)));
+      const v128_t l_jp = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(bxj, bxj), wasm_f64x2_mul(byj, byj)));
+      const v128_t lcm  = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(cxm, cxm), wasm_f64x2_mul(cym, cym)));
+      const v128_t lcp  = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(cxp, cxp), wasm_f64x2_mul(cyp, cyp)));
+
+      const v128_t ev_m = menger_e2(wasm_f64x2_splat(ax_m), wasm_f64x2_splat(ay_m), bxm, bym, wasm_f64x2_splat(la_m), l_mj, lcm);
+      const v128_t ev_j = menger_e2(bxm, bym, bxj, byj, l_mj, l_jp, wasm_f64x2_splat(lc_j));
+      const v128_t ev_p = menger_e2(bxj, byj, wasm_f64x2_splat(bx_p), wasm_f64x2_splat(by_p), l_jp, wasm_f64x2_splat(lb_p), lcp);
+      const v128_t ev_tot = wasm_f64x2_add(wasm_f64x2_add(ev_m, ev_j), ev_p);
+
+      f64 ep = wasm_f64x2_extract_lane(ev_tot, 0);
+      f64 em = wasm_f64x2_extract_lane(ev_tot, 1);
       f64 g1 = (ep - em) / (2.0 * eps);
       f64 g2 = (ep - 2.0 * e0 + em) / (eps * eps);
       f64 step = (g2 > 1e-10) ? (-g1 / g2) : (-0.25 * g1);
       step = clamp(step, -0.45, 0.45);
       f64 cand = clamp(d0 + step, d_min[j], d_max[j]);
-      d[j] = cand;
-      if (local_energy(g_trk, d, j) > e0) d[j] = d0;
+      if (cand == d0) continue;
+
+      f64 xc = pj.cx + cand * pj.nx, yc = pj.cy + cand * pj.ny;
+      f64 bxmc = xc - x_m, bymc = yc - y_m;
+      f64 bxjc = x_p - xc, byjc = y_p - yc;
+      f64 cxmc = xc - x_mm, cymc = yc - y_mm;
+      f64 cxpc = x_pp - xc, cypc = y_pp - yc;
+      f64 l_mjc = sqrt(bxmc * bxmc + bymc * bymc);
+      f64 l_jpc = sqrt(bxjc * bxjc + byjc * byjc);
+      f64 lcmc  = sqrt(cxmc * cxmc + cymc * cymc);
+      f64 lcpc  = sqrt(cxpc * cxpc + cypc * cypc);
+      f64 ecm = menger_e1(ax_m, ay_m, bxmc, bymc, la_m, l_mjc, lcmc);
+      f64 ecj = menger_e1(bxmc, bymc, bxjc, byjc, l_mjc, l_jpc, lc_j);
+      f64 ecp = menger_e1(bxjc, byjc, bx_p, by_p, l_jpc, lb_p, lcpc);
+      if (ecm + ecj + ecp <= e0) {
+        d[j] = cand;
+        px[j] = xc; py[j] = yc;
+        seg_l[jm] = l_mjc; seg_l[j] = l_jpc;
+        e_node[jm] = ecm; e_node[j] = ecj; e_node[jp] = ecp;
+      }
     }
   }
 
@@ -509,6 +624,15 @@ void sim_driver_track() {
     f64 k_sm = 0.20 * raw_k[jm] + 0.60 * raw_k[j] + 0.20 * raw_k[jp];
     g_trk.p[j].kappa = k_sm;
     g_trk.p[j].kappa_peak = (abs(raw_k[j]) >= abs(k_sm)) ? raw_k[j] : k_sm;
+  }
+  // Precompute track-only GGV geometry terms once instead of 24x in build_car_ggv()
+  for (int j = 0; j < K; j++) {
+    int jm = (j + K - 1) % K, jp = (j + 1) % K;
+    TrackNode &p = g_trk.p[j];
+    f64 ds2 = max(1.0, p.rds + g_trk.p[jm].rds);
+    p.cos_eff = 1.0 / sqrt(1.0 + p.slope * p.slope + p.bank * p.bank);
+    p.k_z = clamp((g_trk.p[jp].slope - g_trk.p[jm].slope) / ds2, -0.006, 0.001);
+    p.dk  = abs(g_trk.p[jp].kappa_peak - g_trk.p[jm].kappa_peak) / ds2;
   }
 
   // Rebuild GGV for any cars already loaded before sim_track()
