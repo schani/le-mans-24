@@ -4,7 +4,7 @@ const LAP = 26; // seconds for the car on the ribbon
 export const name = t => { const [, place, kind = ''] = /^(LE MANS|\S+)\s*(.*)$/.exec(clean(t.TrackName ?? t.TrackLabel)) ?? [, clean(t.TrackLabel)]; return { place, kind, country: clean(t.TrackLocation), km: (t.TrackLength / 1000).toFixed(1) + ' KM' }; };
 export class Circuits {
   constructor(stage) { this.s = stage; this.scenery = new Scenery(stage); this.kept = new Map(); this.scroll = new Scroll(); }
-  get keys() { return [[['left', 'right'], 'CHOOSE'], [['a'], 'NEXT'], [['b'], 'SETUP'], [['start'], 'QUICK START']]; }
+  get keys() { return [[['left', 'right'], 'CHOOSE'], [['a'], 'NEXT'], [['b'], 'SETTINGS'], [['start'], 'QUICK START']]; }
   resized() { this.kept.clear(); }
   get name() { return name(this.s.info); }
   // the free part of the picture between title, strip and edges, for the camera
@@ -15,7 +15,7 @@ export class Circuits {
   async enter() { const { s } = this, now = () => s.info.TrackPath + s.inks + s.aspect + s.screen, key = now(), n = s.tables.tracks.length, c = await this.fetch(s.track); if (key !== now()) return; await s.covered(); if (key !== now()) return; if (this.land) this.scenery.drop(this.land); const m = this.land = this.scenery.load(c); m.pose = c.pose; m.set = s.set; this.since = null; s.present(this); setTimeout(() => { if (key === now()) { this.fetch((s.track + 1) % n); this.fetch((s.track + n - 1) % n); } }, 700); }
   leave() { if (this.land) this.scenery.drop(this.land); this.land = null; }
   say() { const { s } = this, n = name(s.info); s.tell({ cmd: 'speak', text: `${(n.place + " " + n.kind).trim()}, ${n.country}, ${n.km}. Circuit ${s.track + 1} of ${s.tables.tracks.length}` }); }
-  key(k) { if (k === 'left') this.show(this.s.track - 1, -1); else if (k === 'right') this.show(this.s.track + 1, 1); else if (k === 'a') this.s.go('car', 1); else if (k === 'b') this.s.tell({ cmd: 'back' }); }
+  key(k) { if (k === 'left') this.show(this.s.track - 1, -1); else if (k === 'right') this.show(this.s.track + 1, 1); else if (k === 'a') this.s.go('car', 1); else if (k === 'b') this.s.sheet(); }
   // a click or a finger: what lies there. x, y: in units
   hit(x, y) { const c = this.cells; if (y < c.y || y > c.y + c.h) return false; const i = Math.floor((x - c.left) / c.cell); if (i >= 0 && i < c.seen) { if (c.first + i !== this.s.track) this.show(c.first + i, Math.sign(c.first + i - this.s.track)); } else this.key(x < c.left ? 'left' : 'right'); return true; }
   cards() { const n = name(this.s.info); return [...this.s.title(n.place, n.kind, `${n.country} - ${n.km}`), ...this.strip()]; }
