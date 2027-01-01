@@ -119,7 +119,7 @@ void main() {
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
 #ifdef WET
   film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
-  if (cl == 1) { alb *= mix(1.0 - 0.58 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
+  if (cl == 1) { alb *= mix(1.0 - 0.78 * smoothstep(0.0,0.74,film), 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
   else if (cl == 2 || cl == 3) {
     float soil = max(film, uRain.z*0.87);
     alb *= mix(vec3(1), cl == 2 ? vec3(0.40,0.55,0.44) : vec3(0.34,0.31,0.28), soil);
@@ -140,7 +140,7 @@ void main() {
 #ifdef WET
     if (cl == 1) {
       vec3 stone = lamp * returnLight;
-      stone /= 1.0 + lum(stone) * uMisc.x * 24.0 * film;
+      stone /= 1.0 + lum(stone) * uMisc.x * 55.0 * film;
       lamp = mix(stone, lamp / (1.0 + lum(lamp)*uMisc.x*0.48*film), stripeWet);
     } else if (cl == 2 || cl == 3 || cl == 4) lamp /= 1.0 + lum(lamp)*uMisc.x*(cl == 4 ? 0.85 : 2.2)*film;
 #endif
