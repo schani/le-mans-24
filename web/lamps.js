@@ -2,7 +2,7 @@
 // across and up their slope (z, y - 0.46*(x-2), mm). The envelope identifies
 // the moulding even when a different team paints it. Then centre, radius and
 // spacing between rows of each reflector. Negative radius for a projector.
-const units = [
+export const units = [
   [[501,697,662,860], [599,763,92]], // 993
   [[395,810,572,823], [625,712,-72], [506,660,50]], // Viper
   [[610,940,246,631], [694,452,65,148], [827,452,-62,148]], // GT-One
@@ -146,7 +146,7 @@ export const CLEAR = `
 
 // Rear clusters in the same order. Centre of the innermost reflector, spacing,
 // height of the strip. Keep the cutouts, indicators and lettering in the paint.
-const rear = [
+export const rear = [
   [382,536,104,58], [460,570,106,111], [869,259,63,64], [656,484,159,108],
   [607,622,148,112], [530,612,116,90], [673,353,77,94], [747,558,127,86],
   [785,534,79,78], [858,375,0,128], [625,397,84,34], [784,453,112,95],

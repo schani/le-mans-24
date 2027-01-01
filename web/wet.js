@@ -1,5 +1,6 @@
 // Water seen from the road. Trace against this picture's depth, before the glow and film curve.
 // Work at the resolution of that depth map. Only road triangles can receive a reflection.
+import { Columns } from './wetlights.js';
 import { Inverted } from './wetcar.js';
 import { F, HOLLOWS, TRACK_VS, TRACK_FS, CAR_VS, CAR_FS } from './shaders.js';
 import { MIRRORS, SCREEN } from './glsl.js';
@@ -11,6 +12,7 @@ const WATER = F + HOLLOWS + VOLUME + MIRRORS + `
 in vec3 vP, vN; in vec4 vWorn; in vec2 vLine; flat in vec4 vE;
 uniform sampler2D uPicture, uNear, uSmear, uWake, uInverted;
 uniform sampler2DArray uDetail;
+uniform vec2 uPixel;
 out vec4 o;
 // A ray is straight in x, y, reciprocal depth. Walk to the first crossing,
 // then bisect the last step. Reject objects on the eye's side of the puddle.
@@ -40,16 +42,16 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   // The distant reflected scene spreads over more of the cone than a kerb.
   float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
   // A small spread across the streak softens even a vertical wall edge.
-  const vec4 spread = vec4(0.33,-0.67,1.0,-0.46);
+  const vec3 spread = vec3(0.33,-0.67,1.0);
   vec3 soft = textureLod(uSmear,p,0.0).rgb * 5.0;
-  for (int i=1; i<=4; i++) {
-    vec2 offset = vec2(0.009*spread[i-1],0.016*float(i))*blur;
-    soft += (textureLod(uSmear,p+offset,0.0).rgb + textureLod(uSmear,p-offset,0.0).rgb)*(5.0-float(i));
+  for (int i=1; i<=3; i++) {
+    vec2 offset = vec2(0.009*spread[i-1],0.024*float(i))*blur;
+    soft += (textureLod(uSmear,p+offset,0.0).rgb + textureLod(uSmear,p-offset,0.0).rgb)*(4.0-float(i));
   }
   vec4 sharp = textureLod(uPicture,p,0.0);
   vec3 detail = min(unsqueeze(sharp.rgb),8.0);
   vec3 sky = mirrored(r, 2.0)*uMisc.x;
-  return mix(sky,mix(soft*0.04,detail,pool*(0.72-0.31*t)), valid);
+  return mix(sky,mix(soft*(1.0/17.0),detail,pool*(0.72-0.31*t)), valid);
 }
 // Sample the upside-down cars and their bulbs together. The narrow core
 // stays attached to the contact patch and the film drags light towards us.
@@ -64,23 +66,18 @@ vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
     blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(4.0-k);
   }
   vec4 car = mix(blur*0.0625,core,0.13+0.66*pool);
-  // Bright points have a longer vertical skirt. Filter squared radiance
-  // separately so that a small bulb survives averaging with the dark body.
-  vec3 skirt = vec3(0);
-  if (uLamps.x > 0.5) {
-    float reach = clamp(7.0/dist,0.18,1.0) * (0.024-0.010*pool);
-    for (int i=-3; i<=3; i++) {
-      float t = float(i) + 0.86*grain + wave;
-      vec3 bulb = textureLod(uInverted,u+vec2(0,t*reach),0.0).rgb;
-      skirt += max(bulb*bulb - 0.019,0.0) * (1.0-abs(t)*0.23);
-    }
-  }
-  return vec4(car.rgb*car.rgb*4.0 + skirt*0.64,car.a);
+  return vec4(car.rgb*car.rgb*4.0,car.a);
 }
 void main() {
-  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uNear, 0));
-  float z = NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy), 0)).r;
-  if (abs(z - gl_FragCoord.w * uProj.z) > z * 0.001) discard;
+  // At full HD the water and depth samples are on different grids.
+  // Reciprocal depth is linear on a triangle. Evaluate it at the depth
+  // texel centre so the test still agrees on steeply receding asphalt.
+  vec2 uv = gl_FragCoord.xy*uPixel;
+  vec2 stepUV = uPixel*vec2(textureSize(uNear,0)), ij = gl_FragCoord.xy*stepUV;
+  float z = NEAR(texelFetch(uNear, ivec2(ij), 0)).r;
+  vec2 slope = vec2(dFdx(gl_FragCoord.w),dFdy(gl_FragCoord.w));
+  float predicted = gl_FragCoord.w+dot(slope,(0.5-fract(ij))/stepUV);
+  if (abs(z - predicted*uProj.z) > z*0.001) discard;
   vec3 p = vP + uEye.xyz, v = -normalize(vP), n = normalize(vN);
   float d = length(vP), road = float(vE.z == 1.0);
   if (d > 175.0 || n.y < 0.75) discard;
@@ -90,11 +87,12 @@ void main() {
   float mm = poolDepth(p.xz,lane);
   float pool = smoothstep(0.0, 1.85, mm) * smoothstep(0.0, 0.1, uRain.z);
   float open = skyShare(textureLod(uVolumeMap, cell(vP), 0.0), vec3(0,1,0));
-  float wet = mix(film * 0.79, 1.0, pool) * mix(0.11,1.0,smoothstep(0.08,0.62,open));
+  float coverage = smoothstep(0.015,0.65,film);
+  float wet = mix(coverage, 1.0, pool) * mix(0.11,1.0,smoothstep(0.08,0.62,open));
   // Alpha of opaque asphalt holds the fraction not painted. Keep white lines
   // visible even through the strongest reflection on the starting grid.
   wet *= mix(1.0,0.16+0.84*textureLod(uPicture,uv,0.0).a,road);
-  wet *= mix(0.13 + 0.27 * pool, 1.0, road) * (1.0 - smoothstep(38.0, 175.0 - 62.0 * uWeather.z, d));
+  wet *= mix(0.13 + 0.27 * pool, 1.0, road) * (1.0 - smoothstep(65.0, 175.0 - 24.0 * uWeather.z, d));
   if (wet < 0.002) discard;
   vec2 q = vP.xz + mod(uEye.xz, 320.0);
   vec4 stone = texture(uDetail, vec3(q * 0.4, 0));
@@ -119,11 +117,13 @@ void main() {
   r.y += ((grain * 0.055 + grit * 0.072) * (1.0 - pool) + dot(wind,v.xz) * 0.005 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
   r.xz += (stone.xy - 0.5) * mix(0.013, 0.002, pool);
   float grazing = 1.0 - clamp(dot(n,v), 0.0, 1.0);
-  float f = (0.082 + 0.43 * pow(grazing, 4.0)) * mix(0.41, 1.0, pool);
+  float f = (0.092 + 0.58 * pow(grazing, 4.0)) * mix(0.74, 1.0, pool);
   vec3 c = reflected(r, uv, pool) * (1.0 + wave * 0.86 + wake.y * 0.52);
   vec4 car = vehicles(uv,pool,grain,wave,d);
   c = c*(1.0-car.a) + car.rgb*(1.0 + grain*0.65 + wave*0.48);
-  o = vec4(c * f * wet * (1.0 + (grain * 1.25 + grit * 0.9) * (1.0 - pool)), 1.0);
+  float flecks = max(0.1,1.0 + (grain * 1.25 + grit * 0.9) * (1.0 - pool));
+  float lamp = wet * flecks * (0.52 + 0.48*grazing) * (1.0 + wave + grain*0.66);
+  o = vec4(c*f*wet*flecks, lamp);
 }`;
 // Low-pass before tracing: a narrow bright tube must not turn into a dotted
 // line as the ray walks past it. Four bilinear footprints cover a 4x4 square.
@@ -155,7 +155,7 @@ class Water {
       car: body(0), carHoles: body(1),
       solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()'), { uHollows: 29 })
     };
-    this.cars = new Inverted(s);
+    this.cars = new Inverted(s); this.columns = new Columns(s);
     this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30, uInverted: 29 });
     this.wakes = new Wakes(s);
     this.blur = s.program(SCREEN, SMEAR);
@@ -164,21 +164,23 @@ class Water {
     gl.texSubImage2D(T, 0, 0, 0, SIDE, SIDE, gl.RED, gl.UNSIGNED_BYTE, hollows());
     for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT);
   }
-  draw(s, seen) {
+  draw(s, seen, cars, cam) {
     const { gl, track, w, h } = s, T = gl.TEXTURE_2D, a = w + 1 >> 1, b = h + 1 >> 1;
+    const width = Math.min(640,a), height = Math.round(b*width/a);
     track.wet ??= track.sets.solid.map(l => l.filter(k => [1, 3, 4].includes(track.classOf[k])));
     if (a !== this.a || b !== this.b) {
       this.a = a; this.b = b;
       if (this.image) { gl.deleteTexture(this.image); gl.deleteTexture(this.smear); }
-      this.image = s.make(T, gl.R11F_G11F_B10F, a, b);
+      this.image = s.make(T, gl.RGBA16F, width, height);
       this.smear = s.make(T, gl.R11F_G11F_B10F, a >> 1, b >> 1);
     }
-    this.cars.draw(s,a,b); s.bind('uRaw', T, this.cars.image);
+    this.cars.draw(s,width,height); s.bind('uRaw', T, this.cars.image);
     this.wakes.draw(s); s.bind('uSource', T, this.wakes.map); s.bind('uPicture', T, s.picture); s.target(this.smear); s.pass(this.blur, a >> 1, b >> 1);
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.smear); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport(0, 0, a, b); gl.useProgram(this.trace.p); gl.bindVertexArray(track.vao);
+    gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.bindVertexArray(track.vao);
     for (const l of track.wet) s.elements(l, seen);
+    this.columns.draw(s,cars,cam,this.cars.moulds);
   }
   // the mirror images for the last pass, which the spray covers too (air.js)
   show() { const { gl } = this.s; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.image); gl.activeTexture(gl.TEXTURE0); }

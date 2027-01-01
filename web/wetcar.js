@@ -44,7 +44,7 @@ void main() {
     float lamp = glass * (0.48 + 0.52 * bulb.x * bulb.z);
     c += vec3(1.0,0.044,0.012) * lamp * (0.08 + 0.48*uWhole[1].w + 3.4*uWhole[3].w);
   }
-  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
+  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (2.0*fract(uWhole[2].w)) * (1.0-smoothstep(10.0,17.0,length(vP)));
 }`;
 
 export class Inverted {
@@ -52,11 +52,11 @@ export class Inverted {
     const { gl } = s;
     this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
     this.fb = gl.createFramebuffer(); this.depth = gl.createRenderbuffer();
-    this.planes = new Map(); this.list = [];
+    this.planes = new Map(); this.moulds = new Map(); this.opacity = new Map(); this.list = [];
   }
   draw(s, a, b) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
-    a = Math.ceil(a*0.75); b = Math.ceil(b*0.75);
+    a = Math.ceil(a*0.63); b = Math.ceil(b*0.63);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
     if (this.a !== a || this.b !== b) {
       this.a = a; this.b = b;
@@ -68,14 +68,20 @@ export class Inverted {
     }
     s.plain(); gl.viewport(0,0,a,b); gl.clearColor(0,0,0,0); gl.clearDepth(s.farthest); gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.nearer);
-    list.length = 0; planes.clear();
+    list.length = 0; planes.clear(); this.moulds.clear(); this.opacity.clear();
     // The stream is sorted by material. Select by distance before traversing
     // it so the player's own reflection survives a crowded starting grid.
     for (const r of lists3.solid) if (r.body && !r.skip) {
       const p = r.body.place;
-      if (!planes.has(p)) planes.set(p, Math.hypot(p[12],p[13],p[14]));
+      if (!planes.has(p)) {
+        this.moulds.set((r.own ?? pic.recs)[r.q+11],p[11]);
+        planes.set(p, Math.hypot(p[12],p[13],p[14]));
+      }
     }
-    const limit = Math.min(17, [...planes.values()].sort((x,y) => x-y)[2] ?? 17);
+    const distance = [...planes.values()].sort((x,y) => x-y);
+    const limit = Math.min(17,distance[2] ?? 17);
+    // Fade towards the fourth car's distance before exchanging places.
+    const edge = Math.min(19,distance[3] ?? 19);
     planes.clear();
     for (const batch of [lists3.solid, lists3.stickers, lists3.glass]) for (const r of batch) {
       if (!r.body || r.skip || r.body.k < 0) continue;
@@ -86,11 +92,14 @@ export class Inverted {
         const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
         if (!fr) continue;
         place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
+        // The integer is the lamp index, the fraction is half the opacity.
+        const fade = Math.min(1,(edge - Math.hypot(p[12],p[13],p[14]))/2);
+        this.opacity.set(id,fade); place[11] += 0.5*fade;
         place[15] = p[15] - 1; planes.set(p,place);
       }
       list.push({ ...r, body: { ...r.body, place, level: 2 } });
     }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW); s.stream(list,0,this); gl.frontFace(gl.CCW);
-    wheels.reflect(this.tyres, limit); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
+    wheels.reflect(this.tyres, limit, this.opacity); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
   }
 }

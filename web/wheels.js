@@ -73,20 +73,27 @@ function shape(n) { const V = [], I = [], ring = (P, part, smooth = true) => { c
   const solid = I.length; for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.235 * q * q - s * 0.044; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
 export class Wheels {
   reflected() {
-    return this.s.program(VS.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019)); gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w'), F + `
-      in vec3 vN, vP; flat in float vPart; flat in vec4 vD; out vec4 o;
+    const inverted = VS.replace('void main()', 'uniform float uWeight[96]; flat out float vWeight; void main()')
+      .replace('vP = iA.xyz + p;', 'vWeight = uWeight[gl_InstanceID]; vP = iA.xyz + p;');
+    return this.s.program(inverted.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019)); gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w'), F + `
+      in vec3 vN, vP; flat in float vPart, vWeight; flat in vec4 vD; out vec4 o;
       void main() {
         float heat = vPart > 0.5 ? pow(vD.w, 3.0) : 0.0;
         vec3 c = (uSky.rgb + uSunCol.rgb * max(0.0, dot(vN,uSun.xyz)) / PI) * (vPart < 0.5 ? 0.018 : 0.10);
-        o = vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
+        o = vWeight * vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
       }`);
   }
   // Reuse the instances already uploaded for the main view, with the coarse mesh.
-  reflect(p, limit) {
+  reflect(p, limit, opacity) {
     const { gl } = this.s, g = this.parts[1]; let n = 0;
-    while (n < this.n && this._order[n].d < limit + 2.2) n++;
+    const weights = this.weights ??= new Float32Array(MOST);
+    for (let i=0; i<this.n && this._order[i].d < limit+2.2; i++) {
+      weights[i] = opacity.get(this._order[i].id) ?? 0;
+      if (weights[i]) n = i+1;
+    }
     if (!n) return;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.useProgram(p.p);
+    gl.uniform1fv(p.u.uWeight, weights, 0, n);
     for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, k * 16);
     gl.drawElementsInstanced(gl.TRIANGLES, g.solid, gl.UNSIGNED_SHORT, g.first * 2, n);
   }
@@ -214,7 +221,7 @@ export class Wheels {
       }
     } else if (dt > 1 || dt < 0) k.heat = 0;
     if (!k.hasLast || dt) { k.hasLast = true; k.lx = atx; k.ly = aty; k.lz = atz; k.la = angle; k.lt = time; }
-    const w = this.list[this.n++]; w.d = d; w.cx = cx; w.cy = cy; w.cz = cz; w.ax = ax; w.ay = ay; w.az = az; w.ux = e2x; w.uy = e2y; w.uz = e2z; w.angle = angle; w.k = k;
+    const w = this.list[this.n++]; w.id = car.id; w.d = d; w.cx = cx; w.cy = cy; w.cz = cz; w.ax = ax; w.ay = ay; w.az = az; w.ux = e2x; w.uy = e2y; w.uz = e2z; w.angle = angle; w.k = k;
     const sOff = this._simMap?.get(car.id);
     if (sOff !== undefined) {
       const W = pic.wheels, q = sOff + 4 + ((k.front ? 0 : 2) + (k.side > 0 ? 1 : 0)) * 6;
