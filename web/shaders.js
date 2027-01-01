@@ -85,6 +85,10 @@ void main() {
     vec3 mould = formwork(vUv, false); float face = 1.0 - smoothstep(42.0, 125.0, d);
     vec2 p = vec2(vUv.x * 2.0, vUv.y); float run = texture(uDetail, vec3(p * vec2(1.3, 0.12), 4)).b;
     float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
+#ifdef WET
+    float rivulet = texture(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4)).g;
+    alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
+#endif
     alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
     ao *= 1.0 - face * 0.58 * mould.x; }
   if (PASS == 2 && cl == 8 && vR.x < 0.0) { vec2 wire = fence(vUv, -vR.x, false); a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
@@ -129,6 +133,17 @@ export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; uniform boo
 export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
 uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
+#ifdef WET
+uniform vec2 uFlow; // speed and distance the water has run back along the car
+// Beads in panel coordinates. Their small bright cap and dark foot stay together.
+vec3 beads(vec2 p, float px) {
+  vec2 q = p * 35.0, i = floor(q);
+  float seed = hash12(i), size = 0.066 + 0.15*seed*seed;
+  vec2 xy = (fract(q)-0.5 + 0.48*(vec2(fract(seed*23.0),fract(seed*63.0))-0.5))/size;
+  float a = 1.0-smoothstep(0.45,1.1,length(xy));
+  return vec3(xy*a, a*(0.4-xy.y)) * (1.0-smoothstep(0.002,0.009,px));
+}
+#endif
 uniform vec4 uCar[3], uShape[2]; uniform sampler2DArray uDetail; // from the camera's place to the car's: ahead, up, to the right; how far the car reaches back and ahead, half its width, height | places of the front and rear wheels along the car, across, 1: open racing car (cut into a nose, a middle and a tail)
 ${PANELS}${LENS}uniform mat4 uWhole;${BOWL}${TAIL}
 float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
@@ -147,6 +162,13 @@ void main() {
   float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
   if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
   if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
+#ifdef WET
+    if (uWhole[3].w > 0.5 && length(vP) < 12.0) {
+      vec3 panel = transpose(mat3(uWhole)) * (vP - uWhole[3].xyz);
+      vec3 drop = beads(vec2(panel.z + 0.6*panel.x, panel.y + 0.24*panel.x), length(dFdx(vP))) * uRain.y;
+      c += e * max(0.0,drop.z) * 0.68; a += (1.0-a)*length(drop.xy);
+    }
+#endif
     if (abs(vUv.x+12.0)<0.01) c *= vec3(0.67,0.83,0.92);
 ${CLEAR}
     o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
@@ -164,6 +186,21 @@ ${CLEAR}
 ${PANEL_PAINT}
     // dirt that the wheels throw up, rubber on the nose, soot at the tail
     vec2 back = uShape[1].xy - L.x; vec2 spray = smoothstep(vec2(0.05), vec2(0.35), back) * smoothstep(vec2(1.5), vec2(0.4), back); float low = smoothstep(0.36, 0.05, L.y), dirt = max(low * 0.6, max(spray.x, spray.y) * smoothstep(0.62, 0.12, L.y) * step(0.3, abs(G.z))); dirt = max(dirt, smoothstep(-0.5, -0.9, G.x) * 0.45); dirt = clamp(dirt * (0.35 + 1.1 * spots.b) - 0.10 + 0.25 * (fine.b - 0.5) * dirt, 0.0, 1.0);
+#ifdef WET
+    float water = uRain.y * (0.45 + 0.55 * smoothstep(-0.25,0.6,G.y));
+    dirt *= 1.0 - 0.87 * water; level *= 1.0 - 0.7 * water; rough *= 1.0 - 0.33 * water;
+    f += (1.0-f) * 0.07 * water;
+    if (px < 0.011) {
+      vec2 panel = vec2(L.x + 0.38 * L.y, L.z + 0.52 * L.y);
+      float flow = smoothstep(4.0, 48.0, uFlow.x);
+      vec3 drop = beads(panel,px) * (1.0 - 0.52 * flow);
+      vec2 way = vec2((panel.x + uFlow.y)*0.14, panel.y + 0.002*sin(panel.x*32.0));
+      drop += beads(way,px) * flow;
+      bent += (uCar[0].xyz*drop.x + uCar[2].xyz*drop.y) * water * 0.48;
+      f += (1.0-f) * clamp(drop.z*water*0.62,0.0,0.65);
+      alb *= 1.0 - 0.44 * length(drop.xy) * water;
+    }
+#endif
     float speck = smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
 ${WEATHER}
 ${LENS_PAINT}

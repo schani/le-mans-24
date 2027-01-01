@@ -40,7 +40,7 @@ const FS = LOOK + `uniform sampler2D uLetters; void main() { vec3 n = normalize(
     // side wall: ribs, a ring of letters, dust
     float dust = 0.55 + 0.45 * value(vec2(round1 * 9.0, t * 3.0 + 5.0)); vec3 side = vec3(0.024, 0.024, 0.025) * (0.9 + 0.35 * grain) + vec3(0.030, 0.025, 0.018) * dust * smoothstep(0.35, 1.0, t); float ribs = stripes(t * 9.0 + 0.5, 0.22, max(9.0 * px / (vSize.x - vSize.y), 0.05)) * step(0.72, t); side *= 1.0 - 0.45 * ribs;
     vec2 q = vec2(round1 * 2.0, (t - 0.27) / 0.40); if (q.y > 0.0 && q.y < 1.0 && z > 0.0) { vec2 gx = vec2(dFdx(arc), dFdx(r)), gy = vec2(dFdy(arc), dFdy(r)); if (max(abs(gx.x), abs(gy.x)) > 0.5) gx = gy = vec2(px, 0.0); vec2 k = vec2(0.31831 / r, -2.5 / (vSize.x - vSize.y)); q.y = 1.0 - q.y; float ink = mix(0.30, textureGrad(uLetters, q, gx * k, gy * k).r, still); side = mix(side, vec3(0.96, 0.86, 0.62) * (0.75 + 0.25 * grain), ink * 0.98 * (0.35 + 0.65 * still)); }
-    alb = mix(tread, side, wall); rough = mix(0.86, 0.62, wall); float ao = mix(0.45, 1.0, smoothstep(-1.05, -0.5, z)); c = shine(alb, n, rough, vec3(0.035), 0.0, ao, 0.0); }
+    alb = mix(tread, side, wall); rough = mix(0.86, 0.62, wall) * (1.0 - 0.58 * uRain.y); alb *= 1.0 - 0.42 * uRain.y; float ao = mix(0.45, 1.0, smoothstep(-1.05, -0.5, z)); c = shine(alb, n, rough, vec3(0.035), 0.0, ao, 0.0); }
   else if (part == 1) { float ao = z > 0.72 ? 1.0 : mix(0.06, 0.42, smoothstep(-0.6, 0.72, z)); vec3 m = mix(rim, vec3(0.93), 0.85 * step(0.84, z)); c = shine(m * 0.32, n, 0.24, m * 0.8, 0.0, ao, 1.0); }
   else if (part == 2) c = shine(vec3(0.012), n, 0.8, vec3(0.03), 0.0, 0.25, 1.0);
   else if (part == 3) { float q = r / vSize.y, holes = drilled(q,turn,px/vSize.y); float grooves = value(vec2(q * 90.0, 1.0)); vec3 iron = vec3(0.34, 0.33, 0.32) * (0.75 + 0.4 * grooves); vec3 m = normalize(n + normalize(vN + 1e-3) * 0.0 + normalize(cross(vAxis.xyz, vec3(0.31, 0.7, 0.2))) * (grooves - 0.5) * 0.08); c = shine(iron * 0.22, m, 0.34, iron, 0.0, 0.62, 1.0) * (1.0 - 0.8 * holes); float hot = vD.w * vD.w * smoothstep(0.36, 0.55, q) * smoothstep(0.86, 0.72, q); c += vec3(9.0, 1.5, 0.16) * hot * (0.7 + 0.5 * grooves); }
@@ -183,7 +183,7 @@ export class Wheels {
       if (Math.abs(v) < 130) {
         const slow = Math.max(0, (k.speed - v) / dt);
         k.brake += (Math.min(slow, 30) - k.brake) * Math.min(1, dt * 8);
-        k.speed = v;
+        k.speed = v; car.speed = v;
         const guess = -v * (e1x * ah[0] + e1y * ah[1] + e1z * ah[2]) / k.R * dt, turned = angle - k.la;
         k.spin = (turned + Math.round((guess - turned) / 6.2831853) * 6.2831853) / dt;
         k.heat = Math.min(1, Math.max(0, k.heat + Math.max(0, k.brake - 5) * v * 0.0011 * dt - k.heat * dt * 0.42));
@@ -280,12 +280,13 @@ export class Wheels {
       m[0] = ah[0]; m[1] = ah[1]; m[2] = ah[2]; m[3] = -(ah[0] * ca[0] + ah[1] * ca[1] + ah[2] * ca[2]);
       m[4] = up[0]; m[5] = up[1]; m[6] = up[2]; m[7] = -(up[0] * ca[0] + up[1] * ca[1] + up[2] * ca[2]) - o.floor;
       m[8] = rt[0]; m[9] = rt[1]; m[10] = rt[2]; m[11] = -(rt[0] * ca[0] + rt[1] * ca[1] + rt[2] * ca[2]);
+      if (this.s.wx?.film) { const dt = this.s.time - fr.time; fr.time = this.s.time; fr.speed = Math.abs(car.speed ?? 0); fr.run = (fr.run ?? 0) + (dt > 0 && dt < 0.1 ? dt * Math.min(0.55, fr.speed * 0.008) : 0); }
       fr.shape = o.shape; frames.set(id, fr);
     }
     this.frames = frames;
   }
   // for the body of car `id`
-  body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
+  body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (u.uFlow) gl.uniform2f(u.uFlow, f?.speed ?? 0, f?.run ?? 0); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
   clear() { this.known.clear(); this.cars.clear(); this.shapes?.clear(); }
   draw() {
     const order = this._order, data = this.data, { gl } = this.s, n = this.n; if (!n) return;

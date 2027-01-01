@@ -1,6 +1,6 @@
 // Water seen from the road. Trace against this picture's depth, before the glow and film curve.
 // Work at the resolution of that depth map. Only road triangles can receive a reflection.
-import { F, TRACK_VS, TRACK_FS, FINAL_FS } from './shaders.js';
+import { F, TRACK_VS, TRACK_FS, FINAL_FS, CAR_VS, CAR_FS } from './shaders.js';
 import { MIRRORS, SCREEN } from './glsl.js';
 import { grid } from './wear.js';
 import { VOLUME } from './surround.js';
@@ -45,14 +45,14 @@ vec3 streaks(vec3 r, float pool, float grain) {
     vec4 at = uLamp[3*i], to = uLamp[3*i+1]; bool red = to.w > 1.5;
     vec3 d = at.xyz - vP;
     float along = dot(d.xz, r.xz);
-    if (along < 0.0 || dot(d,d) > at.w*at.w) continue;
+    if (along < -0.5 || dot(d,d) > at.w*at.w) continue;
     float reach = length(d.xz), side = dot(d.xz, vec2(-r.z,r.x)) / max(length(r.xz), 0.1);
     if (red) side = abs(side) - 0.72;
-    float width = (0.09 + reach * 0.014) * (1.0 + 0.55 * grain);
-    float x = side / width, y = (d.y - r.y * length(d)) / (0.25 + reach * mix(0.19, 0.045, pool));
+    float width = (0.068 + reach * 0.014) * (1.0 + 0.55 * grain);
+    float x = side / width, y = (d.y - r.y * length(d)) / (0.19 + reach * mix(0.19, 0.045, pool));
     float facing = smoothstep(red ? 0.05 : 0.6, 0.94, -dot(normalize(d), to.xyz));
-    float shine = facing / ((1.0 + x*x) * (1.0 + y*y) * (1.0 + 0.003 * reach * reach));
-    sum += uLamp[3*i+2].rgb * (red ? 4.5 : 0.006) * shine;
+    float shine = facing * smoothstep(-0.5, 0.86, along) * (1.0-smoothstep(0.68,1.0,reach/at.w)) / ((1.0 + x*x) * (1.0 + y*y) * (1.0 + 0.003 * reach * reach));
+    sum += uLamp[3*i+2].rgb * (red ? 1.9 : 0.004) * shine;
   }
   return sum;
 }
@@ -82,13 +82,13 @@ void main() {
   pool *= 1.0 - wake.x;
   float wave = 0.0;
   if (d < 15.0 && pool * uRain.x > 0.01) {
-    vec2 cell = floor(q * 2.5);
+    vec2 rain = mat2(2.7,1.4,-1.4,2.7)*q; vec2 cell = floor(rain);
     float seed = hash12(cell), age = fract(uWind.z * (1.1 + seed) + seed * 65.0);
-    vec2 xy = fract(q * 2.5) - 0.5 - (vec2(fract(seed*38.0),fract(seed*91.0))-0.5)*0.33;
+    vec2 xy = fract(rain) - 0.5 - (vec2(fract(seed*38.0),fract(seed*91.0))-0.5)*0.33;
     float ring = length(xy) - age*0.34;
-    wave = sin(ring*64.0) * exp(-ring*ring*140.0) * age*(1.0-age)*4.0 * pool * uRain.x * (1.0-smoothstep(4.0,15.0,d));
+    wave = sin(ring*64.0) * exp(-ring*ring*140.0) * age*(1.0-age)*2.4 * pool * uRain.x * (1.0-smoothstep(4.0,15.0,d));
   }
-  vec3 r = reflect(-v, n); r.y += wave * 0.077 + wake.y * (0.056 + 0.16*grain);
+  vec3 r = reflect(-v, n); r.y += wave * 0.048 + wake.y * (0.056 + 0.16*grain);
   r.y += (grain * 0.19 * (1.0 - pool) + wind.x * 0.032 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
   r.xz += (stone.xy - 0.5) * mix(0.026, 0.004, pool);
   float grazing = 1.0 - clamp(dot(n,v), 0.0, 1.0);
@@ -119,8 +119,10 @@ export function surface(s) {
 class Water {
   constructor(s) {
     const { gl, p } = s, T = gl.TEXTURE_2D;
-    this.dry = { solid: p.solid, final: p.final };
+    this.dry = { solid: p.solid, final: p.final, car: p.car, carHoles: p.carHoles };
+    const body = k => s.program(CAR_VS, CAR_FS.replace('in vec3 vP', '#define WET\nconst int PASS = ' + k + ';\nin vec3 vP'));
     this.wet = {
+      car: body(0), carHoles: body(1),
       solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()')),
       final: s.program(SCREEN, FINAL_FS.replace('void main()', 'uniform sampler2D uWater;\nvoid main()').replace('unsqueeze(enlarged(uv))', 'unsqueeze(enlarged(uv)) + texture(uWater, uv).rgb'), { uWater: 28 })
     };
