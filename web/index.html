@@ -25,11 +25,11 @@
   <h1>Le Mans 24</h1>
   <section id="disc">
     <h2>Disc image</h2>
-    <p id="discText">Choose your Test Drive Le Mans (USA) disc as a <b>.7z</b> or <b>.zip</b> archive, or select the <b>.cue</b> and all <b>.bin</b> files together. The disc stays on your computer. Your browser keeps 60 MB from the archive for next time.</p>
+    <div id="say"><p id="discText">Choose your Test Drive Le Mans (USA) disc as a <b>.7z</b> or <b>.zip</b> archive, or select the <b>.cue</b> and all <b>.bin</b> files together. The disc stays on your computer. Your browser keeps 60 MB from the archive for next time.</p><p class="room" aria-hidden="true">Choose your Test Drive Le Mans (USA) disc as a <b>.7z</b> or <b>.zip</b> archive, or select the <b>.cue</b> and all <b>.bin</b> files together. The disc stays on your computer. Your browser keeps 60 MB from the archive for next time.</p></div>
     <progress id="unpacked" max="1" value="0" aria-label="Progress" hidden></progress>
     <label class="button" id="pickLabel">Choose file<input type="file" id="pick" multiple accept=".7z,.zip,.cue,.bin,.gdi,.raw"></label>
+    <p id="error" role="alert" hidden></p>
   </section>
-  <p id="error" role="alert" hidden></p>
 </main>
 <div id="posters" hidden></div><p id="spoken" class="spoken" aria-live="polite"></p>
 <div id="race" hidden>

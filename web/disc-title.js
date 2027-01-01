@@ -20,6 +20,6 @@ export function lettering() {
         g.fillStyle = type; words(g, t, fill ? 78 : 68, fill ? 37 : 32, size, { apart: 3 });
       });
     };
-    paint(); new MutationObserver(paint).observe(el.firstChild, { characterData: true });
+    paint();
   }
 }

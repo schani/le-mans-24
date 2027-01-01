@@ -10,15 +10,19 @@ button, .button { display: inline-block; font: inherit; font-weight: 650; border
 #menu { min-height: 100svh; display: grid; align-content: center; justify-items: start; gap: 4vh; padding: 5vh 8vw; background:
   radial-gradient(circle at 76% 30%, #ff624c 0 15vw, transparent 15.1vw),
   linear-gradient(169deg, #756fee 20%, #a295ff 20% 42%, #ffac9b 42% 50%, #191447 50% 56%, #75d5d9 56% 57%, #191447 57% 67%, #52459c 67% 73%, #191447 73% 75%, #2f266c 75%); }
-#menu h1, #disc h2, #pickLabel { margin: 0; font-size: 0; transform: rotate(-3deg); }
+#menu h1, #disc h2, #pickLabel { margin: 0; font-size: 0; }
+#menu h1, #disc h2 { transform: rotate(-3deg); }
 #menu canvas { width: 100%; display: block; pointer-events: none; }
 #menu h1 { width: min(83vw, 870px, 98vh); }
-#disc { margin-left: 2vw; width: min(78vw, 560px); }
+#disc { position: relative; margin-left: 2vw; width: min(78vw, 560px); }
 #disc h2 { width: 57%; margin-left: 5%; }
-#discText, #error { background: #191447; color: #fff9dc; font-size: clamp(16px, 1.25vw, 22px); line-height: 1.42; font-weight: 580; padding: .85em 1.3em; margin: 1em 0; transform: skew(-6deg); }
+#say p, #error { background: #191447; color: #fff9dc; font-size: clamp(16px, 1.25vw, 22px); line-height: 1.42; font-weight: 580; padding: .85em 1.3em; margin: 1em 0; transform: skew(-6deg); }
 #discText b { color: #77eee1; }
-#pickLabel { position: relative; width: min(87%, 340px); padding: 0; background: none; border-radius: 0; margin-left: -4%; }
-#pickLabel:hover, #pickLabel:focus-within, #disc.over #pickLabel { outline: 4px solid #fff9dc; outline-offset: 3px; transform: translateX(12px) rotate(-3deg); }
+/* The button stays as it is whatever happens: the same words, size and place, no movement under the mouse. So nothing above it may change its height either: the text has the room that the first one needs, the bar always has its place, a message hangs below. */
+#pickLabel { position: relative; display: block; width: min(87%, 340px); padding: 0; background: none; border-radius: 0; margin-left: -4%; }
+#pickLabel:active { filter: brightness(.9); }
+#pickLabel:focus-within, #disc.over #pickLabel { outline: 4px solid #fff9dc; outline-offset: 3px; }
+#say { display: grid; margin: 1em 0; } #say p { grid-area: 1 / 1; margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } #say .room { visibility: hidden; }
 #pick { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; cursor: pointer; }
-#unpacked { display: block; width: 100%; margin-bottom: 1em; accent-color: #75d5d9; }
-#error { margin: 0; max-width: 600px; border-left: 12px solid #ff624c; }
+#unpacked { display: block; width: 100%; margin-bottom: 1em; accent-color: #75d5d9; } #unpacked[hidden] { display: block !important; visibility: hidden; }
+#error { position: absolute; top: 100%; width: 100%; margin: 1.5em 0 2em; border-left: 12px solid #ff624c; }

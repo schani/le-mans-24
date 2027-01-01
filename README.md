@@ -1,6 +1,6 @@
 # Le Mans 24: Dreamcast racing in your browser
 
-![A Jaguar XJR-9 chases the field towards the Dunlop bridge at sunset](docs/screenshot.jpg)
+![One corner at Le Mans in both looks: a Jaguar XJR-9 behind the field at sunset, photographic on the left, as a printed poster on the right](docs/screenshot.jpg)
 
 **Play it: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/)** (you need your own disc image, see below)
 
