@@ -12,6 +12,7 @@ const WATER = F + HOLLOWS + VOLUME + MIRRORS + `
 in vec3 vP, vN; in vec4 vWorn; in vec2 vLine; flat in vec4 vE;
 uniform sampler2D uPicture, uNear, uSmear, uWake, uInverted;
 uniform sampler2DArray uDetail;
+uniform vec2 uPixel;
 out vec4 o;
 // A ray is straight in x, y, reciprocal depth. Walk to the first crossing,
 // then bisect the last step. Reject objects on the eye's side of the puddle.
@@ -41,7 +42,7 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   // The distant reflected scene spreads over more of the cone than a kerb.
   float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
   // A small spread across the streak softens even a vertical wall edge.
-  const vec4 spread = vec4(0.33,-0.67,1.0,-0.46);
+  const vec3 spread = vec3(0.33,-0.67,1.0);
   vec3 soft = textureLod(uSmear,p,0.0).rgb * 5.0;
   for (int i=1; i<=3; i++) {
     vec2 offset = vec2(0.009*spread[i-1],0.024*float(i))*blur;
@@ -68,9 +69,15 @@ vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
   return vec4(car.rgb*car.rgb*4.0,car.a);
 }
 void main() {
-  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uNear, 0));
-  float z = NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy), 0)).r;
-  if (abs(z - gl_FragCoord.w * uProj.z) > z * 0.001) discard;
+  // At full HD the water and depth samples are on different grids.
+  // Reciprocal depth is linear on a triangle. Evaluate it at the depth
+  // texel centre so the test still agrees on steeply receding asphalt.
+  vec2 uv = gl_FragCoord.xy*uPixel;
+  vec2 stepUV = uPixel*vec2(textureSize(uNear,0)), ij = gl_FragCoord.xy*stepUV;
+  float z = NEAR(texelFetch(uNear, ivec2(ij), 0)).r;
+  vec2 slope = vec2(dFdx(gl_FragCoord.w),dFdy(gl_FragCoord.w));
+  float predicted = gl_FragCoord.w+dot(slope,(0.5-fract(ij))/stepUV);
+  if (abs(z - predicted*uProj.z) > z*0.001) discard;
   vec3 p = vP + uEye.xyz, v = -normalize(vP), n = normalize(vN);
   float d = length(vP), road = float(vE.z == 1.0);
   if (d > 175.0 || n.y < 0.75) discard;
@@ -159,18 +166,19 @@ class Water {
   }
   draw(s, seen, cars, cam) {
     const { gl, track, w, h } = s, T = gl.TEXTURE_2D, a = w + 1 >> 1, b = h + 1 >> 1;
+    const width = Math.min(640,a), height = Math.round(b*width/a);
     track.wet ??= track.sets.solid.map(l => l.filter(k => [1, 3, 4].includes(track.classOf[k])));
     if (a !== this.a || b !== this.b) {
       this.a = a; this.b = b;
       if (this.image) { gl.deleteTexture(this.image); gl.deleteTexture(this.smear); }
-      this.image = s.make(T, gl.RGBA16F, a, b);
+      this.image = s.make(T, gl.RGBA16F, width, height);
       this.smear = s.make(T, gl.R11F_G11F_B10F, a >> 1, b >> 1);
     }
-    this.cars.draw(s,a,b); s.bind('uRaw', T, this.cars.image);
+    this.cars.draw(s,width,height); s.bind('uRaw', T, this.cars.image);
     this.wakes.draw(s); s.bind('uSource', T, this.wakes.map); s.bind('uPicture', T, s.picture); s.target(this.smear); s.pass(this.blur, a >> 1, b >> 1);
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.smear); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport(0, 0, a, b); gl.useProgram(this.trace.p); gl.bindVertexArray(track.vao);
+    gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.bindVertexArray(track.vao);
     for (const l of track.wet) s.elements(l, seen);
     this.columns.draw(s,cars,cam,this.cars.moulds);
   }
