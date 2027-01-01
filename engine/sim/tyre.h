@@ -79,5 +79,21 @@ int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
 f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
+// Living road lattice along the racing line (pointer-free POD inside SimWorld, ~328 KB)
+static constexpr int ROAD_S = 1024, ROAD_W = 16;
+
+struct SimRoadState {
+  int init_done, sweep_idx, steps, _pad;
+  f64 init_rubber, lap_length;
+  float rubber[ROAD_S][ROAD_W];
+  float marbles[ROAD_S][ROAD_W];
+  float dirt[ROAD_S][ROAD_W];
+  float water_clear[ROAD_S][ROAD_W];
+  float temp_delta[ROAD_S][ROAD_W];
+};
+
+extern SimRoadState *sim_world_road() __attribute__((weak)); // world.cpp storage inside SimWorld
+void sim_road_step(f64 dt);                                  // once per 120 Hz step relaxation sweep
+
 void sim_cones_reset();                 // clears placed trackside cones (called by sim_track)
 extern SimCone *sim_world_cones(int *&count_ptr) __attribute__((weak)); // world.cpp storage inside SimWorld

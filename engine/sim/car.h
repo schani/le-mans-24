@@ -151,6 +151,7 @@ struct SimWorld {
   SimCone        cones[CONES];
   SimDriverState driver[CARS];
   CarState       car[CARS];
+  SimRoadState   road;
 };
 
 // world.cpp accessor for read-only car specs

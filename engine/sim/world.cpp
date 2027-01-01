@@ -17,6 +17,7 @@ extern f64 sim_line_length() __attribute__((weak));
 extern void sim_driver_car(int slot) __attribute__((weak));
 extern void sim_driver_new(int slot, SimDriverState &) __attribute__((weak));
 extern void sim_driver(int slot, const SimCarState *, const SimInput *, SimDriverState &, SimInput &) __attribute__((weak));
+extern void sim_road_step(f64 dt) __attribute__((weak));
 
 const CarDef *car_def_at(int slot) {
   return (slot >= 0 && slot < CARS && defs[slot].loaded) ? &defs[slot] : nullptr;
@@ -26,6 +27,8 @@ SimCone *sim_world_cones(int *&count_ptr) {
   count_ptr = &world.cone_n;
   return world.cones;
 }
+
+SimRoadState *sim_world_road() { return &world.road; }
 
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
   if (world.event_n >= MAX_EVENTS) return;
@@ -237,5 +240,6 @@ OUTSIDE(void, sim_step)() {
 
     car_export(defs[i], c, world.inputs[i], world.out_cars[i]);
   }
+  if (sim_road_step) sim_road_step(STEP);
   world.step_count++;
 }
