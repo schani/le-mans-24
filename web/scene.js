@@ -57,7 +57,7 @@ export class Scene extends Renderer {
   dropShadows() { const { gl } = this; if (!this.shadowMap) return; gl.deleteTexture(this.shadowMap); gl.deleteTexture(this.stillMap); for (const f of this.stillTo) gl.deleteFramebuffer(f); for (const f of this.shadowTo) gl.deleteFramebuffer(f); this.shadowMap = this.stillMap = this.stillTo = this.shadowTo = null; }
   dropSize() { const { gl } = this; for (const r of [this.colour, this.depth]) if (r) gl.deleteRenderbuffer(r); if (this.picture) gl.deleteTexture(this.picture); for (const t of this.parts ?? []) gl.deleteTexture(t); this.colour = this.depth = this.picture = this.parts = this.near = this.raw = this.occlusion = this.shone = this.glow = null; this.w = this.h = 0; }
   // release per-race dynamic state and transient GPU targets while keeping the compiled scene and track ready for a second race
-  idle() { const { gl } = this; this.marks.clear(true); this.shape.clear(); this.wheels?.clear(); if (this.prev) { gl.deleteTexture(this.prev); this.prev = null; } for (const x of this.tex.values()) gl.deleteTexture(x.t); this.tex.clear(); this.textures.clearCars(); if (this.textures.enlarger) { if (this.textures.enlarger.left) this._trackGeom = null; this.textures.enlarger.stop(); } this.dropSize(); this.dropShadows(); this.clouds.idle(); this.grass?.idle(); this.surround.releaseLamps(); this.water?.idle(); this.showers?.idle(); this.displays.idle(); this.beaming?.clear(); this.skyAt = null; this.lightReady = false; this._castRawN = 0; this.mirrored = false; this.lastEye = this.lastCam = this.lightFrom = this.flown = null; this.count = -1; this.before = undefined; for (const c of this.cascades) c.at = null; }
+  idle() { const { gl } = this; this.marks.clear(true); this.shape.clear(); this.wheels?.clear(); if (this.prev) { gl.deleteTexture(this.prev); this.prev = null; } for (const x of this.tex.values()) gl.deleteTexture(x.t); this.tex.clear(); this.textures.clearCars(); if (this.textures.enlarger) { if (this.textures.enlarger.left) this._trackGeom = null; this.textures.enlarger.stop(); } this.dropSize(); this.dropShadows(); this.clouds.idle(); this.grass?.idle(); this.surround.releaseLamps(); this.water?.idle(); this.showers?.idle(); this.displays.idle(); this.beaming?.clear(); this.skyAt = null; this.lightReady = false; this._castRawN = 0; this.mirrored = false; this.lastEye = this.lastCam = this.lightFrom = this.flown = null; this.tooMuch = null; this.raised = false; this.calm = 0; if (this.times) this.times.length = 0; this.count = -1; this.before = undefined; for (const c of this.cascades) c.at = null; }
   geomSig(t) { const V = t.vertices, I = t.indices, E = t.elements; let h = Math.imul(V.length, 0x9e3779b1) ^ Math.imul(I.length, 0x85ebca6b) ^ E.length ^ ((t.lamps?.length ?? 0) << 16);
     const step = Math.max(1, V.length >> 10); for (let i = 0; i < V.length; i += step) h = Math.imul(h ^ V[i], 0x01000193);
     const istep = Math.max(1, I.length >> 10); for (let i = 0; i < I.length; i += istep) h = Math.imul(h ^ I[i], 0x01000193);
@@ -170,7 +170,7 @@ export class Scene extends Renderer {
   camera(s) { const V = s.subarray(N.SCENE, N.SCENE + 16), P = s.subarray(N.SCENE + 16, N.SCENE + 32), M = [V[0], V[1], V[2], V[8], V[9], V[10], -V[4], -V[5], -V[6]], t = [V[12], V[13], V[14]]; // columns: where x, y and z of the world point to
     const eye = [0, 1, 2].map(c => -(M[c * 3] * t[0] + M[c * 3 + 1] * t[1] + M[c * 3 + 2] * t[2])), px = P[0] / P[11], py = P[5] / P[11]; return { M, eye, px, py, w: P[11], right: [M[0], M[3], M[6]], up: [M[1], M[4], M[7]], ahead: [M[2], M[5], M[8]] }; }
   // Size at which the scene is drawn. Once a second: `period` is the time between two pictures, `stat.gap` the longest that there was. What the graphics card needs should stay clearly below; the picture is enlarged to full size afterwards
-  pace(period, stat) { const t = this.times?.splice(0).sort((a, b) => a - b) ?? []; if (!this.timing) { this.timing = !!this.timer; this.times = []; return; } if (!t.length || !this.track) return; const took = this.took = t[t.length >> 1], S = STEPS, k = S.reduce((b, s, i) => Math.abs(s - this.scale) < Math.abs(S[b] - this.scale) ? i : b, 0); this.calm = (this.calm ?? 0) + 1; if (took > period * 0.86 && k > 0) { this.scale = S[k - 1]; this.tooMuch = this.scale === S[k - 1] && this.calm < 4 ? S[k] : this.tooMuch; this.calm = 0; } else if (k < S.length - 1 && took * (0.5 + 0.5 * (S[k + 1] / S[k]) ** 2) < period * 0.8 && this.calm > 2 && S[k + 1] !== this.tooMuch) { this.scale = S[k + 1]; this.calm = 0; } }
+  pace(period, stat) { const t = this.times?.splice(0).sort((a, b) => a - b) ?? []; if (!this.timing) { this.timing = !!this.timer; this.times = []; return; } if (!t.length || !this.track) return; const took = this.took = t[t.length >> 1], S = STEPS, k = S.reduce((b, s, i) => Math.abs(s - this.scale) < Math.abs(S[b] - this.scale) ? i : b, 0); this.calm = (this.calm ?? 0) + 1; if (this.tooMuch && this.calm >= 10) this.tooMuch = null; if (took > period * 0.86 && k > 0) { this.scale = S[k - 1]; if (this.raised && this.calm < 4) this.tooMuch = S[k]; this.raised = false; this.calm = 0; } else if (k < S.length - 1) { const est = took * (0.5 + 0.5 * (S[k + 1] / S[k]) ** 2); if (est < period * 0.8 && this.calm > 2 && (S[k + 1] !== this.tooMuch || est < period * 0.68 && this.calm >= 5)) { this.scale = S[k + 1]; this.tooMuch = null; this.raised = true; this.calm = 0; } } }
   begin() { const { gl, timer, times } = this; if (!this.timing) return; const Q = this.queries ??= []; while (Q.length && gl.getQueryParameter(Q[0], gl.QUERY_RESULT_AVAILABLE)) { const q = Q.shift(); if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) times.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6); gl.deleteQuery(q); } if (Q.length > 4 || this.count % 5) return; Q.push(gl.createQuery()); gl.beginQuery(timer.TIME_ELAPSED_EXT, Q.at(-1)); this.open = true; }
   end() { if (this.open) this.gl.endQuery(this.timer.TIME_ELAPSED_EXT); this.open = false; }
   // a test for balls: whether they reach into a pyramid with its tip at o; and the one that the camera sees
@@ -235,7 +235,7 @@ export class Scene extends Renderer {
   glide(eye, car) { const old = this.lastEye, dt = old ? this.time - old.time : 0, go = old ? eye.map((x, i) => x - old.at[i]) : [0, 0, 0], near = !!car && Math.hypot(...eye.map((x, i) => x - car[i])) < 15, v = old?.v, leapt = this.leapt = !old || dt > 0.25 || Math.hypot(...go.map((x, i) => x - (v ? v[i] : 0) * dt)) > (v ? 1.5 : 160 * dt + 0.1), stays = leapt && near && old?.near && !old.leapt;
     const now = this.lastEye = { at: eye, time: this.time, near, leapt, v: leapt ? stays ? v : null : dt > 0 ? go.map(x => x / dt) : v, step: leapt ? stays ? old.step : [0, 0, 0] : go.map(x => x * 0.5) }; return now.step; }
   // distances at half size, and from them the shade in corners
-  depthOnly(seen) { const { gl, track: T } = this, w = this.w + 1 >> 1, h = this.h + 1 >> 1; gl.bindFramebuffer(gl.FRAMEBUFFER, this.nearTo); this.plain(); gl.viewport(0, 0, w, h); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(this.nearer); gl.clearDepth(this.farthest); gl.clear(gl.DEPTH_BUFFER_BIT); this.cast(this.p.carNearSolid, this.p.carNear, 1); gl.bindVertexArray(T.vao); const prevD = seen.d; if (this.weather.dry) seen.d = 185; for (const [p, set] of [[this.p.nearSolid, T.sets.solid], [this.p.near, T.sets.holes]]) { gl.useProgram(p.p); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); this.elements(set[0], seen); gl.disable(gl.CULL_FACE); this.elements(set[1], seen); } seen.d = prevD; this.things?.choose(this.eye, seen, 0); this.things?.draw(this.things.near); this.props.choose(this.eye, seen); this.props.draw(this.props.near); this.wood?.draw(this.wood.near, this.eye, seen, { share: 0.6, size: 0.8, far: 170 });
+  depthOnly(seen) { const { gl, track: T } = this, w = this.w + 1 >> 1, h = this.h + 1 >> 1; gl.bindFramebuffer(gl.FRAMEBUFFER, this.nearTo); this.plain(); gl.viewport(0, 0, w, h); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(this.nearer); gl.clearDepth(this.farthest); gl.clear(gl.DEPTH_BUFFER_BIT); this.cast(this.p.carNearSolid, this.p.carNear, 1); gl.bindVertexArray(T.vao); const prevD = seen.d; if (this.weather.dry) seen.d = 185; for (const [p, set] of [[this.p.nearSolid, T.sets.solid], [this.p.near, T.sets.holes]]) { gl.useProgram(p.p); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); this.elements(set[0], seen); gl.disable(gl.CULL_FACE); this.elements(set[1], seen); } seen.d = prevD; this.things?.choose(this.eye, seen, 0); this.things?.draw(this.things.near, null, false, 1); this.props.choose(this.eye, seen); this.props.draw(this.props.near); this.wood?.draw(this.wood.near, this.eye, seen, { share: 0.6, size: 0.8, far: 170 });
     this.mark?.('corner'); this.plain(); this.target(this.raw); this.pass(this.p.corner, w, h); this.bind('uRaw', gl.TEXTURE_2D, this.raw); this.target(this.occlusion); this.pass(this.p.smooth, w, h); }
   // the surroundings of the car: the six sides of a cube, all in one picture
   mirrors(cars, eye) { const { gl, track: T } = this, own = cars.find(c => c.own), ax = own ? own.at[0] + eye[0] + own.up[0] * 0.6 : eye[0], ay = own ? own.at[1] + eye[1] + own.up[1] * 0.6 : eye[1], az = own ? own.at[2] + eye[2] + own.up[2] * 0.6 : eye[2], p = this.p.mirror, q = this.p.mirrorSky, mir = this._mir; mir.ax = ax; mir.ay = ay; mir.az = az; gl.bindFramebuffer(gl.FRAMEBUFFER, this.mirrorTo); this.plain(); gl.depthMask(true); gl.clearDepth(this.farthest); gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -291,6 +291,31 @@ export class Scene extends Renderer {
     glass.sort((a, b) => zs[a.q + 8] - zs[b.q + 8] || a.q - b.q); this.lists3 = L3; }
   // compacts and uploads only the stream vertices and indices that stream() or cast() will actually draw
   upload(pic) { const { gl } = this, { recs: R, idx: I, corners: C } = pic, L = this.lists3;
+    // sort opaque stream records by render state so raw draws merge contiguously in Ib and rounded body draws stay grouped per car for cast() and stream()
+    if (L.solid.length > 1) {
+      const solid = L.solid, hasW = !!this.wheels;
+      for (let i = 0, len = solid.length; i < len; i++) {
+        const rec = solid[i], q = rec.q, Rr = rec.own ?? R, pcw = Rr[q], isp = Rr[q + 1], tsp = Rr[q + 2], tcw = Rr[q + 3], tex = pcw >>> 3 & 1;
+        const c = rec.c, t = rec.t, holes = t === 4 ? 1 : 0, cu = isp >>> 27 & 3, geo = Rr[q + 10] >>> 24;
+        const m0 = c === 0 && t === 0 ? 0 : tex, mode = m0 | (tsp >>> 6 & 3) << 1 | (tsp >>> 20 & 1) << 3 | (tsp >>> 19 & 1) << 4;
+        const flat = pcw >>> 1 & 1 ^ 1, base = geo === 1 || geo === 3 || geo === 4 ? Rr[q + 9] : 0;
+        const id = hasW && c < 2 ? Rr[q + 11] : 0, body = rec.body;
+        if (body) {
+          rec._k0 = (holes << 28) | (1 << 27);
+          rec._k1 = Rr[q + 11];
+          rec._k2 = body.k < 0 ? body.m.extra[0] : body.m.levels[body.level][body.k][0];
+          rec._k3 = rec._k4 = rec._k5 = 0;
+        } else {
+          rec._k0 = (holes << 28) | (c << 22) | (cu << 20) | (mode << 15) | (flat << 14);
+          rec._k1 = tex ? tcw * 64 + (tsp & 63) : -1;
+          rec._k2 = id;
+          rec._k3 = base;
+          rec._k4 = q;
+          rec._k5 = 0;
+        }
+      }
+      solid.sort((a, b) => (a._k0 - b._k0) || (a._k1 - b._k1) || (a._k2 - b._k2) || (a._k3 - b._k3) || (a._k4 - b._k4));
+    }
     if (C.length >> 3 > this._stStamp.length) { this._stStamp = new Uint32Array(C.length >> 3); this._stMap = new Uint32Array(C.length >> 3); }
     const stamp = this._stStamp, map = this._stMap; let gen = ++this._stGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this._stGen = 1; }
     let nv = 0, ni = 0, V = this._stV, Ib = this._stI;
