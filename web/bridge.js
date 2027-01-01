@@ -3,6 +3,25 @@
 import { roadWeather } from './weather.js';
 import { Climate } from './climate.js';
 import { HEAP } from './engine.js';
+import { FIELDS } from './simfields.js';
+
+const fOff = (name, field) => FIELDS[name].fields.find(f => f[0] === field)[1];
+const CF = {
+  pos: fOff('SimCarState', 'pos'), q: fOff('SimCarState', 'q'), vel: fOff('SimCarState', 'vel'), omega: fOff('SimCarState', 'omega'),
+  speed_own: fOff('SimCarState', 'speed_own'), speed: fOff('SimCarState', 'speed'), rpm: fOff('SimCarState', 'rpm'), rpm_max: fOff('SimCarState', 'rpm_max'),
+  gear: fOff('SimCarState', 'gear'), throttle: fOff('SimCarState', 'throttle'), fuel: fOff('SimCarState', 'fuel'), fuel_max: fOff('SimCarState', 'fuel_max'),
+  limiter: fOff('SimCarState', 'limiter'), shifting: fOff('SimCarState', 'shifting'), stalled: fOff('SimCarState', 'stalled'), hit: fOff('SimCarState', 'hit'),
+  wheel: fOff('SimCarState', 'wheel'), wheelSize: FIELDS.SimWheelState.size,
+};
+const WF = {
+  contact: fOff('SimWheelState', 'contact'), normal: fOff('SimWheelState', 'normal'), travel: fOff('SimWheelState', 'travel'),
+  steer: fOff('SimWheelState', 'steer'), camber: fOff('SimWheelState', 'camber'), turned: fOff('SimWheelState', 'turned'), spin: fOff('SimWheelState', 'spin'),
+  load: fOff('SimWheelState', 'load'), slip_ratio: fOff('SimWheelState', 'slip_ratio'), slip_angle: fOff('SimWheelState', 'slip_angle'),
+  slip_speed: fOff('SimWheelState', 'slip_speed'), wear: fOff('SimWheelState', 'wear'), brake_temp: fOff('SimWheelState', 'brake_temp'),
+  brake_torque: fOff('SimWheelState', 'brake_torque'), surface: fOff('SimWheelState', 'surface'), touching: fOff('SimWheelState', 'touching'),
+};
+const IF = { mode: fOff('SimInput', 'mode'), brake: fOff('SimInput', 'brake') };
+const NF = { pos: fOff('SimCone', 'pos'), q: fOff('SimCone', 'q'), active: fOff('SimCone', 'active') };
 
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
 export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
@@ -107,38 +126,53 @@ export const slide = w => { const far = Math.hypot(Math.tan(w.slip_angle) / 0.11
 export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = null) {
   const nCones = conesMeta ? Math.min(conesMeta.length, sim.coneCount ? sim.coneCount() : 0, SIM_CONES) : 0;
   u32[off] = seq >>> 0; u32[off + 1] = tick >>> 0; u32[off + 2] = nCars >>> 0; u32[off + 3] = nCones >>> 0;
+  const cars = sim.cars, inputs = sim.inputs;
+  const cPos = CF.pos, cQ = CF.q, cVel = CF.vel, cOm = CF.omega, cSo = CF.speed_own, cSpd = CF.speed;
+  const cRpm = CF.rpm, cRpmM = CF.rpm_max, cGear = CF.gear, cThr = CF.throttle, cFuel = CF.fuel, cFuelM = CF.fuel_max;
+  const cLim = CF.limiter, cShf = CF.shifting, cStl = CF.stalled, cHit = CF.hit, cW = CF.wheel, wSz = CF.wheelSize;
+  const wCon = WF.contact, wNrm = WF.normal, wTrv = WF.travel, wStr = WF.steer, wCmb = WF.camber, wTrn = WF.turned, wSpn = WF.spin;
+  const wLd = WF.load, wSr = WF.slip_ratio, wSa = WF.slip_angle, wSs = WF.slip_speed, wWr = WF.wear, wBt = WF.brake_temp, wBq = WF.brake_torque, wSf = WF.surface, wTc = WF.touching;
+  const iMode = IF.mode, iBrk = IF.brake;
   for (let i = 0; i < nCars; i++) {
-    const c = sim.cars[i], inp = sim.inputs[i], b = off + SIM_HEAD + i * SIM_CAR_WORDS;
-    f32[b] = c.pos[0]; f32[b + 1] = c.pos[1]; f32[b + 2] = c.pos[2];
-    f32[b + 3] = c.q[0]; f32[b + 4] = c.q[1]; f32[b + 5] = c.q[2]; f32[b + 6] = c.q[3];
-    f32[b + 7] = c.vel[0]; f32[b + 8] = c.vel[1]; f32[b + 9] = c.vel[2];
-    f32[b + 10] = c.omega[0]; f32[b + 11] = c.omega[1]; f32[b + 12] = c.omega[2];
-    f32[b + 13] = c.speed_own[0]; f32[b + 14] = c.speed_own[1]; f32[b + 15] = c.speed;
-    f32[b + 16] = c.rpm; f32[b + 17] = c.rpm_max || 8000; f32[b + 18] = c.gear;
-    f32[b + 19] = c.throttle;
-    const brk = inp.mode === 3 ? (c.wheel[0].brake_torque + c.wheel[1].brake_torque > 200 ? 0.6 : 0) : inp.brake;
-    f32[b + 20] = brk;
-    f32[b + 21] = c.fuel; f32[b + 22] = c.fuel_max || 75;
-    const fl = (c.limiter > 0.5 ? 1 : 0) | (c.shifting > 0.2 ? 2 : 0) | (c.shifting < -0.2 ? 4 : 0) | (c.stalled > 0.5 ? 8 : 0);
-    u32[b + 23] = fl | (((meta[i].raceIdx ?? i) & 0xff) << 8);
-    u32[b + 24] = meta[i].carPtr >>> 0;
-    f32[b + 25] = c.hit;
+    const cn = cars[i].numbers, inpn = inputs[i].numbers, b = off + SIM_HEAD + i * SIM_CAR_WORDS;
+    f32[b] = cn[cPos]; f32[b + 1] = cn[cPos + 1]; f32[b + 2] = cn[cPos + 2];
+    f32[b + 3] = cn[cQ]; f32[b + 4] = cn[cQ + 1]; f32[b + 5] = cn[cQ + 2]; f32[b + 6] = cn[cQ + 3];
+    f32[b + 7] = cn[cVel]; f32[b + 8] = cn[cVel + 1]; f32[b + 9] = cn[cVel + 2];
+    f32[b + 10] = cn[cOm]; f32[b + 11] = cn[cOm + 1]; f32[b + 12] = cn[cOm + 2];
+    f32[b + 13] = cn[cSo]; f32[b + 14] = cn[cSo + 1]; f32[b + 15] = cn[cSpd];
+    f32[b + 16] = cn[cRpm]; f32[b + 17] = cn[cRpmM] || 8000; f32[b + 18] = cn[cGear];
+    f32[b + 19] = cn[cThr];
+    f32[b + 20] = inpn[iMode] === 3 ? (cn[cW + wBq] + cn[cW + wSz + wBq] > 200 ? 0.6 : 0) : inpn[iBrk];
+    f32[b + 21] = cn[cFuel]; f32[b + 22] = cn[cFuelM] || 75;
+    const shf = cn[cShf];
+    const fl = (cn[cLim] > 0.5 ? 1 : 0) | (shf > 0.2 ? 2 : 0) | (shf < -0.2 ? 4 : 0) | (cn[cStl] > 0.5 ? 8 : 0);
+    const mi = meta[i];
+    u32[b + 23] = fl | (((mi.raceIdx ?? i) & 0xff) << 8);
+    u32[b + 24] = mi.carPtr >>> 0;
+    f32[b + 25] = cn[cHit];
     for (let k = 0; k < 4; k++) {
-      const w = c.wheel[k], q = b + 26 + k * 15;
-      f32[q] = w.contact[0]; f32[q + 1] = w.contact[1]; f32[q + 2] = w.contact[2];
-      f32[q + 3] = w.normal[0]; f32[q + 4] = w.normal[1]; f32[q + 5] = w.normal[2];
-      f32[q + 6] = w.travel; f32[q + 7] = w.steer; f32[q + 8] = w.camber;
-      f32[q + 9] = w.turned; f32[q + 10] = w.spin; f32[q + 11] = slide(w);
-      f32[q + 12] = w.brake_temp;
-      u32[q + 13] = (Math.max(0, Math.min(9, Math.round(w.surface))) & 15) | (w.touching > 0.5 ? 16 : 0);
-      f32[q + 14] = w.wear;
+      const wo = cW + k * wSz, q = b + 26 + k * 15;
+      f32[q] = cn[wo + wCon]; f32[q + 1] = cn[wo + wCon + 1]; f32[q + 2] = cn[wo + wCon + 2];
+      f32[q + 3] = cn[wo + wNrm]; f32[q + 4] = cn[wo + wNrm + 1]; f32[q + 5] = cn[wo + wNrm + 2];
+      f32[q + 6] = cn[wo + wTrv]; f32[q + 7] = cn[wo + wStr]; f32[q + 8] = cn[wo + wCmb];
+      f32[q + 9] = cn[wo + wTrn]; f32[q + 10] = cn[wo + wSpn];
+      const sx = Math.tan(cn[wo + wSa]) / 0.115, sy = cn[wo + wSr] / 0.085, far = Math.hypot(sx, sy);
+      const load = cn[wo + wLd];
+      f32[q + 11] = (far < 1 ? far * far : 1) + cn[wo + wSs] * (far > 1.15 ? 1 - 1.15 / far : 0) * (load < 1500 ? load / 1500 : 1);
+      f32[q + 12] = cn[wo + wBt];
+      const sf = Math.round(cn[wo + wSf]);
+      u32[q + 13] = ((sf < 0 ? 0 : sf > 9 ? 9 : sf) & 15) | (cn[wo + wTc] > 0.5 ? 16 : 0);
+      f32[q + 14] = cn[wo + wWr];
     }
   }
-  for (let i = 0; i < nCones; i++) {
-    const cn = sim.coneStates[i], b = off + SIM_CONES_OFF + i * SIM_CONE_WORDS;
-    u32[b] = cn.active > 0.5 ? (conesMeta[i].rec >>> 0) : 0;
-    f32[b + 1] = cn.pos[0]; f32[b + 2] = cn.pos[1]; f32[b + 3] = cn.pos[2];
-    f32[b + 4] = cn.q[0]; f32[b + 5] = cn.q[1]; f32[b + 6] = cn.q[2]; f32[b + 7] = cn.q[3];
+  if (nCones > 0) {
+    const cStates = sim.coneStates, nPos = NF.pos, nQ = NF.q, nAct = NF.active;
+    for (let i = 0; i < nCones; i++) {
+      const cn = cStates[i].numbers, b = off + SIM_CONES_OFF + i * SIM_CONE_WORDS;
+      u32[b] = cn[nAct] > 0.5 ? (conesMeta[i].rec >>> 0) : 0;
+      f32[b + 1] = cn[nPos]; f32[b + 2] = cn[nPos + 1]; f32[b + 3] = cn[nPos + 2];
+      f32[b + 4] = cn[nQ]; f32[b + 5] = cn[nQ + 1]; f32[b + 6] = cn[nQ + 2]; f32[b + 7] = cn[nQ + 3];
+    }
   }
 }
 
@@ -320,7 +354,7 @@ export class Bridge {
     this._raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, pitMask: 0, finMask: 0, holdMask: 0 };
     this._stepOut = { slot: 0, seq: 0, tick: 0, paused: false };
     this._savedFuels = new Float32Array(SIM_CARS);
-    this.pitEvents = new Map(); this.pendingEvents = []; this.t0 = null; this.hands0 = null;
+    this.pitEvents = new Map(); this.pendingEvents = []; this._evPool = []; this.t0 = null; this.hands0 = null;
   }
 
   modelOf(e, carPtr) {
@@ -735,7 +769,13 @@ export class Bridge {
     const nEv = sim.eventCount();
     for (let k = 0; k < nEv; k++) {
       const ev = sim.events[k], slot = Math.round(ev.car);
-      if (slot >= 0 && slot < meta.length) this.pendingEvents.push({ slot, other: Math.round(ev.other), speed: ev.speed, push: ev.push, ax: ev.at[0], ay: ev.at[1], az: ev.at[2] });
+      if (slot >= 0 && slot < meta.length) {
+        const idx = this.pendingEvents.length;
+        const rec = this._evPool[idx] ?? (this._evPool[idx] = { slot: 0, other: 0, speed: 0, push: 0, ax: 0, ay: 0, az: 0 });
+        rec.slot = slot; rec.other = Math.round(ev.other); rec.speed = ev.speed; rec.push = ev.push;
+        rec.ax = ev.at[0]; rec.ay = ev.at[1]; rec.az = ev.at[2];
+        this.pendingEvents.push(rec);
+      }
     }
 
     const slot = ++this.seq % SIM_SLOTS;
