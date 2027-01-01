@@ -544,6 +544,8 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.gust_feel     = 0.0;
   st.aero_feel     = 1.0;
   st.wet_vis       = clamp(sim_weather.wet, 0.0, 1.0);
+  st.tyre_manage   = 0.0;
+  st.brk_manage    = 0.0;
   st.init = 1;
 }
 
@@ -721,6 +723,47 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       f64 alpha_g = (st.grip_raw < st.grip_est) ? alpha_drop : alpha_rise;
       st.grip_est = clamp(mix(st.grip_est, st.grip_raw, alpha_g), 0.16, 1.06);
     }
+  }
+
+  // 2b. Stint thermal & wear awareness (cool lap-1 tyres, hot/worn tyres, hot brakes, hot engine in wake)
+  f64 cold_lvl = 0.0, pickup_lvl = 0.0, eng_hot = 0.0;
+  if (realistic) {
+    f64 t_surf_sum = 0.0, t_core_sum = 0.0, t_surf_max = 0.0, t_core_max = 0.0;
+    f64 w_max = 0.0, g_max = 0.0, bl_max = 0.0, pu_max = 0.0, b_max = 0.0;
+    for (int w = 0; w < WHEELS; w++) {
+      t_surf_sum += c.wheel[w].tyre_surface;
+      t_core_sum += c.wheel[w].tyre_core;
+      t_surf_max = max(t_surf_max, c.wheel[w].tyre_surface);
+      t_core_max = max(t_core_max, c.wheel[w].tyre_core);
+      w_max  = max(w_max,  c.wheel[w].wear);
+      g_max  = max(g_max,  c.wheel[w].grain);
+      bl_max = max(bl_max, c.wheel[w].blister);
+      pu_max = max(pu_max, c.wheel[w].pickup);
+      b_max  = max(b_max,  c.wheel[w].brake_temp);
+    }
+    f64 t_surf_avg = 0.25 * t_surf_sum;
+    f64 t_core_avg = 0.25 * t_core_sum;
+    f64 t_warm = (st.wet_vis > 0.45) ? 44.0 : (st.wet_vis > 0.18 ? 58.0 : 72.0);
+    cold_lvl = clamp((t_warm - min(t_surf_avg, t_core_avg)) / 38.0, 0.0, 1.0);
+    if (c.laps < 0.85 && cold_lvl > 0.05) cold_lvl = clamp(cold_lvl * (1.0 + 0.30 * st.trait_tyre), 0.0, 1.0);
+    cold_lvl = clamp(cold_lvl + 0.55 * clamp(g_max - 0.05, 0.0, 1.0), 0.0, 1.0);
+    pickup_lvl = clamp(pu_max - 0.08, 0.0, 1.0);
+
+    f64 care_gain = mix(0.45, 1.15, st.trait_tyre);
+    f64 t_hot_lo = (st.wet_vis > 0.45) ? 62.0 : (st.wet_vis > 0.18 ? 82.0 : 104.0);
+    f64 t_hot = smooth(t_hot_lo, t_hot_lo + 26.0, t_surf_max) * 0.70
+              + smooth(t_hot_lo - 4.0, t_hot_lo + 16.0, t_core_max) * 0.55
+              + 0.80 * clamp(bl_max, 0.0, 1.0)
+              + 0.55 * smooth(0.35, 0.85, w_max);
+    f64 tm_tgt = clamp(t_hot * care_gain, 0.0, 1.0);
+    st.tyre_manage = mix(st.tyre_manage, tm_tgt, dt * 0.55);
+
+    f64 brk_hot_lo = (cp.k_df > 0.0018) ? 740.0 : 540.0; // carbon prototypes vs steel/iron GT discs
+    f64 bm_tgt = clamp(smooth(brk_hot_lo, brk_hot_lo + 115.0, b_max) * mix(0.55, 1.15, st.trait_tyre), 0.0, 1.0);
+    st.brk_manage = mix(st.brk_manage, bm_tgt, dt * 0.65);
+
+    // Engine coolant/oil heat (c.water / c.oil are 0 when model inactive, >103/121 C when hot in dirty air)
+    eng_hot = max(smooth(103.0, 114.0, c.water), smooth(121.0, 134.0, c.oil));
   }
 
   // 3. Stuck / spun detection & self-recovery (reverse gear + look before rejoining)
@@ -991,7 +1034,17 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       bool high_g_corner = (!slow_obstacle && (ay_demand > 0.48 * ay_avail || abs(kappa_now) > 0.012 || abs(k_up) > 0.016) && bl.s_loc > 6.0);
       if (wet_now > 0.25 && !slow_obstacle && (closing < 1.8 || ay_demand > 0.27 * ay_avail)) want_pass = false;
       if (!slow_obstacle && bl.s_loc > 18.0 && bl.s_loc < 48.0 && closing < 3.5 && ay_demand < 0.30 * ay_avail) {
-        desired_side = clamp(bl.oc_n, -passLimR, passLimL);
+        if (realistic && eng_hot > 0.15) {
+          // Engine running hot in dirty air: pull laterally into clean air to cool radiators!
+          f64 cool_L = bl.oc_n + bl.eff_w + 0.95;
+          f64 cool_R = bl.oc_n - bl.eff_w - 0.95;
+          bool okCL = !overlap_L && (cool_L <= passLimL);
+          bool okCR = !overlap_R && (cool_R >= -passLimR);
+          if (okCL && (!okCR || (passLimL - cool_L >= cool_R + passLimR))) desired_side = clamp(cool_L, -passLimR, passLimL);
+          else if (okCR) desired_side = clamp(cool_R, -passLimR, passLimL);
+        } else {
+          desired_side = clamp(bl.oc_n, -passLimR, passLimL);
+        }
       } else if (want_pass && !high_g_corner) {
         if (slow_obstacle && bl.s_loc < 145.0) emergency_evade = true;
         f64 pass_gap = bl.eff_w + (slow_obstacle ? 1.55 : 1.05);
@@ -1193,6 +1246,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   if (!catching && vx > 5.0) {
     f64 base_w = beta + (0.5 * f.wheelbase) * c.omega_own.z / vx;
     f64 max_a = (c.off_road >= 2.5) ? 0.28 : (realistic && understeering ? 0.19 : 0.24);
+    if (realistic && c.off_road < 1.5) max_a = min(max_a, 0.24 - 0.045 * max(cold_lvl, st.tyre_manage));
     f64 lo = (base_w - max_a) / lock_rad;
     f64 hi = (base_w + max_a) / lock_rad;
     steer_raw = clamp(steer_raw, max(-1.0, lo), min(1.0, hi));
@@ -1230,6 +1284,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (st.gust_feel > 0.02) {
       v_scale *= (1.0 - 0.028 * st.gust_feel * smooth(32.0, 58.0, v) * corner_urg);
     }
+    if (cold_lvl > 0.01) v_scale *= (1.0 - 0.055 * cold_lvl);
+    if (st.tyre_manage > 0.02) v_scale *= (1.0 - 0.022 * st.tyre_manage * corner_urg);
+    if (pickup_lvl > 0.01) v_scale *= (1.0 - 0.06 * pickup_lvl);
   }
   if (wet_now > 0) v_scale *= 1 - wet_now * (0.07 * c.draught + 0.045 * min(1.0, offline_m) + 0.06 * crowd * corner_urg);
 
@@ -1305,6 +1362,21 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     u_brk = clamp(u_ff + dec_short * 0.075, 0.0, 1.0);
   }
 
+  // Endurance thermal management: lift-and-coast before heavy braking zones when brakes or tyres are hot,
+  // and ease throttle on straights when engine coolant/oil is overheating behind traffic
+  if (realistic && u_brk < 0.05 && v > 34.0 && c.off_road < 0.5) {
+    f64 coast_need = max(st.brk_manage, 0.60 * st.tyre_manage);
+    if (coast_need > 0.06 && st.overtake_side == 0) {
+      f64 trig = mix(0.86, 0.64, coast_need) * (a_brk_eff + a_drag);
+      if (a_dec_look > trig) {
+        u_thr *= max(0.0, 1.0 - 1.4 * coast_need);
+      }
+    }
+    if (eng_hot > 0.18 && (c.draught > 0.12 || eng_hot > 0.45)) {
+      u_thr = min(u_thr, 1.0 - 0.38 * eng_hot);
+    }
+  }
+
   // Driver threshold braking modulation (NO ABS flag): ignore lightly-loaded inside wheels (<14% of total load)
   // so an unloaded inside tyre over a kerb never cuts braking, while protecting BOTH front and rear axles from lockup!
   if (u_brk > 0.03 && v > 3.0) {
@@ -1374,6 +1446,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     // During straight standing launch, allow peak Pacejka longitudinal slip (~0.15); everywhere else keep strict 0.095
     bool straight_launch = (st.launch_timer < 8.0 && abs(kappa_now) < 0.004 && abs(steer_cmd) < 0.25 && abs(c.accel.y) < 3.0 && c.off_road < 0.5);
     f64 slip_thr = straight_launch ? mix(0.125, 0.160, skill) : 0.095 - 0.023 * wet_now;
+    if (realistic && !straight_launch) slip_thr -= 0.016 * max(cold_lvl, st.tyre_manage);
     if (max_slip > slip_thr) {
       f64 slip_gain = straight_launch ? 4.2 : 5.5;
       f64 slip_cap = straight_launch ? 0.72 : 0.94;
@@ -1419,8 +1492,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     want_g = 1;
   } else if (st.shift_cd <= 0.0 && abs(c.shifting) < 0.1) {
     f64 v_up = (cur_g < max_g && f.up_speed[cur_g] > 2.0) ? f.up_speed[cur_g] : 1e9;
+    f64 up_scale = (realistic && eng_hot > 0.25) ? (1.0 - 0.07 * eng_hot) : 1.0;
     // Require actual road speed (never upshift on pure wheelspin in gravel/launch!)
-    if (cur_g < max_g && u_thr > 0.25 && v >= v_up * 0.80 && (v >= v_up * 0.992 || c.rpm >= 0.96 * c.rpm_max)) {
+    if (cur_g < max_g && u_thr > 0.25 && v >= v_up * 0.80 && (v >= v_up * 0.992 * up_scale || c.rpm >= 0.96 * up_scale * c.rpm_max)) {
       want_g = cur_g + 1;
     } else if (cur_g > 1) {
       f64 v_dn_ref = (f.up_speed[cur_g - 1] > 2.0) ? f.up_speed[cur_g - 1] : 1e9;
