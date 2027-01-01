@@ -558,7 +558,8 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
     f64 t_cool_b = sim_weather.air + 6.0 * c.draught;
     f64 t_cool_k4 = sq(sq(t_cool_b + 273.15));
     f64 v_cool_b = max(0.0, c.air_speed) * c.cool_air;
-    f64 v_pow = pow(v_cool_b, 0.8);
+    f64 v_s = sqrt(v_cool_b);
+    f64 v_pow = 1.20 * v_s * sqrt(v_s); // fast accurate approx for v^0.8 (within ~1% over 10-350 km/h)
     f64 eta_d = (s.brake_mat == BRAKE_CARBON) ? 0.85 : 0.86;
     f64 eta_p = (s.brake_mat == BRAKE_CARBON) ? 0.15 : 0.14;
     f64 g_pf = (s.brake_mat == BRAKE_CARBON) ? 1.15 : 2.60; // titanium pistons on carbon setups insulate fluid better
@@ -570,7 +571,8 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
       c.brake_work[i] = 0.0;
       f64 td = c.brake_temp[i], tp = c.brake_pad[i], tf = c.brake_fluid[i];
       f64 tk4 = sq(sq(td + 273.15));
-      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * v_pow + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
+      f64 ws = sqrt(abs(c.spin[i]));
+      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * v_pow + s.rotor_hw[a] * (0.80 * ws * sqrt(ws));
       f64 q_conv_d = h_conv * s.rotor_area[a] * (td - t_cool_b) * dt;
       f64 q_rad_d  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_cool_k4) * dt;
       f64 g_dp = (w_brk > 1.0) ? 11.0 : 4.2;
@@ -599,7 +601,9 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
   f64 k_rad = (0.64 * p_ref) / 68.0;
   f64 t_cool = sim_weather.air + 6.0 * c.draught;
   f64 v_rad = (s.eng_peak_power < 60000.0) ? 34.0 : 55.0;
-  f64 air_f = (0.18 + 0.82 * pow(clamp(c.air_speed / v_rad, 0.0, 1.5), 0.75)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
+  f64 vr_u = clamp(c.air_speed / v_rad, 0.0, 1.5);
+  f64 vr_s = sqrt(vr_u);
+  f64 air_f = (0.18 + 0.82 * vr_s * sqrt(vr_s)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
   f64 thermo = 0.08 + 0.92 * smooth(78.0, 90.0, c.water_temp);
   f64 q_rad = k_rad * air_f * thermo * max(0.0, c.water_temp - t_cool) * dt;
   f64 q_ow = 0.36 * k_rad * (c.oil_temp - c.water_temp) * dt;

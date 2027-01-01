@@ -239,6 +239,7 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int
 
       if (max(spd[i], vj) < 15.0) continue;
       V3 dp = cars[i].pos - cars[j].pos;
+      if (abs(dp.x) + abs(dp.y) > 105.0) continue;
       const CarSpec &sj = defs[j].spec;
       f64 len_j = sj.box_max.x - sj.box_min.x;
       f64 wid_j = sj.box_max.y - sj.box_min.y;
@@ -268,7 +269,7 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int
           f64 qa = qi * si.aero_area;
           f64 uy = dy_s / sy;
           // Edge shear pulls mildly toward wake core; 3.8 + 6.3 Hz vortex buffeting shakes nose & heave
-          f64 cy_shear = -0.065 * eta * uy * exp(-0.5 * uy * uy);
+          f64 cy_shear = -0.065 * eta * uy * gf;
           SinCos2 sc = sincos2(wasm_f64x2_make(24.0 * tb + 0.18 * dx + i * 1.7 + j * 2.9, 39.5 * tb - 0.11 * dx + i * 3.1));
           f64 buf_y = (0.65 * wasm_f64x2_extract_lane(sc.s, 0) + 0.35 * wasm_f64x2_extract_lane(sc.s, 1)) * 0.032 * eta * gf;
           f64 buf_z = (0.60 * wasm_f64x2_extract_lane(sc.c, 0) + 0.40 * wasm_f64x2_extract_lane(sc.c, 1)) * 0.045 * eta * gf;
@@ -276,14 +277,15 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int
           wfy += sgn_y * fy_j;
           wmz += sgn_y * qa * len_i * (0.18 * buf_y + 0.06 * cy_shear);
           wfz += qa * buf_z;
-          wvy += sgn_y * vj * (0.05 * eta * uy * exp(-0.5 * uy * uy) - 0.03 * buf_y);
+          wvy += sgn_y * vj * (0.05 * eta * uy * gf - 0.03 * buf_y);
         }
       }
 
       // B. Side-by-side passing wave (Noger et al. 2005): outward bow wave at nose/tail, inward Venturi suction alongside
       if (abs(dx_rel) < 1.6 * len_j && dy > 0.45 * wid_j && dy < 4.5 && max(spd[i], vj) > 25.0) {
         f64 sx = dx_rel / max(0.5 * len_j, 1.5);
-        f64 f_dip = (2.4 * sx * sx - 1.0) * exp(-0.80 * sx * sx);
+        f64 ex = exp(-0.80 * sx * sx);
+        f64 f_dip = (2.4 * sx * sx - 1.0) * ex;
         f64 gap = max(0.35, dy - 0.5 * (wid_j + wid_i));
         f64 prox = 1.0 / sq(1.0 + gap / 0.95);
         f64 size_j = clamp((sj.aero_area * len_j) / 9.0, 0.35, 1.8);
@@ -291,7 +293,7 @@ void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int
         f64 qp = 0.5 * sim_weather.density * vp * vp * si.aero_area;
         f64 out_sgn = dy_s >= 0.0 ? 1.0 : -1.0;
         f64 fy_pass = out_sgn * 0.19 * f_dip * prox * size_j * qp;
-        f64 mz_pass = -out_sgn * 0.045 * sx * exp(-0.80 * sx * sx) * prox * size_j * qp * len_i;
+        f64 mz_pass = -out_sgn * 0.045 * sx * ex * prox * size_j * qp * len_i;
         wfy += sgn_y * fy_pass;
         wmz += sgn_y * mz_pass;
         wvy -= sgn_y * out_sgn * 0.10 * f_dip * prox * size_j * vp;
@@ -355,9 +357,8 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     f64 gam = ax.camber0 + ax.camber1 * z + ax.camber2 * z * z;
     f64 toe = ax.toe0 + ax.toe1 * z;
     if (sim_weather.style == 0.0) {
-      // Elasto-kinematic link compliance (filtered tyre forces prevent high-frequency feedback)
-      gam += clamp(-side * ax.comp_camber_fy * c.comp_fy[i], -0.035, 0.035);
-      toe += clamp(-side * ax.comp_toe_fy * c.comp_fy[i] + ax.comp_toe_fx * (-c.comp_fx[i]), -0.015, 0.015);
+      gam += c.comp_dgam[i];
+      toe += c.comp_dtoe[i];
     }
     f64 st_cmd = (i == 0) ? steer_fl : (i == 1) ? steer_fr : 0.0;
     f64 delta = st_cmd - side * toe;
@@ -386,7 +387,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     SimWheelIn win;
     win.hub = c.pos + r_hub_w;
     win.vel = c.vel + cross(c.omega, r_hub_w) + out(m, v_susp_b);
-    win.axis = unit(out(m, left_local));
+    win.axis = (sim_weather.style > 0.0) ? unit(out(m, left_local)) : out(m, left_local);
     win.spin = c.spin[i];
     win.turned = c.turned[i];
     win.yaw_rate = om_b.z + (a == 0 ? c.steer_vel : 0.0);
@@ -533,10 +534,19 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   c.air_speed = max(0.0, v_air_b.x - c.wake_vx_def);
   c.air_side = v_air_b.y + c.wake_vy_def;
   if (V > 0.2) {
-    f64 beta = atan2(-v_air_b.y, max(abs(v_air_b.x), 0.5));
-    const SinCos2 scb = sincos2(wasm_f64x2_make(beta, 2.0 * beta));
-    f64 sin_b2 = sq(wasm_f64x2_extract_lane(scb.s, 0));
-    f64 sin_2b = wasm_f64x2_extract_lane(scb.s, 1);
+    f64 sin_b2, sin_2b;
+    if (sim_weather.style > 0.0) {
+      f64 beta = atan2(-v_air_b.y, max(abs(v_air_b.x), 0.5));
+      const SinCos2 scb = sincos2(wasm_f64x2_make(beta, 2.0 * beta));
+      sin_b2 = sq(wasm_f64x2_extract_lane(scb.s, 0));
+      sin_2b = wasm_f64x2_extract_lane(scb.s, 1);
+    } else {
+      // Exact algebraic identities for beta = atan2(ay, ax): sin^2(beta) = ay^2/(ax^2+ay^2), sin(2*beta) = 2*ax*ay/(ax^2+ay^2)
+      f64 ax_a = max(abs(v_air_b.x), 0.5), ay_a = -v_air_b.y;
+      f64 inv_r2 = 1.0 / (ax_a * ax_a + ay_a * ay_a);
+      sin_b2 = (ay_a * ay_a) * inv_r2;
+      sin_2b = (2.0 * ax_a * ay_a) * inv_r2;
+    }
     f64 sin_phi2 = sq(clamp(m.y.z, -1.0, 1.0));
     f64 df_att = max(0.2, 1.0 - s.aero_yaw_df_loss * sin_b2 - s.aero_roll_df_loss * sin_phi2);
 
@@ -666,9 +676,14 @@ void car_slow(const CarSpec &s, CarState &c, f64 dt) {
   M3 m = axes(c.q);
   f64 alpha = dt / (0.025 + 0.5 * dt);
   for (int i = 0; i < WHEELS; i++) {
+    int a = i >> 1;
+    const AxleSpec &ax = s.axle[a];
+    f64 side = (i & 1) ? -1.0 : 1.0;
     V3 fb = in(m, c.wout[i].force);
     c.comp_fx[i] += (fb.x - c.comp_fx[i]) * alpha;
     c.comp_fy[i] += (fb.y - c.comp_fy[i]) * alpha;
+    c.comp_dgam[i] = clamp(-side * ax.comp_camber_fy * c.comp_fy[i], -0.035, 0.035);
+    c.comp_dtoe[i] = clamp(-side * ax.comp_toe_fy * c.comp_fy[i] + ax.comp_toe_fx * (-c.comp_fx[i]), -0.015, 0.015);
   }
 
   // Baffled FIA FT3 fuel-cell slosh (Abramson / Dodge damped oscillator: wn=8 rad/s, zeta=0.40)

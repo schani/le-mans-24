@@ -117,6 +117,7 @@ struct CarState {
   f64 spin[WHEELS], turned[WHEELS];
   f64 steer[WHEELS], camber[WHEELS];
   f64 comp_fx[WHEELS], comp_fy[WHEELS]; // filtered tyre forces for link compliance [N]
+  f64 comp_dgam[WHEELS], comp_dtoe[WHEELS]; // precomputed 120 Hz link compliance camber/toe offsets [rad]
   f64 chassis_twist;     // front-relative-to-rear body torsional twist [rad]
   f64 steer_avg, steer_vel, steer_wheel, steer_torque;
 
