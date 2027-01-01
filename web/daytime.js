@@ -22,7 +22,7 @@ const vector = (a, h) => [cos(a) * cos(h), sin(h), sin(a) * cos(h)];
 // The menu uses the game's longer June day at Le Mans. During the race
 // the painter takes both directions straight from the game there.
 function mans(t) {
-  const arc = [[0,-136],[1.5,-90],[3,-49],[5,-8.14],[5.5,-0.29],[6,6.95],[7.5,26.27],[10,54.02],[11.5,69.43],[13.5,90],[17,124.78],[20,158.43],[21,171.46],[21.5,178.59],[22,186.29],[23,203.95],[24,224]];
+  const arc = [[0,-134.065],[1.5,-90],[3,-49],[5,-8.14],[5.5,-0.29],[6,6.95],[7.5,26.27],[10,54.02],[11.5,69.43],[13.5,90],[17,124.78],[20,158.43],[21,171.46],[21.5,178.59],[22,186.29],[23,203.95],[24,225.935]];
   let i = 1; while (t > arc[i][0]) i++;
   const [a, h] = arc[i - 1], [b, k] = arc[i];
   return vector(45 * rad, (h + (k - h) * (t - a) / (b - a)) * rad);
@@ -34,11 +34,11 @@ export function sunOf(track, seconds = usual(track)) {
   const a = at(t), b = at(start), north = aim * rad - bearing(b);
   const sun = site === races.lemans ? mans(t) : vector(north + bearing(a), height(a) + (high * rad - height(b)) * (1 + cos(a - b)) / 2);
   // A nearly full moon, a little higher than the antisolar point.
-  const moon = vector(atan2(-sun[2], -sun[0]) + 0.13, 0.095 - asin(sun[1]) * 0.9);
+  const moon = site === races.lemans ? vector((47.6 + t * 15 + 4 * sin(t * 15 * rad) ** 2) * rad, (4.4 + 17.4 * cos((t - 5.25) * 15 * rad)) * rad) : vector(atan2(-sun[2], -sun[0]) + 0.13, 0.095 - asin(sun[1]) * 0.9);
   const y = sun[1], warm = clamp(1 - y * 3.5), night = clamp((0.02 - y) / 0.14);
   return { sun, moon, night, colour: [1, 0.97 - warm * 0.46, 0.84 - warm * 0.67], morning: sin(a) < 0 };
 }
-export function called(track, seconds) {
-  const { sun, morning } = sunOf(track, seconds), h = asin(sun[1]) / rad;
-  return h < -8 ? 'Night' : h < -1 ? morning ? 'Dawn' : 'Dusk' : h < 3 ? morning ? 'Sunrise' : 'Sunset' : h < 12 ? 'Golden hour' : h > 52 ? 'Midday' : morning ? 'Morning' : 'Afternoon';
+export function called(track, seconds = usual(track)) {
+  const { sun, morning } = sunOf(track, seconds), h = asin(sun[1]) / rad, noon = race(track)[2];
+  return h < -8 ? 'Night' : h < -1 ? morning ? 'Dawn' : 'Dusk' : h < 3 ? morning ? 'Sunrise' : 'Sunset' : h < 12 ? 'Golden hour' : Math.abs(seconds / 3600 - noon) <= 1.5 ? 'Midday' : morning ? 'Morning' : 'Afternoon';
 }
