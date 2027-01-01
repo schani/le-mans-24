@@ -45,14 +45,14 @@ static inline SinCos2 sincos2(v128_t x) {
   c = wasm_f64x2_add(wasm_f64x2_const_splat(4.1666666666666667e-2), wasm_f64x2_mul(q, c));
   c = wasm_f64x2_add(wasm_f64x2_const_splat(-0.5), wasm_f64x2_mul(q, c));
   c = wasm_f64x2_add(wasm_f64x2_const_splat(1.0), wasm_f64x2_mul(q, c));
-  const v128_t quad = wasm_f64x2_sub(n, wasm_f64x2_mul(wasm_f64x2_floor(wasm_f64x2_mul(n, wasm_f64x2_const_splat(0.25))), wasm_f64x2_const_splat(4.0)));
-  const v128_t swap = wasm_v128_or(wasm_f64x2_eq(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_eq(quad, wasm_f64x2_const_splat(3.0)));
+  const v128_t q64 = wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n));
+  const v128_t swap = wasm_i64x2_shr(wasm_i64x2_shl(q64, 63), 63);
   const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
-  const v128_t neg_s = wasm_f64x2_ge(quad, wasm_f64x2_const_splat(2.0));
-  const v128_t neg_c = wasm_v128_and(wasm_f64x2_ge(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_le(quad, wasm_f64x2_const_splat(2.0)));
+  const v128_t neg_s = wasm_v128_and(wasm_i64x2_shl(q64, 62), sign_bit);
+  const v128_t neg_c = wasm_i64x2_shl(wasm_v128_xor(q64, wasm_i64x2_shr(q64, 1)), 63);
   return {
-    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), wasm_v128_and(neg_s, sign_bit)),
-    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), wasm_v128_and(neg_c, sign_bit))
+    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), neg_s),
+    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), neg_c)
   };
 }
 static inline v128_t atan2_x2(v128_t x) {
@@ -61,16 +61,20 @@ static inline v128_t atan2_x2(v128_t x) {
   x = wasm_v128_bitselect(wasm_f64x2_neg(x), x, minus);
   const v128_t one = wasm_f64x2_const_splat(1.0);
   const v128_t big = wasm_f64x2_gt(x, one);
-  x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
+  const bool any_big = wasm_v128_any_true(big);
+  if (any_big) x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
   const v128_t far = wasm_f64x2_gt(x, wasm_f64x2_const_splat(0.2679491924311227));
-  const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
-  x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  const bool any_far = wasm_v128_any_true(far);
+  if (any_far) {
+    const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
+    x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  }
   const v128_t q = wasm_f64x2_mul(x, x);
   v128_t a = wasm_f64x2_const_splat(0.0);
   for (int k = 23; k > 0; k -= 2) a = wasm_f64x2_sub(wasm_f64x2_splat(1.0 / k), wasm_f64x2_mul(q, a));
   a = wasm_f64x2_mul(a, x);
-  a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
-  a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
+  if (any_far) a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
+  if (any_big) a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
   return wasm_v128_xor(a, wasm_v128_and(minus, sign_bit));
 }
 static inline v128_t exp_x2(v128_t x) {
@@ -83,9 +87,7 @@ static inline v128_t exp_x2(v128_t x) {
   const v128_t one = wasm_f64x2_const_splat(1.0);
   v128_t a = one;
   for (int k = 13; k > 0; k--) a = wasm_f64x2_add(one, wasm_f64x2_mul(wasm_f64x2_div(r, wasm_f64x2_splat((f64)k)), a));
-  const int64_t n0 = (int64_t)(int)wasm_f64x2_extract_lane(n, 0);
-  const int64_t n1 = (int64_t)(int)wasm_f64x2_extract_lane(n, 1);
-  const v128_t p2 = wasm_i64x2_make((n0 + 1023) << 52, (n1 + 1023) << 52);
+  const v128_t p2 = wasm_i64x2_shl(wasm_i64x2_add(wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n)), wasm_i64x2_const_splat(1023)), 52);
   return wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), wasm_f64x2_mul(a, p2), under);
 }
 // vectors
