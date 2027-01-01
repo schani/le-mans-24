@@ -336,6 +336,13 @@ static inline f64 trait_hash(int slot, int salt) {
   return slot_hash(slot + 17, salt ^ 0x51A7);
 }
 
+static inline f64 rand_u01(uint32_t &s) {
+  uint32_t x = s ? s : 0x9E3779B9u;
+  x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+  s = x;
+  return (f64)(x & 0xFFFFFFu) * (1.0 / 16777216.0);
+}
+
 } // namespace
 
 void sim_driver_track() {
@@ -546,6 +553,13 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.wet_vis       = clamp(sim_weather.wet, 0.0, 1.0);
   st.tyre_manage   = 0.0;
   st.brk_manage    = 0.0;
+  st.rng           = 0x9E3779B9u ^ ((uint32_t)(slot + 1) * 0x85EBCA6Bu);
+  st.mistake_kind  = 0;
+  st.mistake_timer = 0.0;
+  st.mistake_dur   = 0.0;
+  st.mistake_cd    = 3.0;
+  st.mistake_mag   = 0.0;
+  st.pressure      = 0.0;
   st.init = 1;
 }
 
@@ -573,14 +587,21 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   const SimCarState &c = cars[slot];
   const SimCarFacts &f = cp.f;
   const f64 dt = STEP;
+  const bool realistic = (sim_weather.style <= 0.0);
   st.tick++;
   st.launch_timer += dt;
   if (st.shift_cd > 0.0) st.shift_cd = max(0.0, st.shift_cd - dt);
   if (st.overtake_timer > 0.0) st.overtake_timer = max(0.0, st.overtake_timer - dt);
   if (st.look_clear_timer > 0.0) st.look_clear_timer = max(0.0, st.look_clear_timer - dt);
+  if (realistic) {
+    if (st.mistake_cd > 0.0) st.mistake_cd = max(0.0, st.mistake_cd - dt);
+    if (st.mistake_timer > 0.0) {
+      st.mistake_timer = max(0.0, st.mistake_timer - dt);
+      if (st.mistake_timer <= 0.0) st.mistake_kind = 0;
+    }
+  }
 
   const f64 skill = clamp(inputs[slot].skill, 0.0, 1.0);
-  const bool realistic = (sim_weather.style <= 0.0);
   const f64 v = c.speed;
   const f64 vx = c.speed_own.x;
   const f64 vy = c.speed_own.y;
@@ -727,7 +748,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   }
 
   // 2b. Stint thermal & wear awareness (cool lap-1 tyres, hot/worn tyres, hot brakes, hot engine in wake)
-  f64 cold_lvl = 0.0, pickup_lvl = 0.0, eng_hot = 0.0;
+  f64 cold_lvl = 0.0, pickup_lvl = 0.0, eng_hot = 0.0, tyre_stress = 0.0;
   if (realistic) {
     f64 t_surf_sum = 0.0, t_core_sum = 0.0, t_surf_max = 0.0, t_core_max = 0.0;
     f64 w_max = 0.0, g_max = 0.0, bl_max = 0.0, pu_max = 0.0, b_max = 0.0;
@@ -758,6 +779,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
               + 0.55 * smooth(0.35, 0.85, w_max);
     f64 tm_tgt = clamp(t_hot * care_gain, 0.0, 1.0);
     st.tyre_manage = mix(st.tyre_manage, tm_tgt, dt * 0.55);
+    tyre_stress = clamp(smooth(0.28, 0.85, w_max) + 0.75 * st.tyre_manage, 0.0, 1.0);
 
     f64 brk_hot_lo = (cp.k_df > 0.0018) ? 740.0 : 540.0; // carbon prototypes vs steel/iron GT discs
     f64 bm_tgt = clamp(smooth(brk_hot_lo, brk_hot_lo + 115.0, b_max) * mix(0.55, 1.15, st.trait_tyre), 0.0, 1.0);
@@ -864,6 +886,10 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 crowd = 0;
   f64 desired_side = 0.0;
   bool emergency_evade = false;
+  bool overlap_any = false;
+  f64 ahead_in_lane = 1e9;
+  f64 behind_close = 1e9;
+  f64 press_inst = 0.0;
 
   if (abs(inputs[slot].side) > 1e-4) {
     // External commanded lateral offset overrides tactical offset (relative to disc line -> convert to racing line)
@@ -1047,10 +1073,18 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
           closest_block_ds = s_loc;
           blocker_k = n_near;
         }
+        if (abs(n_rel) < eff_w + 0.90) ahead_in_lane = min(ahead_in_lane, s_loc);
       }
+      if (realistic && s_loc < -1.0 && s_loc > -22.0 && abs(n_rel) < 4.5) {
+        behind_close = min(behind_close, -s_loc);
+        press_inst = max(press_inst, smooth(22.0, 5.0, -s_loc));
+      }
+      if (realistic && abs(s_loc) < 8.0 && abs(n_rel) < 4.5) press_inst = max(press_inst, 0.85);
       if (wet_now > 0 && s_loc > -8 && s_loc < 38) crowd = max(crowd, smooth(38, 6, s_loc));
       n_near++;
     }
+    overlap_any = (overlap_L || overlap_R);
+    if (realistic) st.pressure = mix(st.pressure, press_inst, dt * (press_inst > st.pressure ? 1.2 : 0.4));
 
     // Slight corner-speed prudence when running genuinely side-by-side into a high-g bend
     f64 ay_now_est = abs(kappa_now) * v * v;
@@ -1144,6 +1178,19 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     // Apply side-by-side safety clamps
     if (clampR <= clampL) desired_side = clamp(desired_side, clampR, clampL);
     else desired_side = clamp(0.5 * (clampL + clampR), -passLimR, passLimL);
+
+    // Mistake type 3 (run wide): smooth outward excursion toward outer kerb, suppressed if a car is alongside
+    if (realistic && st.mistake_kind == 3 && st.mistake_dur > 0.05) {
+      if (overlap_any || c.off_road >= 0.5) {
+        st.mistake_kind = 0; st.mistake_timer = 0.0;
+      } else {
+        f64 frac = 1.0 - clamp(st.mistake_timer / st.mistake_dur, 0.0, 1.0);
+        f64 bump = 4.0 * frac * (1.0 - frac); // smooth arch 0 -> 1 -> 0
+        f64 safeML = max(0.0, passLimL - 0.12), safeMR = max(0.0, passLimR - 0.12);
+        desired_side = clamp(desired_side + st.mistake_mag * bump, -safeMR, safeML);
+        if (clampR <= clampL) desired_side = clamp(desired_side, clampR, clampL);
+      }
+    }
 
     if (wet_now > 0.25 && (!emergency_evade || realistic)) desired_side = clamp(desired_side, -passLimR, passLimL);
 
@@ -1429,6 +1476,73 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
   }
 
+  // Human mistake trigger (realistic mode only; rare at skill 1, clearly visible at skill 0.6;
+  // more likely under pressure, on tired tyres, or when wet grip surprises them; strict traffic safety guards)
+  f64 err_rate = 0.0;
+  if (realistic) {
+    f64 skill_inv = 1.0 - skill;
+    f64 steady_m = 1.35 - 0.75 * st.trait_steady;
+    f64 base_err = (0.014 + 0.25 * skill_inv + 1.35 * skill_inv * skill_inv) * steady_m;
+    f64 rain_surp = clamp(max(0.0, st.grip_est - st.grip_raw) * 4.5 + 0.35 * wet_now * (1.0 - st.trait_rain), 0.0, 1.0);
+    err_rate = base_err * (1.0 + 1.1 * st.pressure + 0.85 * tyre_stress + 0.80 * rain_surp);
+
+    if (st.mistake_kind == 0 && st.mistake_cd <= 0.0 && ((st.tick + slot) & 7) == 0
+        && c.off_road < 0.5 && st.launch_timer > 7.0 && v > 16.0 && inputs[slot].speed_limit < 0.1
+        && wet_now < 0.65 && abs(inputs[slot].side) < 1e-4) {
+      f64 r_roll = rand_u01(st.rng);
+      // 1. Brake too late (4..10 m deep into a braking zone, never when a car is ahead in our lane!)
+      if (ahead_in_lane > 55.0 && st.brk_prev < 0.12 && v > 28.0
+          && a_dec_look > 0.68 * (a_brk_eff + a_drag)) {
+        if (r_roll < err_rate * 0.45) {
+          st.mistake_kind = 1;
+          st.mistake_dur = st.mistake_timer = mix(0.16, 0.07, skill);
+          st.mistake_mag = 1.0;
+          st.mistake_cd = mix(4.5, 16.0, skill);
+        }
+      }
+      // 2. Lock a wheel briefly under heavy braking (visible puff of smoke, then catch/unlock)
+      else if (ahead_in_lane > 38.0 && u_brk > 0.30 && v > 20.0 && abs(c.accel.y) < 5.0
+               && min(clrL - ey - half_w, clrR + ey - half_w) > 1.0) {
+        if (r_roll < err_rate * 0.35) {
+          st.mistake_kind = 2;
+          st.mistake_dur = st.mistake_timer = mix(0.32, 0.16, skill);
+          st.mistake_mag = mix(0.34, 0.18, skill);
+          st.mistake_cd = mix(4.5, 15.0, skill);
+        }
+      }
+      // 3. Run wide onto the outer kerb / slight exit bobble (never into an overlapping car or off the kerb!)
+      else if (!overlap_any && abs(kappa_now) > 0.006 && v > 18.0 && u_brk < 0.25) {
+        f64 out_sgn = (kappa_now >= 0.0) ? -1.0 : +1.0;
+        f64 out_room = (out_sgn > 0.0) ? max(0.0, passLimL - 0.18 - desired_side) : max(0.0, passLimR - 0.18 + desired_side);
+        if (out_room > 0.85 && r_roll < err_rate * 0.22) {
+          st.mistake_kind = 3;
+          st.mistake_dur = st.mistake_timer = mix(1.30, 0.72, skill);
+          st.mistake_mag = out_sgn * min(out_room - 0.28, mix(1.30, 0.65, skill));
+          st.mistake_cd = mix(5.0, 16.0, skill);
+        }
+      }
+    }
+
+    // Apply active braking/lockup mistakes (with immediate abort if traffic closes in or road edge nears!)
+    if (st.mistake_kind == 1) {
+      if (ahead_in_lane < 40.0 || c.off_road >= 0.5) {
+        st.mistake_kind = 0; st.mistake_timer = 0.0;
+      } else {
+        u_thr = 0.0;
+        u_brk *= 0.18;
+      }
+    } else if (st.mistake_kind == 2) {
+      if (ahead_in_lane < 28.0 || c.off_road >= 0.5 || min(clrL - ey - half_w, clrR + ey - half_w) < 0.75) {
+        st.mistake_kind = 0; st.mistake_timer = 0.0;
+      } else {
+        u_brk = min(1.0, u_brk + st.mistake_mag);
+      }
+    } else if (st.mistake_kind == 3 && st.mistake_timer > 0.65 * st.mistake_dur && wet_now < 0.15 && u_thr > 0.25) {
+      // Brief over-eager exit throttle blip before catching the resulting slide
+      u_thr = min(1.0, u_thr + mix(0.14, 0.06, skill));
+    }
+  }
+
   // Driver threshold braking modulation (NO ABS flag): ignore lightly-loaded inside wheels (<14% of total load)
   // so an unloaded inside tyre over a kerb never cuts braking, while protecting BOTH front and rear axles from lockup!
   if (u_brk > 0.03 && v > 3.0) {
@@ -1440,7 +1554,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         min_slip = min(min_slip, c.wheel[w].slip_ratio);
       }
     }
-    if (min_slip < -0.11) {
+    // During an active lockup mistake (first 70% of its brief window), human hasn't caught the lockup yet
+    bool lock_blind = (realistic && st.mistake_kind == 2 && st.mistake_timer > 0.30 * st.mistake_dur);
+    if (min_slip < -0.11 && !lock_blind) {
       // On a wet road even a fifth of the pedal keeps a wheel locked that has stopped: let go
       const f64 wet_foot = smooth(0.0, 0.3, wet_now);
       f64 cap_ease = 0.80 + 0.19 * wet_foot;
@@ -1569,8 +1685,18 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   }
 
   if (want_g != cur_g && st.shift_cd <= 0.0) {
-    st.gear_cmd = want_g;
-    st.shift_cd = 0.24;
+    // Mistake type 4: occasional missed shift / gate hesitation (costs ~0.2-0.3 s, never causes over-rev)
+    if (realistic && st.mistake_kind == 0 && st.mistake_cd <= 0.0 && st.launch_timer > 8.0
+        && cur_g >= 1 && v > 22.0 && u_brk < 0.35 && behind_close > 12.0 && wet_now < 0.65
+        && rand_u01(st.rng) < err_rate * 0.16) {
+      st.mistake_kind = 4;
+      st.mistake_dur = st.mistake_timer = mix(0.32, 0.18, skill);
+      st.mistake_mag = (f64)want_g;
+      st.mistake_cd = mix(7.0, 18.0, skill);
+    } else if (!realistic || st.mistake_kind != 4) {
+      st.gear_cmd = want_g;
+      st.shift_cd = 0.24;
+    }
   } else if (st.shift_cd <= 0.0 && abs(c.shifting) < 0.1) {
     st.gear_cmd = max(1, cur_g);
   }
@@ -1617,6 +1743,12 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     u_clutch = max(0.0, st.clutch_prev - 12.0 * dt);
   }
   st.clutch_prev = u_clutch;
+  if (realistic && st.mistake_kind == 4) {
+    // Missed gear gate: brief lift & clutch dip before slotting cleanly once mistake_timer expires
+    u_thr *= 0.18;
+    u_clutch = max(u_clutch, 0.85);
+    st.clutch_prev = u_clutch;
+  }
 
   out.throttle = clamp(u_thr, 0.0, 1.0);
   out.brake    = clamp(u_brk, 0.0, 1.0);

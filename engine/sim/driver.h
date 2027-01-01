@@ -45,4 +45,12 @@ struct SimDriverState {
   // Stint thermal/wear management (realistic mode)
   f64 tyre_manage;       // [0..1] tyre heat/wear/blister conservation level
   f64 brk_manage;        // [0..1] brake temperature lift-and-coast level
+  // Human mistakes & catches (realistic mode; deterministic PRNG inside SimWorld)
+  uint32_t rng;          // xorshift32 state
+  int mistake_kind;      // 0 none, 1 brake late, 2 lock wheel, 3 run wide, 4 miss gear
+  f64 mistake_timer;     // remaining time in active mistake [s]
+  f64 mistake_dur;       // initial duration of active mistake [s]
+  f64 mistake_cd;        // cooldown between mistakes [s]
+  f64 mistake_mag;       // intensity/offset of current mistake
+  f64 pressure;          // [0..1] rival battle pressure
 };
