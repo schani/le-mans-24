@@ -12,7 +12,7 @@ void main() {
   vec3 p = aAt.xyz - uEye.xyz, e = mat3(uView) * p; v = corner();
   vec2 r = v * aSize.xy;
   gl_Position = vec4((e.xy + r) * uProj.xy, 0.0, e.z);
-  vec3 c = (uSky.rgb * 0.84 + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x;
+  vec3 c = (uSky.rgb * 0.56 + uSunCol.rgb * (0.055 + 0.17 * pow(max(0.0, dot(normalize(p), uSun.xyz)), 6.0))) * uMisc.x;
   for (int i = 0; i < int(uLamps.x); i++) {
     vec4 l = uLamp[i*3]; vec3 d = p - l.xyz; float m = dot(d,d);
     float beam = smoothstep(0.85, 0.99, dot(d * inversesqrt(0.01 + m), uLamp[i*3+1].xyz));
@@ -29,7 +29,7 @@ void main() {
   float soft = clamp(0.45 + (z - detail.z) * detail.w, 0.0, 1.0);
   float n = texture(uNoise, v * 0.21 + detail.xy).r;
   float a = max(0.0, 1.0 - dot(v,v));
-  o = vec4(mist.rgb * (0.89 + 0.22 * n), mist.a * a * a * soft * (0.15 + 1.7 * n));
+  o = vec4(mist.rgb * (0.94 + 0.105 * n), mist.a * a * a * soft * (0.26 + 1.48 * n));
 }`;
 const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', 'uniform sampler2D uSpray, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = texture(uSpray, uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb);');
 const sat = x => Math.max(0, Math.min(1, x));
@@ -147,7 +147,7 @@ export class Air {
       }
     }
   }
-  drops(cam) {
+  drops() {
     const {gl,wx}=this.s, p=this.fall;
     if (wx.rain>0.001) {
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(p.p);
@@ -157,17 +157,17 @@ export class Air {
     const speed=sat(Math.hypot(...this.motion)/68), rate=0.49+speed*1.15, w=0.55+wx.rain*0.83;
     this.wall += (this.hit-this.wall)*(1-Math.exp(-this.dt*(this.hit>this.wall?16:2.7)));
     this.age += this.dt*rate;
-    const load=sat(wx.rain*(cam.inside?1.05:0.54)+this.wall);
+    const load=sat(wx.rain*(this.glass?1.05:0.54)+this.wall);
     if (load<0.002) { this.wipe=0; return; }
     this.wipe=(this.wipe+w*this.dt)%1;
     const l=this.lens; gl.useProgram(l.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
     gl.uniform4f(l.u.uGlass,this.age,load,speed,this.wall);
-    gl.uniform3f(l.u.uWipe,this.wipe,+!!cam.inside,w/rate);
+    gl.uniform3f(l.u.uWipe,this.wipe,+this.glass,w/rate);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,950); gl.disable(gl.BLEND);
   }
   draw(pic,cam,player) {
     const s=this.s, { gl }=s, T=gl.TEXTURE_2D, {w,h}=s.glow[0];
-    this.wakes(pic.wheels,cam,player);
+    this.glass=!!player && cam.inside; this.wakes(pic.wheels,cam,player ?? cam.eye);
     if (w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
     s.plain(); s.target(this.map); gl.viewport(0,0,w,h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
     if (this.n) {
@@ -256,7 +256,9 @@ uniform sampler2D uNear; uniform vec3 uMove, uTravel;
 out vec2 v; flat out vec4 info;
 void main() {
   v = corner(); gl_Position = vec4(2,2,2,1); info = vec4(0);
-  float id = float(gl_InstanceID), a = hash12(vec2(id,7)), b = hash12(vec2(id,31)), c = hash12(vec2(id,83));
+  float id = float(gl_InstanceID);
+  vec2 key = vec2(gl_InstanceID & 63, gl_InstanceID >> 6);
+  float a = hash12(key+7.1), b = hash12(key.yx+31.7), c = hash12(key+83.4);
   vec3 p; float life = 0.0, k; vec2 delta;
   if (id < 5300.0) {
     vec3 box = vec3(26,14,26);
@@ -268,8 +270,8 @@ void main() {
     if (e.z<0.4) return;
     vec2 path = (speed.xy-speed.z*e.xy/e.z)*uProj.xy*uSize.xy;
     vec2 n = normalize(path+0.0001);
-    delta = v.y*path*(0.002+0.0015*c) + v.x*vec2(-n.y,n.x)*max(e.z*1.28,3.7)*uSize.y/1080.0;
-    k *= (0.09+0.21*a)*(1.0-smoothstep(75.0,175.0,length(path)*0.003/e.z));
+    delta = v.y*path*(0.002+0.0015*c) + v.x*vec2(-n.y,n.x)*max(e.z*1.66,4.5)*uSize.y/1080.0;
+    k *= (0.22+0.35*a)*(1.0-smoothstep(75.0,175.0,length(path)*0.003/e.z));
   } else {
     // Impact sites are sampled on the visible surface, including car roofs
     // and barriers. Move them outwards during the short life of the crown.
@@ -283,8 +285,8 @@ void main() {
     z = uProj.z/max(1e-7,NEAR(textureLod(uNear,uv,0.0)).r);
     if (z > 26.0 || z < 0.7) return;
     p = transpose(mat3(uView))*vec3((uv*2.0-1.0)/uProj.xy,1)*z;
-    k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.45;
-    delta = vec2(v.x*(0.014+life*0.041),(v.y+0.6)*life*(1.0-life)*0.13)*uProj.xy*uSize.xy;
+    k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.18;
+    delta = vec2(v.x*((0.007+life*0.022)*(0.55+c)),(v.y+0.6)*life*(1.0-life)*0.078*(0.38+a))*uProj.xy*uSize.xy;
   }
   vec3 e = mat3(uView)*p, cellAt = cell(p);
   float open = skyShare(textureLod(uVolumeMap,cellAt,0.0),vec3(0,1,0));
@@ -299,8 +301,9 @@ void main() {
   float z = uProj.z/max(1e-7,NEAR(texture(uNear,uv)).r), a;
   if (info.z == 0.0) a = (1.0-abs(v.x))*(1.0-v.y*v.y)*smoothstep(-0.1,0.1,z-info.x);
   else {
-    float r = abs(v.x), arc = -0.48+0.99*r*r+0.21*cos(v.x*13.0+info.z);
-    a = (1.0-smoothstep(0.05,0.45,abs(v.y-arc)))*(1.0-r*r*r);
+    float r = abs(v.x), arc = -0.45+1.37*r*r;
+    float jet = 0.5+0.5*cos(v.x*18.0+info.z*4.0+info.x*9.0);
+    a = (1.0-smoothstep(0.04,0.54,abs(v.y-arc)))*(1.0-r*r)*jet;
   }
   vec3 behind = texture(uPicture,uv).rgb;
   float light = 0.7+0.95*lum(behind)+info.w-0.5*uHaze.w;
@@ -321,7 +324,7 @@ void main() {
     float angle = 1.57 - 1.51*cos(phase*2.0*PI);
     vec2 axis = vec2(cos(angle),sin(angle)), side = vec2(-axis.y,axis.x);
     float t = v.y*0.5+0.5;
-    at = pivot + axis*(id==0.0 ? t*0.61 : 0.22+t*0.86) + side*(id==0.0 ? 0.017*t+0.004*v.x : 0.006*v.x);
+    at = pivot + axis*(id==0.0 ? t*0.61 : 0.22+t*0.86) + side*(id==0.0 ? 0.024*(1.0-t)+0.004*v.x : 0.006*v.x);
     bead.w = -1.0;
   } else {
     float a = hash12(vec2(id,2.0)), rate = 0.41+0.64*a;
