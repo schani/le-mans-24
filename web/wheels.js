@@ -73,6 +73,22 @@ function shape(n) { const V = [], I = [], ring = (P, part, smooth = true) => { c
   const solid = I.length; for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.235 * q * q - s * 0.044; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
 export class Wheels {
   reflected() {
+    const { gl } = this.s;
+    // Compact 16-segment tyre + rim mesh for the blurred road reflection (~8x fewer triangles).
+    const V = [], I = [], n = 16, ring = (P, part) => {
+      const m = P.length, first = V.length / 7;
+      for (let k = 0; k <= n; k++) for (let i = 0; i < m; i++) V.push(P[i][0], P[i][1], k / n * 2 * Math.PI, part, P[i][2], P[i][3], 0);
+      for (let k = 0; k < n; k++) for (let i = 0; i < m - 1; i++) { const a = first + k * m + i, b = a + m; I.push(a, b, a + 1, a + 1, b, b + 1); }
+    };
+    ring([[0, -0.82, 0, -1], [0.75, -0.97, 0.3, -0.95], [1.0, -0.70, 1, -0.08], [1.006, 0, 1, 0], [1.0, 0.70, 1, 0.08], [0.75, 0.97, 0.3, 0.95], [0, 0.84, 0, 1]], 0);
+    ring([[1.0, 0.86, 0, 1], [0.0, 0.86, 0, 1]], 1);
+    const vao = this.rvao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.at);
+    for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) { gl.vertexAttribPointer(k, 4, gl.FLOAT, false, WORDS * 4, (k - 2) * 16); gl.vertexAttribDivisor(k, 1); } }
+    gl.bindVertexArray(null); this.rCount = I.length;
     const inverted = VS.replace('void main()', 'uniform float uWeight[96]; flat out float vWeight; void main()')
       .replace('vP = iA.xyz + p;', 'vWeight = uWeight[gl_InstanceID]; vP = iA.xyz + p;');
     return this.s.program(inverted.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019)); gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w'), F + `
@@ -83,19 +99,18 @@ export class Wheels {
         o = vWeight * vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
       }`);
   }
-  // Reuse the instances already uploaded for the main view, with the coarse mesh.
+  // Reuse the instances already uploaded for the main view, with the compact reflection mesh.
   reflect(p, limit, opacity) {
-    const { gl } = this.s, g = this.parts[1]; let n = 0;
+    const { gl } = this.s; let n = 0;
     const weights = this.weights ??= new Float32Array(MOST);
     for (let i=0; i<this.n && this._order[i].d < limit+2.2; i++) {
       weights[i] = opacity.get(this._order[i].id) ?? 0;
       if (weights[i]) n = i+1;
     }
     if (!n) return;
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.useProgram(p.p);
+    gl.bindVertexArray(this.rvao); gl.useProgram(p.p);
     gl.uniform1fv(p.u.uWeight, weights, 0, n);
-    for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, k * 16);
-    gl.drawElementsInstanced(gl.TRIANGLES, g.solid, gl.UNSIGNED_SHORT, g.first * 2, n);
+    gl.drawElementsInstanced(gl.TRIANGLES, this.rCount, gl.UNSIGNED_SHORT, 0, n);
   }
   wet() { return this.s.program(VS, FS.replace('void main()', '\n#define WET\nvoid main()'), { uLetters: 28 }); }
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];

@@ -12,7 +12,7 @@ const WATER = F + HOLLOWS + VOLUME + MIRRORS + `
 in vec3 vP, vN; in vec4 vWorn; in vec2 vLine; flat in vec4 vE;
 uniform sampler2D uPicture, uNear, uSmear, uWake, uInverted;
 uniform sampler2DArray uDetail;
-uniform vec2 uPixel;
+uniform vec2 uPixel; uniform vec4 uCarBox;
 out vec4 o;
 // A ray is straight in x, y, reciprocal depth. Walk to the first crossing,
 // then bisect the last step. Reject objects on the eye's side of the puddle.
@@ -63,7 +63,7 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
 // Sample the upside-down cars and their bulbs together. The narrow core
 // stays attached to the contact patch and the film drags light towards us.
 vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
-  if (dist>19.0) return vec4(0.0);
+  if (dist>19.0 || uv.x<uCarBox.x || uv.x>uCarBox.z || uv.y<uCarBox.y || uv.y>uCarBox.w) return vec4(0.0);
   vec2 u = uv + vec2(0.0, (wave*0.021 + grain*mix(0.018,0.003,pool)) * (1.0-smoothstep(8.0,40.0,dist)));
   u.y = 0.86*u.y + 0.14;
   vec2 stepUV = vec2(0.0, mix(0.014,0.002,pool) * clamp(10.0/dist,0.25,1.0));
@@ -171,12 +171,12 @@ class Water {
       if (this.image) gl.deleteTexture(this.image);
       this.image = s.make(T, gl.RGBA16F, width, height);
     }
-    this.cars.draw(s,width,height); s.bind('uRaw', T, this.cars.image);
+    this.cars.draw(s,width,height,cam); s.bind('uRaw', T, this.cars.image);
     this.wakes.draw(s); s.bind('uSource', T, this.wakes.map); s.bind('uPicture', T, s.picture);
     // Reuse glow[0] (already downsampled and blurred from s.picture by shine()).
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, s.glow[0].t); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.bindVertexArray(track.vao);
+    gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.uniform4fv(this.trace.u.uCarBox,this.cars.box); gl.bindVertexArray(track.vao);
     gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); s.elements(track.wet[0], seen);
     gl.disable(gl.CULL_FACE); s.elements(track.wet[1], seen);
     this.columns.draw(s,cars,cam,this.cars.moulds);
