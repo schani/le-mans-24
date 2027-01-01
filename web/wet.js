@@ -1,15 +1,15 @@
 // Water seen from the road. Trace against this picture's depth, before the glow and film curve.
 // Work at the resolution of that depth map. Only road triangles can receive a reflection.
 import { Inverted } from './wetcar.js';
-import { F, TRACK_VS, TRACK_FS, CAR_VS, CAR_FS } from './shaders.js';
+import { F, HOLLOWS, TRACK_VS, TRACK_FS, CAR_VS, CAR_FS } from './shaders.js';
 import { MIRRORS, SCREEN } from './glsl.js';
 import { grid } from './wear.js';
 import { VOLUME } from './surround.js';
 import { hollows, SIDE } from './weather.js';
 
-const WATER = F + VOLUME + MIRRORS + `
+const WATER = F + HOLLOWS + VOLUME + MIRRORS + `
 in vec3 vP, vN; in vec4 vWorn; in vec2 vLine; flat in vec4 vE;
-uniform sampler2D uPicture, uNear, uHollows, uSmear, uWake, uInverted;
+uniform sampler2D uPicture, uNear, uSmear, uWake, uInverted;
 uniform sampler2DArray uDetail;
 out vec4 o;
 // A ray is straight in x, y, reciprocal depth. Walk to the first crossing,
@@ -72,13 +72,12 @@ void main() {
   float d = length(vP), road = float(vE.z == 1.0);
   if (d > 175.0 || n.y < 0.75) discard;
   // weather.depth: the two repeats, the edge of a pool and the driven strip.
-  float hollow = 0.62 * textureLod(uHollows, p.xz / 64.0, 0.0).r + 0.38 * textureLod(uHollows, mat2(0.8,-0.6,0.6,0.8) * p.xz / 23.0, 0.0).r;
   float lane = road * smoothstep(0.5, 0.8, vWorn.w) * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
   float film = uRain.y * (1.0 - uRain.w * (0.35 + 0.65 * lane));
-  float mm = (hollow - (1.0 - 0.36 * uRain.z)) * 25.0 * (1.0 - 0.5 * lane * uRain.w);
+  float mm = poolDepth(p.xz,lane);
   float pool = smoothstep(0.0, 1.85, mm) * smoothstep(0.0, 0.1, uRain.z);
   float open = skyShare(textureLod(uVolumeMap, cell(vP), 0.0), vec3(0,1,0));
-  float wet = mix(film * (0.48 + 0.64 * hollow), 1.0, pool) * mix(0.11,1.0,smoothstep(0.08,0.62,open));
+  float wet = mix(film * 0.79, 1.0, pool) * mix(0.11,1.0,smoothstep(0.08,0.62,open));
   // Alpha of opaque asphalt holds the fraction not painted. Keep white lines
   // visible even through the strongest reflection on the starting grid.
   wet *= mix(1.0,0.16+0.84*textureLod(uPicture,uv,0.0).a,road);
@@ -141,7 +140,7 @@ class Water {
     const body = k => s.program(CAR_VS, CAR_FS.replace('in vec3 vP', '#define WET\nconst int PASS = ' + k + ';\nin vec3 vP'));
     this.wet = {
       car: body(0), carHoles: body(1),
-      solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()'))
+      solid: s.program(TRACK_VS, TRACK_FS.replace('void main()', '#define WET\nconst int PASS = 0;\nvoid main()'), { uHollows: 29 })
     };
     this.cars = new Inverted(s);
     this.trace = s.program(TRACK_VS, WATER, { uHollows: 0, uSmear: 28, uWake: 30, uInverted: 29 });
