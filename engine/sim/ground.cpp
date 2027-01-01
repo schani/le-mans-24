@@ -1205,6 +1205,7 @@ OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z) {
   int a = -1; sim_ground(x, y, z, a, true, g_ask_ground); return &g_ask_ground;
 }
 
+OUTSIDE(SimRoad *, sim_ask_road)(f64, f64, f64) { static SimRoad r; return &r; } // (the tyre area fills it in)
 OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z) {
   int s = -1; sim_line(x, y, z, s, g_ask_line); return &g_ask_line;
 }

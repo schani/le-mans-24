@@ -19,7 +19,9 @@
 static constexpr int CARS = 24, WHEELS = 4, INNER = 8, CONES = 128; static constexpr f64 STEP = 1.0 / 120;
 
 // ---- FOR THE OUTSIDE. Structures between these two lines consist of f64 only (also flags and counters): engine/sim/fields.mjs makes the table of their fields for JavaScript. ----
-struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80, style = 0, film = 0, pools = 0, line = 0; }; // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp)
+struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80, style = 0, film = 0, pools = 0, line = 0,
+  gust = 0, sun = 0.5, rubber = 0.5, evolve = 1; }; // gust: how much the wind swells and turns, 0 steady to 1; sun: how strongly it heats and dries the road, 0 night or cloud to 1; rubber: what lies on the road at the start, 0 green to 1 after a long race; evolve: how fast the road changes while cars drive on it, 0 not at all, 1 as in reality
+  // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp)
 struct SimInput { // what a driver does; stays until it is changed
   f64 mode;       // 0 no car, 1 simulated, 2 led from outside (SimPose; others collide with it), 3 simulated, with the module's own driver (driver.cpp), who fills in the rest
   f64 throttle, brake, clutch, handbrake; // 0 to 1; clutch 1 pressed
@@ -37,6 +39,7 @@ struct SimWheelState {
   f64 slip_ratio, slip_angle, slip_speed, grip; // grip: highest friction it could have now
   f64 tyre_surface, tyre_core, tyre_gas, tyre_zone[3], pressure, wear, dirt, flat; // zone: inside, middle, outside; flat: deepest flat spot, m
   f64 brake_temp, brake_torque, surface, touching;
+  f64 grain, blister, pickup, under;   // 0 to 1: torn by sliding cold, bubbles from too hot a core, marbles that stick to it; under: water below it, mm
 };
 struct SimCarState {
   V3 pos; Q q; V3 vel, omega;          // the car's zero, in the world
@@ -48,11 +51,13 @@ struct SimCarState {
   f64 steer_wheel, steer_torque;       // at the steering wheel: rad, N m
   f64 downforce_front, downforce_rear, drag, height_front, height_rear, draught; // draught: 0 clean air to 1
   f64 surface, off_road, hit, scrape;  // off_road: number of wheels on neither road nor kerb; hit: hardest blow of this step (m/s); scrape: speed of sliding along a wall or the ground
+  f64 water, oil, clutch_heat, air_speed, air_side; // engine's temperatures, 0 to 1 of what the clutch bears; the air that meets the car, along it and from the left (m/s, with wind and wakes)
   f64 line_s, line_side, laps;         // metres along the racing line, metres beside it, lines crossed
   SimWheelState wheel[WHEELS];
 };
 struct SimEvent { f64 car, other, speed, push; V3 at, normal; }; // other: a car, -1 wall, -2 ground, -3 cone; push: N s
 struct SimGround { f64 found, z; V3 normal; f64 grip, drag, surface; };    // grip: surface, rubbered line, dust and paint together
+struct SimRoad { f64 found, rubber, marbles, dirt, water, temp; }; // what lies on the road at a place: 0 to 1, 0 to 1, 0 to 1, mm, degrees
 struct SimLine { f64 found, s, side, left, right, heading, curve, slope, bank, speed, x, y, z; };    // the nearest point of the disc's racing line: metres along it, how far beside it, width of the road to each side of the line, its direction, 1/m (+ to the left), rise per metre along and across, the disc's speed there, the point
 struct SimCone { V3 pos; Q q; V3 vel, omega; f64 active, hit; };       // a trackside cone: world pose & velocity; active: 1 placed; hit: 1 once struck
 // ---- END OF THE OUTSIDE ----
@@ -115,5 +120,5 @@ OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the
 OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSIDE(SimPose *, sim_poses)(); OUTSIDE(SimCarState *, sim_cars)(); OUTSIDE(SimEvent *, sim_events)(); OUTSIDE(int, sim_event_count)(); // since the last step
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
-OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z); OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z); OUTSIDE(f64, sim_ask_wall)(f64 x, f64 y, f64 z, f64 dx, f64 dy, f64 far);
+OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z); OUTSIDE(SimRoad *, sim_ask_road)(f64 x, f64 y, f64 z); OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z); OUTSIDE(f64, sim_ask_wall)(f64 x, f64 y, f64 z, f64 dx, f64 dy, f64 far);
 OUTSIDE(int, sim_cones)(const f64 *xyz, int count); OUTSIDE(SimCone *, sim_cone_states)(); OUTSIDE(int, sim_cone_count)(); // trackside cones: place up to CONES world (x, y, z) triples, read live poses
