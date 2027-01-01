@@ -24,7 +24,7 @@ The new graphics need a real graphics card (without one the page falls back to t
 
 ![Three racing posters: the circuit of Suzuka, a Porsche in front of the sun, and the cars on the grid](docs/posters.jpg)
 
-Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc on the first poster leads to a plain page with the same choices as a form, the assignment of buttons and the removal of the disc from the browser; `?form` in the address opens only that page.
+Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc or B on the circuit poster opens Settings. On the grid, press Up from Start and confirm to open the same sheet. Here you can change the graphics, sound and vibration, see the keys, assign controller buttons, choose another image or remove the stored disc after confirmation. Esc or B goes back.
 
 | Controller | Key | Dreamcast | In the race |
 |---|---|---|---|
@@ -111,7 +111,7 @@ From 100 miles per hour on, speed shows in lines, as in drawn films (`speed.js`)
 
 | Part | What it does |
 |---|---|
-| `select.js` | The page's side: keys, mouse, fingers and controllers go to the posters, what was chosen comes back into the form of the page, which keeps all settings. The text of the poster is also there for screen readers |
+| `select.js` | The page's side: keys, mouse, fingers and controllers go to the posters, the choices live in a plain object shared by the page and the posters through `settings.js`. The text of the poster is also there for screen readers |
 | `stage.js`, `sign.js` | The worker that draws: titles, lists and bars as cards in the letters of the displays, strokes of ink from one poster to the next, grain |
 | `circuits.js`, `circuit.js`, `scenery.js`, `view.js` | The first poster. The whole track is read from its file, the place for the camera is searched so that much of the lap can be seen, and the lap lies in the landscape as a ribbon |
 | `showroom.js`, `race.js`, `parade.js` | The second and third poster: cars in a few flat inks with drawn outlines, sun, trees, grandstands, boards and flags in the colours of the circuit |
