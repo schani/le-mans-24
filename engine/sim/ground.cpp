@@ -94,11 +94,11 @@ static constexpr SurfProps SURF[SURFACES] = {
   /* KERB        */ {0.90, 0.004, 1.0, 0.44},
   /* PIT         */ {0.96, 0.000, 1.0, 0.22},
   /* PAINT       */ {0.88, 0.000, 0.8, 0.48},
-  /* GRASS       */ {0.45, 0.055, 3.5, 0.25},
-  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.25},
+  /* GRASS       */ {0.45, 0.055, 3.5, 0.53},
+  /* DEEP_GRASS  */ {0.38, 0.095, 4.0, 0.53},
   /* GRAVEL      */ {0.42, 0.160, 4.5, 0.12},
   /* DEEP_GRAVEL */ {0.35, 0.240, 5.0, 0.12},
-  /* DIRT        */ {0.48, 0.070, 3.5, 0.25},
+  /* DIRT        */ {0.48, 0.070, 3.5, 0.53},
 };
 
 // 12-wave deterministic ISO 8608 Class A spectrum: n in [0.05, 4.0] cycles/m, Gd(0.1) = 2.5e-6 m^3/cycle, w = 2.0
@@ -944,7 +944,7 @@ bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal) {
 
 // Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams,
 // and takes a single-triangle fast path when all 4 cams lie cleanly inside one smooth road triangle.
-int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4]) {
+int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off) {
   init_iso_waves();
   const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
   const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
@@ -1039,7 +1039,7 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
   if (has_road && g_track.n_line > 0) {
     SimLine sl;
     if (sim_line(hub.x, hub.y, z_ref, line_seg, sl)) {
-      const f64 d = abs(sl.side);
+      const f64 d = off = abs(sl.side);
       const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {

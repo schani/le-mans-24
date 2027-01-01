@@ -34,6 +34,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     if (!simRes.ok) throw new Error(`sim.wasm could not be loaded (${simRes.status}).`);
     const iniCfg = parseIni(ini), [sim, sd] = await Promise.all([openSim(await simRes.arrayBuffer()), openSimData(disc)]);
     const bundle = await sd.preload(iniCfg.trackPath, iniCfg.trackModel, iniCfg.carModel);
+    if (graphics !== 'new') iniCfg.weather = null;
     simRing = new SharedArrayBuffer(SIM_RING_BYTES);
     bridge = new Bridge({ sim, bundle, ini: iniCfg, ring: simRing });
     delay = 6;

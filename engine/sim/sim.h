@@ -19,7 +19,7 @@
 static constexpr int CARS = 24, WHEELS = 4, INNER = 8, CONES = 128; static constexpr f64 STEP = 1.0 / 120;
 
 // ---- FOR THE OUTSIDE. Structures between these two lines consist of f64 only (also flags and counters): engine/sim/fields.mjs makes the table of their fields for JavaScript. ----
-struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80, style = 0; }; // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp)
+struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80, style = 0, film = 0, pools = 0, line = 0; }; // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp)
 struct SimInput { // what a driver does; stays until it is changed
   f64 mode;       // 0 no car, 1 simulated, 2 led from outside (SimPose; others collide with it), 3 simulated, with the module's own driver (driver.cpp), who fills in the rest
   f64 throttle, brake, clutch, handbrake; // 0 to 1; clutch 1 pressed
@@ -90,6 +90,7 @@ void sim_contacts(SimBody *, int n, f64 h); // changes speeds by impulses, and p
 
 // ---- the car: car.h, car.cpp, drive.cpp, cars.cpp; the world and its step: world.cpp ----
 extern SimWeather sim_weather;
+OUTSIDE(f64, sim_depth)(f64 x, f64 z, f64 off);
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal);
 void *sim_take(size_t bytes); void sim_clear(); // base.cpp: memory that stays until sim_clear(), which sim_new() calls: tracks, tables. Nothing is taken while the world steps
 
