@@ -15,6 +15,8 @@ void main() {
   vUv = aUv; vN = mat3(uWhole)*aNormal.xyz; vCol = aCol.bgra;
   vP = (uWhole*vec4(aPos,1.0)).xyz - 2.0*uWhole[1].xyz*(vLocal.y-0.012);
   gl_Position = clip(vP);
+  // Leave space below the screen for lights just outside the chase view.
+  gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w;
 }`;
 const FS = F + BOWL + LENS + `
 uniform mat4 uWhole; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase;
@@ -39,7 +41,7 @@ void main() {
   } else if (vLocal.x < -1.46 && abs(vLocal.z)>0.34) {
     float glass = lens(vLocal,dot(n,uWhole[0].xyz),k.rgb);
     vec3 bulb = tail(vLocal,v,0.002);
-    float lamp = glass * (0.12 + bulb.x * bulb.z);
+    float lamp = glass * (0.48 + 0.52 * bulb.x * bulb.z);
     c += vec3(1.0,0.044,0.012) * lamp * (0.08 + 0.48*uWhole[1].w + 3.4*uWhole[3].w);
   }
   o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(16.0,30.0,length(vP)));

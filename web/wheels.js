@@ -73,7 +73,7 @@ function shape(n) { const V = [], I = [], ring = (P, part, smooth = true) => { c
   const solid = I.length; for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.235 * q * q - s * 0.044; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
 export class Wheels {
   reflected() {
-    return this.s.program(VS.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019))'), F + `
+    return this.s.program(VS.replace('clip(vP)', 'clip(vP - 2.0*e2*(dot(p,e2) + iA.w - 0.019)); gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w'), F + `
       in vec3 vN, vP; flat in float vPart; flat in vec4 vD; out vec4 o;
       void main() {
         float heat = vPart > 0.5 ? pow(vD.w, 3.0) : 0.0;

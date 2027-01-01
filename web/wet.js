@@ -55,14 +55,26 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
 vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
   if (dist>34.0) return vec4(0.0);
   vec2 u = uv + vec2(0.0, (wave*0.021 + grain*mix(0.018,0.003,pool)) * (1.0-smoothstep(8.0,40.0,dist)));
-  vec2 stepUV = vec2(0.0, mix(0.012,0.0018,pool) * clamp(10.0/dist,0.25,1.0));
+  u.y = 0.86*u.y + 0.14;
+  vec2 stepUV = vec2(0.0, mix(0.014,0.002,pool) * clamp(10.0/dist,0.25,1.0));
   vec4 core = textureLod(uInverted,u,0.0), blur = core*4.0;
   for (int i=1; i<=3; i++) {
     float k = float(i);
     blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(4.0-k);
   }
   vec4 car = mix(blur*0.0625,core,0.13+0.66*pool);
-  return vec4(car.rgb*car.rgb*4.0,car.a);
+  // Bright points have a longer vertical skirt. Filter squared radiance
+  // separately so that a small bulb survives averaging with the dark body.
+  vec3 skirt = vec3(0);
+  if (uLamps.x > 0.5) {
+    float reach = clamp(7.0/dist,0.18,1.0) * (0.024-0.010*pool);
+    for (int i=-3; i<=3; i++) {
+      float t = float(i) + 0.86*grain + wave;
+      vec3 bulb = textureLod(uInverted,u+vec2(0,t*reach),0.0).rgb;
+      skirt += max(bulb*bulb - 0.019,0.0) * (1.0-abs(t)*0.23);
+    }
+  }
+  return vec4(car.rgb*car.rgb*4.0 + skirt*0.64,car.a);
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uNear, 0));
