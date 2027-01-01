@@ -22,7 +22,7 @@ const vector = (a, h) => [cos(a) * cos(h), sin(h), sin(a) * cos(h)];
 // The menu uses the game's longer June day at Le Mans. During the race
 // the painter takes both directions straight from the game there.
 function mans(t) {
-  const arc = [[0,-40],[3,-49],[5,-8.14],[5.5,-0.29],[6,6.95],[7.5,26.27],[10,54.02],[11.5,69.43],[13.5,90],[17,124.78],[20,158.43],[21,171.46],[21.5,179],[23,203.95],[24,220]];
+  const arc = [[0,-136],[1.5,-90],[3,-49],[5,-8.14],[5.5,-0.29],[6,6.95],[7.5,26.27],[10,54.02],[11.5,69.43],[13.5,90],[17,124.78],[20,158.43],[21,171.46],[21.5,178.59],[22,186.29],[23,203.95],[24,224]];
   let i = 1; while (t > arc[i][0]) i++;
   const [a, h] = arc[i - 1], [b, k] = arc[i];
   return vector(45 * rad, (h + (k - h) * (t - a) / (b - a)) * rad);
