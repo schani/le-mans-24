@@ -1757,36 +1757,50 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
   }
 
-  // Driver threshold braking modulation (NO ABS flag): ignore lightly-loaded inside wheels (<14% of total load)
-  // so an unloaded inside tyre over a kerb never cuts braking, while protecting BOTH front and rear axles from lockup!
+  // Driver threshold braking modulation (NO ABS flag): protect loaded wheels at -0.11 and
+  // in realistic mode also release promptly when an unloaded inside wheel locks past -0.22
+  // so wheels unlock within 0.15-0.25 s instead of flat-spotting for a full second!
+  bool unlock_fast = false;
   if (u_brk > 0.03 && v > 3.0) {
     f64 fz_tot = c.wheel[0].load + c.wheel[1].load + c.wheel[2].load + c.wheel[3].load;
     f64 fz_min = 0.14 * fz_tot;
-    f64 min_slip = 0.0;
+    f64 fz_inside = 0.035 * fz_tot;
+    f64 min_slip = 0.0, min_slip_in = 0.0;
     for (int w = 0; w < WHEELS; w++) {
-      if (c.wheel[w].touching > 0.5 && c.wheel[w].load >= fz_min) {
-        min_slip = min(min_slip, c.wheel[w].slip_ratio);
+      if (c.wheel[w].touching > 0.5) {
+        if (c.wheel[w].load >= fz_min) min_slip = min(min_slip, c.wheel[w].slip_ratio);
+        if (realistic && c.wheel[w].load >= fz_inside) min_slip_in = min(min_slip_in, c.wheel[w].slip_ratio);
       }
     }
     // During an active lockup mistake (first 70% of its brief window), human hasn't caught the lockup yet
     bool lock_blind = (realistic && st.mistake_kind == 2 && st.mistake_timer > 0.30 * st.mistake_dur);
-    if (min_slip < -0.11 && !lock_blind) {
+    f64 slip_eff = min_slip;
+    if (realistic && min_slip_in < -0.20) {
+      // Shift inside-wheel lock threshold so light trail-braking isn't disturbed at -0.15,
+      // but a genuine inside-wheel lockup (-0.22..-0.35) gets released fast and clean
+      slip_eff = min(slip_eff, min_slip_in + 0.08);
+    }
+    if (slip_eff < -0.11 && !lock_blind) {
       // On a wet road even a fifth of the pedal keeps a wheel locked that has stopped: let go
       const f64 wet_foot = smooth(0.0, 0.3, wet_now);
       f64 cap_ease = 0.80 + 0.19 * wet_foot;
-      if (realistic && min_slip < -0.22) cap_ease = max(cap_ease, mix(0.84, 0.98, clamp((-0.22 - min_slip) / 0.28, 0.0, 1.0)));
-      f64 ease = clamp((-0.11 - min_slip) * (4.5 + 2.5 * wet_foot), 0.0, cap_ease);
+      if (realistic && slip_eff < -0.18) {
+        cap_ease = max(cap_ease, mix(0.86, 0.99, clamp((-0.18 - slip_eff) / 0.16, 0.0, 1.0)));
+        unlock_fast = true;
+      }
+      f64 gain_s = realistic ? (5.8 + 2.2 * wet_foot) : (4.5 + 2.5 * wet_foot);
+      f64 ease = clamp((-0.11 - slip_eff) * gain_s, 0.0, cap_ease);
       u_brk *= (1.0 - ease);
       // Online braking-efficiency learning: if straight-line threshold braking locks early (e.g. rear-biased front-engine
       // car like Viper, tailwind aero loss, or fading/cold brakes), adapt st.brk_eff_est down so subsequent braking zones brake earlier!
-      if (v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
+      if (min_slip < -0.11 && v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
         f64 actual_a_brk = max(2.0, (-c.accel.x) - a_drag);
         f64 expected_a_brk = max(4.0, cp.mu_brk * ls_now * st.grip_est * az_now);
         f64 ratio = clamp(actual_a_brk / expected_a_brk, 0.55, 1.02);
         if (ratio < st.brk_eff_est) st.brk_eff_est = mix(st.brk_eff_est, ratio, 0.08);
       }
       // Feel high-speed braking shortfall (tailwind / gust) even when turning in
-      if (realistic && v > 42.0 && c.off_road < 0.5 && min_slip < -0.28) {
+      if (realistic && min_slip < -0.28 && v > 42.0 && c.off_road < 0.5) {
         st.gust_feel = clamp(st.gust_feel + 0.12 * dt * 10.0, 0.0, 1.0);
       }
     } else if (u_brk > 0.55 && v > 18.0 && abs(c.accel.y) < 3.5 && c.off_road < 0.5) {
@@ -1867,8 +1881,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   // Lower skill rolls onto throttle/brake slightly softer (crisp initial launch application on green)
   f64 ped_slew = mix(4.5, 16.0, skill) * dt;
   f64 thr_slew = (st.launch_timer < 2.0 && u_brk < 0.05) ? (mix(10.0, 30.0, skill) * dt) : ped_slew;
+  f64 brk_rel = (realistic && unlock_fast) ? (48.0 * dt) : (20.0 * dt);
   u_thr = clamp(u_thr, st.thr_prev - 20.0 * dt, st.thr_prev + thr_slew);
-  u_brk = clamp(u_brk, st.brk_prev - 20.0 * dt, st.brk_prev + ped_slew);
+  u_brk = clamp(u_brk, st.brk_prev - brk_rel, st.brk_prev + ped_slew);
   st.thr_prev = u_thr;
   st.brk_prev = u_brk;
 
