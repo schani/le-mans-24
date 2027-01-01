@@ -22,7 +22,7 @@ const syncMod = (() => {
     const rot1 = [4,5,6,7, 8,9,10,11, 12,13,14,15, 0,1,2,3], rot2 = [8,9,10,11, 12,13,14,15, 0,1,2,3, 4,5,6,7];
     const fnBody = isLoad => {
       const dst = isLoad ? 0 : 1, src = isLoad ? 1 : 0;
-      const acc = (l, c, o1, o2) => [0x20, l, 0x20, 6, ...loadV(0, o1), 0xfd, 0x51, 0x20, c, 0xfd, 0xb5, 0x01, 0x20, 6, ...loadV(0, o2), 0xfd, 0xae, 0x01, 0x22, l, 0x20, l, 0x41, 13, 0xfd, 0xad, 0x01, 0xfd, 0x51, 0x21, l];
+      const acc = (l, c, o1, o2) => [0x20, l, 0x20, c, 0xfd, 0xb5, 0x01, 0x20, 6, ...loadV(0, o1), 0xfd, 0xae, 0x01, 0x20, 6, ...loadV(0, o2), 0xfd, 0x51, 0x21, l];
       const c = [2, 4, 0x7f, 6, 0x7b, 0x20, 0, 0x20, 2, 0x6a, 0x21, 4, 0xfd, 0x0c, ...k1, 0x21, 12, 0xfd, 0x0c, ...k2, 0x21, 13,
         0x02, 0x40, 0x03, 0x40,
           0x20, 0, 0x20, 4, 0x4f, 0x0d, 1,
@@ -95,20 +95,59 @@ function syncRegions(e, buf, isLoad) {
   let p = 0;
   for (const [a, n] of regions(e)) { p = place(p, a); if (isLoad) e.u8.set(buf.subarray(p, p + n), a); else buf.set(e.u8.subarray(a, a + n), p); p += n; }
 }
-export function save(e, to) { syncRegions(e, to, false); const d = e.device; return { regs: [...e.regs], chains: [...e.chains], handles: [...e.handles].map(([k, h]) => [k, { ...h, f: h.f && { lba: h.f.lba, size: h.f.size } }]), cwd: e.cwd, packReply: e.packReply, handler: d.handler, pending: d.pending, ticks: d.ticks, base: d.base, vblanks: d.vblanks, renders: d.renders, soundAt: d.soundAt, soundDone: d.soundDone }; }
+function sameMeta(e, mc) {
+  if (!mc || e.regs.size !== mc.regs.length || e.chains.size !== mc.chains.length || e.handles.size !== mc.handles.length) return false;
+  let i = 0;
+  for (const [k, v] of e.regs) { const p = mc.regs[i++]; if (p[0] !== k || p[1] !== v) return false; }
+  i = 0;
+  for (const [k, c] of e.chains) { const p = mc.chains[i++]; if (p[0] !== k || p[1].ev !== c.ev || p[1].fn !== c.fn || p[1].arg !== c.arg) return false; }
+  i = 0;
+  for (const [k, h] of e.handles) { const p = mc.handles[i++], mh = p[1]; if (p[0] !== k || mh.dir !== h.dir || mh.max !== h.max || mh.pos !== h.pos || mh.p !== h.p || !!mh.f !== !!h.f || (h.f && (mh.f.lba !== h.f.lba || mh.f.size !== h.f.size))) return false; }
+  return true;
+}
+export function save(e, to) {
+  syncRegions(e, to, false);
+  let mc = e._metaCache;
+  if (!sameMeta(e, mc)) {
+    mc = e._metaCache = {
+      seq: (mc?.seq ?? 0) + 1,
+      regs: [...e.regs],
+      chains: [...e.chains].map(([k, c]) => [k, { ev: c.ev, fn: c.fn, arg: c.arg }]),
+      handles: [...e.handles].map(([k, h]) => [k, { ...h, f: h.f && { lba: h.f.lba, size: h.f.size } }]),
+    };
+  }
+  const d = e.device;
+  return { metaSeq: mc.seq, regs: mc.regs, chains: mc.chains, handles: mc.handles, cwd: e.cwd, packReply: e.packReply, handler: d.handler, pending: d.pending, ticks: d.ticks, base: d.base, vblanks: d.vblanks, renders: d.renders, soundAt: d.soundAt, soundDone: d.soundDone };
+}
 export class Between {
   constructor(o) { const e = this.e = new Engine({ log: () => {}, disc: { files: new Map(), dirs: new Set(), load: async () => new Uint8Array(0) }, ...o, rumble: () => {}, frame: () => {}, render: () => { this.drawn = true; } }), d = e.device; // nothing it does is heard, felt or read from the disc
-    d.sound = () => {}; d.vblank = () => { d.vblanks++; d.raise(3); }; const w = d.write.bind(d); d.write = (a, v, n) => a - 0xa0700000 < 0x8000 && a >= 0xa0700000 ? true : w(a, v, n); const gd = e.gd.bind(e); e.gd = (op, a, b, c) => op === 5 ? b : gd(op, a, b, c); }
+    d.sound = () => {}; d.vblank = () => { d.vblanks++; d.raise(3); }; const w = d.write.bind(d); d.write = (a, v, n) => a - 0xa0700000 < 0x8000 && a >= 0xa0700000 ? true : w(a, v, n); const gd = e.gd.bind(e); e.gd = (op, a, b, c) => op === 5 ? b : gd(op, a, b, c); this._meta = null; }
   async init() { await this.e.init(); return this; }
-  load(from, s) { const e = this.e; syncRegions(e, from, true); const { regs, chains, handles, cwd, packReply, ...d } = s; e.regs = new Map(regs); e.chains = new Map(chains); e.handles = new Map(handles.map(([k, h]) => [k, { ...h }])); e.cwd = cwd; e.packReply = packReply; Object.assign(e.device, d); e.u32[e.device.ta.l] = e.u32[e.device.ta.l + 1] = 0; }
+  load(from, s) {
+    const e = this.e; syncRegions(e, from, true);
+    if (s.regs) this._meta = { regs: s.regs, chains: s.chains, handles: s.handles };
+    const m = this._meta;
+    if (m) {
+      e.regs.clear(); for (let i = 0; i < m.regs.length; i++) e.regs.set(m.regs[i][0], m.regs[i][1]);
+      e.chains.clear(); for (let i = 0; i < m.chains.length; i++) e.chains.set(m.chains[i][0], m.chains[i][1]);
+      e.handles.clear(); for (let i = 0; i < m.handles.length; i++) { const [k, h] = m.handles[i]; e.handles.set(k, { ...h }); }
+    }
+    e.cwd = s.cwd; e.packReply = s.packReply;
+    const d = e.device; d.handler = s.handler; d.pending = s.pending; d.ticks = s.ticks; d.base = s.base; d.vblanks = s.vblanks; d.renders = s.renders; d.soundAt = s.soundAt; d.soundDone = s.soundDone;
+    e.u32[d.ta.l] = e.u32[d.ta.l + 1] = 0;
+  }
   // `wide`: how much wider than 4:3. `part` of a step (0 to 1) and the picture after it, in e.device.ta
   draw(from, state, game, part, gone, early = 1, wide = 1, noStep = false) { const e = this.e, sp = e.x.__stack_pointer, keep = sp.value; this.load(from, state); if (gone?.()) return false; this.drawn = false; e.part = part; e.x.setWide(wide); try { if (!noStep) e.x.stepPart(game, part, early); e.x.callIrq(0x8c01b834, game); for (let n = 0; !this.drawn && n < 6; n++) e.device.wait(); return this.drawn; } finally { sp.value = keep; } }
 }
 // ---- worker. The page hands it two ports: `jobs` from the game, `pictures` to the painter. A job: seq, which = the buffer that holds the copy, state, game, due = time of the picture before the step (0: no matter), parts of the step to draw
-if (globalThis.WorkerGlobalScope && self.name === 'between') { let b, hand, bases, seqs, simF, simU, inject, slotWords = 0, bad = 0; const clock = () => performance.timeOrigin + performance.now(), stat = { made: 0, late: 0, stale: 0, ms: 0 }; onmessage = ({ data: { jobs, pictures } }) => { setInterval(() => { postMessage({ cmd: 'helped', ...stat }); stat.made = stat.late = stat.stale = stat.ms = 0; }, 1000);
-  jobs.onmessage = async ({ data: { init, job } }) => { try {
-    if (init) { bases = init.buffers.map(x => { if (x instanceof WebAssembly.Memory) { const u = new Uint8Array(x.buffer); u.mem = x; u.hashAt = init.hashAt; return u; } return new Uint8Array(x); }); seqs = new Int32Array(init.seq); hand = new Hand(pictures, 3, false); b = await new Between({ wasm: init.wasm, sinTable: new Uint32Array(init.sin) }).init(); b.e.midnight = !!init.midnight; if (init.simRing) { const br = await import('./bridge.js'); inject = br.injectSim; slotWords = br.SIM_SLOT_WORDS; simF = new Float32Array(init.simRing); simU = new Uint32Array(init.simRing); } jobs.postMessage('ready'); return; }
-    const { seq, which, state, game, due, of, parts, pack, wide, simSlot, noStep } = job, gone = () => Atomics.load(seqs, which) !== seq; b.e.pack = pack; // `gone`: the game has moved on and uses the buffer again
-    if (simSlot != null && simF) { const off = simSlot * slotWords; if (noStep) { b.e.step = null; b.e.simView = { f32: simF, u32: simU, off, nCars: simU[off + 2] }; } else { b.e.simView = null; b.e.step = () => { inject(b.e, simF, simU, off); }; } } else { b.e.step = null; b.e.simView = null; }
-    for (const k of parts) { const at = due && due + k / of * STEP, t = clock(); if (gone()) { stat.stale++; return; } if (at && t > at + 4) { stat.late++; continue; } const ok = b.draw(bases[which], state, game, k / of, gone, 1, wide, !!noStep); if (ok && hand.send(b.e.device.ta, { due: at, between: 1 })) { stat.made++; stat.ms += clock() - t; } } bad = 0;
-  } catch (e) { if (++bad > 20) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); close(); } } }; }; }
+if (globalThis.WorkerGlobalScope && self.name === 'between') { let b, hand, bases, seqs, simF, simU, inject, slotWords = 0, bad = 0, curOff = 0, curWhich = 0, curSeq = 0; const simView = { f32: null, u32: null, off: 0, nCars: 0 }, doInject = () => { inject(b.e, simF, simU, curOff); }, isGone = () => Atomics.load(seqs, curWhich) !== curSeq, clock = () => performance.timeOrigin + performance.now(), stat = { made: 0, late: 0, stale: 0, ms: 0 }; onmessage = ({ data: { jobs, pictures } }) => { setInterval(() => { postMessage({ cmd: 'helped', ...stat }); stat.made = stat.late = stat.stale = stat.ms = 0; }, 1000);
+  let q = Promise.resolve();
+  const handle = async ({ init, warmup, job }) => { try {
+    if (init) { bases = init.buffers.map(x => { if (x instanceof WebAssembly.Memory) { const u = new Uint8Array(x.buffer); u.mem = x; u.hashAt = init.hashAt; return u; } return new Uint8Array(x); }); seqs = new Int32Array(init.seq); hand = new Hand(pictures, 3, false); b = await new Between({ wasm: init.wasm, sinTable: new Uint32Array(init.sin) }).init(); b.e.midnight = !!init.midnight; if (init.simRing) { const br = await import('./bridge.js'); inject = br.injectSim; slotWords = br.SIM_SLOT_WORDS; simF = new Float32Array(init.simRing); simU = new Uint32Array(init.simRing); simView.f32 = simF; simView.u32 = simU; } jobs.postMessage('ready'); return; }
+    if (warmup != null) { if (b && bases?.[warmup]) syncRegions(b.e, bases[warmup], true); return; }
+    const { seq, which, state, game, due, of, parts, pack, wide, simSlot, noStep } = job; curWhich = which; curSeq = seq; b.e.pack = pack; // `isGone`: the game has moved on and uses the buffer again
+    if (state.regs) b._meta = { regs: state.regs, chains: state.chains, handles: state.handles };
+    if (simSlot != null && simF) { curOff = simSlot * slotWords; if (noStep) { b.e.step = null; simView.off = curOff; simView.nCars = simU[curOff + 2]; b.e.simView = simView; } else { b.e.simView = null; b.e.step = doInject; } } else { b.e.step = null; b.e.simView = null; }
+    for (const k of parts) { const at = due && due + k / of * STEP, t = clock(); if (isGone()) { stat.stale++; return; } if (at && t > at + 4) { stat.late++; continue; } const ok = b.draw(bases[which], state, game, k / of, isGone, 1, wide, !!noStep); if (ok && hand.send(b.e.device.ta, { due: at, between: 1 })) { stat.made++; stat.ms += clock() - t; } } bad = 0;
+  } catch (e) { if (++bad > 20) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); close(); } } };
+  jobs.onmessage = ({ data }) => { q = q.then(() => handle(data)); }; }; }
