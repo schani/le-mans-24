@@ -24,15 +24,18 @@ const teams = t => {
 };
 export async function openSimData(disc) {
   const [data, teamBytes] = await Promise.all([openData(disc), disc.load('/TEAMS.TXT')]);
-  const byModel = teams(td.decode(teamBytes)), physCache = new Map();
+  const byModel = teams(td.decode(teamBytes)), physCache = new Map(), trackCache = new Map(); let carsP = null;
   const load = async p => { const b = await data.load(p); if (!b) throw new Error('missing in DATA.ZIP: ' + p); return b; };
   return {
     data, teams: byModel, trim: trimOf,
     carClass: model => byModel.get((model ?? '').toLowerCase())?.cls ?? 'GTP',
     async track(trackPath, trackModel, playerClass = 'GTP') {
-      const lineFile = playerClass === 'GTS' ? 'GTSTRACK.PT2' : 'GTPTRACK.PT2';
+      const lineFile = playerClass === 'GTS' ? 'GTSTRACK.PT2' : 'GTPTRACK.PT2', key = `${trackPath}:${trackModel}:${lineFile}`;
+      if (trackCache.has(key)) return trackCache.get(key);
       const [collision, line] = await Promise.all([load(`${trackPath}/${trackModel}.COLLISIONSCENE`), load(`${trackPath}/${lineFile}`)]);
-      return { collision, line, trim: trimOf(trackModel), lineFile };
+      const trk = { collision, line, trim: trimOf(trackModel), lineFile };
+      if (trackCache.size >= 2) trackCache.delete(trackCache.keys().next().value);
+      trackCache.set(key, trk); return trk;
     },
     async car(carPath, carModel) {
       const info = byModel.get((carModel ?? '').toLowerCase());
@@ -48,11 +51,8 @@ export async function openSimData(disc) {
     // Preloads track + all cars into a synchronous bundle so js_step can initialize sim.wasm without awaiting.
     async preload(trackPath, trackModel, playerModel) {
       const playerCls = byModel.get((playerModel ?? '').toLowerCase())?.cls ?? 'GTP';
-      const [trk, ...list] = await Promise.all([
-        this.track(trackPath, trackModel, playerCls),
-        ...[...byModel.values()].map(c => this.car(c.path, c.model).then(r => [r.name, r])),
-      ]);
-      const cars = new Map(list);
+      carsP ??= Promise.all([...byModel.values()].map(c => this.car(c.path, c.model).then(r => [r.name, r]))).then(list => new Map(list));
+      const [trk, cars] = await Promise.all([this.track(trackPath, trackModel, playerCls), carsP]);
       return { track: trk, cars, car: name => cars.get((name ?? '').toLowerCase()) ?? cars.get((playerModel ?? '').toLowerCase()) };
     },
   };

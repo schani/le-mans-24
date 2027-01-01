@@ -160,7 +160,7 @@ function turbulence(s) {
   gl.generateMipmap(T); return t;
 }
 export class Air {
-  constructor(s) {
+  constructor(s, defer = false) {
     this.s = s; const { gl } = s;
     this.dry = { final: s.p.final }; this.wet = { final: s.program(SCREEN, FINAL, { uSpray: 0, uWater: 28 }) };
     const units = { uFront: 15 };
@@ -179,9 +179,9 @@ export class Air {
     gl.bindVertexArray(null);
     // Forecast changes after Scene.prepare(). In particular the sky has no
     // per-draw uniforms until the first strike, but needs its samplers now.
-    s.finishPrograms();
+    if (!defer) s.finishPrograms();
   }
-  start(wet) { if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  start(wet) { if (!wet) { if (!this.dry.final) { const d = this.s.dryPrograms(); for (const k of ['final', 'sky', 'back', 'env', 'mirrorSky']) this.dry[k] = d[k]; } if (this.crowd && !this.crowd[0]) this.crowd[0] = this.s.crowd.dry(); } if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
   idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.w = this.h = 0; this.trails = []; this.line = this.track = this.nearest = null; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
