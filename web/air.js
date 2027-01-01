@@ -24,7 +24,7 @@ void main() {
   if (aSize.w < 0.0) {
     opacity *= sunlight(p,vec3(0,1,0))*smoothstep(0.0,0.045,uSun.y)*(1.0-uSun.w);
     c += uSunCol.rgb*uMisc.x*0.23;
-  } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.92 + 2.0 * uHaze.w);
+  } else c += vec3(1.0,0.019,0.004) * aSize.w * (0.19 + 1.6 * uHaze.w);
   mist = vec4(squeeze(c), opacity * smoothstep(0.65, 2.7, e.z));
   detail = vec4(aFlow.xy, e.z, 1.0 / aAt.w);
 }`;
@@ -168,7 +168,7 @@ export class Air {
           const b = 0.21*1.68**m, r = width*0.66+b*0.24, out = side*b*(rear ? 0.21 : 0.32);
           const fan = a*(rear?0.74:0.26)*sat((110-far)/40)*(1-chase*0.51)*(1-b*0.085);
           this.puff(X-ax*b-az*out,Y-ay*b+0.04+b*0.112,Z-az*b+ax*out,r,r*0.69,fan,
-            rear ? sat(1-Math.abs(b-1.1))*0.86 : 0,j*2+k*0.37+m*0.13,t*2,sideView*1.33,sideView*0.24);
+            rear ? sat(1-Math.abs(b-1.15)*1.65)*0.81 : 0,j*2+k*0.37+m*0.13,t*2,sideView*1.33,sideView*0.24);
         }
       }
       const bx=x-ax*2.25, by=y-ay*2.25, bz=z-az*2.25;
@@ -177,9 +177,9 @@ export class Air {
         // crosswind only as it loses speed, before the detached wake takes over.
         for (let m=0;m<9;m++) {
           const b=0.34*1.61**m, u=b/(4+b), lift=speed*u, drift=b*b*0.00067;
-          const a=water*(0.56-0.31*u)*(1-chase*0.985);
-          this.puff(bx-ax*b+wx0*drift,by-ay*b+0.32+2.04*lift,bz-az*b+wz*drift,
-            0.87+b*0.146,0.51+lift*0.87+b*0.058,a,0.48/(1+b*b),j+m*0.27,t*1.6,sideView*1.31,sideView*(0.46-0.48*u));
+          const a=water*(0.64-0.32*u)*(1-chase*0.985);
+          this.puff(bx-ax*b+wx0*drift,by-ay*b+0.31+2.48*lift,bz-az*b+wz*drift,
+            0.87+b*0.146,0.45+lift*1.14+b*0.058,a,0.22/(1+b*b),j+m*0.27,t*1.6,sideView*1.31,sideView*(0.46-0.48*u));
         }
         const p = c.path.at(-1); if (!p || Math.hypot(bx-p.x,bz-p.z)>2.2) c.path.push({ x:bx,y:by,z:bz,t,water,speed });
       }
@@ -305,11 +305,12 @@ const VEIL = SKY_FS.replace('uniform float uSunY', 'uniform float uCover, uSunY'
 // of a short exposure of a drop travelling relative to the camera.
 const FALL = F + VOLUME + QUAD + `
 uniform sampler2D uNear; uniform vec3 uMove, uTravel;
-out vec2 v; flat out vec4 info;
+out vec2 v; flat out vec4 info; flat out float vSeed;
 void main() {
   v = corner(); gl_Position = vec4(2,2,2,1); info = vec4(0);
   float id = float(gl_InstanceID);
   vec2 key = vec2(gl_InstanceID & 63, gl_InstanceID >> 6);
+  vSeed=hash12(key.yx+2.4);
   float a = hash12(key+7.1), b = hash12(key.yx+31.7), c = hash12(key+83.4);
   vec3 p; float life = 0.0, k; vec2 delta;
   if (id < 9600.0) {
@@ -323,9 +324,9 @@ void main() {
     if (e.z<0.4) return;
     vec2 path = (speed.xy-speed.z*e.xy/e.z)*uProj.xy*uSize.xy;
     vec2 n = normalize(path+0.0001);
-    float span=(0.003+0.0026*c)*min(1.0,17.0/max(1.0,length(uMove)));
+    float span=min(0.004+0.003*c,64.0*e.z/max(1.0,length(path)));
     delta = v.y*path*span + v.x*vec2(-n.y,n.x)*max(e.z*(1.9+0.65*c),4.5)*uSize.y/1080.0;
-    k *= (0.29+0.46*a)*(1.0-smoothstep(60.0,154.0,length(path)*span/e.z))/layer;
+    k *= (0.35+0.49*a)/layer;
   } else {
     // Impact sites are sampled on the visible surface, including car roofs
     // and barriers. Move them outwards during the short life of the crown.
@@ -340,7 +341,7 @@ void main() {
     if (z > 26.0 || z < 0.7) return;
     p = transpose(mat3(uView))*vec3((uv*2.0-1.0)/uProj.xy,1)*z;
     k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.68;
-    delta = vec2(v.x*((0.011+life*0.036)*(0.55+c)),(v.y+0.6)*life*(1.0-life)*0.122*(0.38+a))*uProj.xy*uSize.xy;
+    delta = vec2(v.x*((0.008+life*0.029)*(0.55+c)),(v.y+0.6)*life*(1.0-life)*0.105*(0.38+a))*uProj.xy*uSize.xy;
   }
   vec3 e = mat3(uView)*p, cellAt = cell(p);
   float open = skyShare(textureLod(uVolumeMap,cellAt,0.0),vec3(0,1,0));
@@ -354,15 +355,17 @@ void main() {
   info = vec4(e.z,k,life,clamp(lamp,0.0,1.0));
   gl_Position = vec4(e.xy*uProj.xy+delta*uSize.zw,0.0,e.z);
 }`;
-const WATER = F + `uniform sampler2D uPicture, uNear; in vec2 v; flat in vec4 info; out vec4 o;
+const WATER = F + `uniform sampler2D uPicture, uNear; in vec2 v; flat in vec4 info; flat in float vSeed; out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy*uSize.zw*uMisc.w;
   float z = uProj.z/max(1e-7,NEAR(texture(uNear,uv)).r), a;
   if (info.z == 0.0) a = (1.0-v.x*v.x)*(1.0-v.y*v.y)*smoothstep(-0.1,0.1,z-info.x);
   else {
-    float r = abs(v.x), arc = -0.45+1.37*r*r;
-    float jet = 0.5+0.5*cos(v.x*18.0+info.z*4.0+info.x*9.0);
-    a = (1.0-smoothstep(0.04,0.54,abs(v.y-arc)))*(1.0-r*r)*jet + 0.14*max(0.0,1.0-dot(v,v));
+    float r=abs(v.x), arc=-0.4+(0.5+vSeed)*r*r+(vSeed-0.5)*v.x;
+    float jet=sin(v.x*(13.0+vSeed*25.0)+vSeed*41.0+info.z*1.8);
+    arc+=0.22*sin(v.x*7.0+vSeed*32.0);
+    a = (1.0-smoothstep(0.04,0.48,abs(v.y-arc)))*(1.0-r*r)*smoothstep(0.12,0.95,jet)
+      + (0.12+0.24*vSeed)*max(0.0,1.0-dot(v,v));
   }
   vec3 behind = texture(uPicture,uv).rgb;
   float light = 1.22-0.67*lum(behind)+1.28*info.w-0.76*uHaze.w;
