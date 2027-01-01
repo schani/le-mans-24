@@ -18,25 +18,37 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   vec3 e = mat3(uView) * r;
   vec2 end = 0.5 + 0.5 * uProj.xy * e.xy / max(e.z, 0.05), stepUV = end - uv;
   float z = gl_FragCoord.w * uProj.z, a = 0.0, b = 1.0, found = 0.0;
-  for (int i = 1; i <= 12; i++) {
-    float t = float(i) * (1.0 / 12.0);
+  for (int i = 1; i <= 14; i++) {
+    float t = float(i) * (1.0 / 14.0);
     float h = NEAR(textureLod(uNear, uv + t * stepUV, 0.0)).r / z;
-    if (h > 1.0 - t && h < 1.025) { b = t; found = 1.0; break; }
+    if (h > 1.0 - t && h < 1.0) { b = t; found = 1.0; break; }
     a = t;
   }
-  if (found > 0.0) for (int i = 0; i < 5; i++) {
+  if (found > 0.0) for (int i = 0; i < 7; i++) {
     float t = (a + b) * 0.5, h = NEAR(textureLod(uNear, uv + t * stepUV, 0.0)).r / z;
-    if (h > 1.0 - t && h < 1.025) b = t; else a = t;
+    if (h > 1.0 - t && h < 1.0) b = t; else a = t;
   }
   vec2 hit = uv + b * stepUV;
-  vec2 edge = min(hit, 1.0 - hit);
-  float valid = smoothstep(0.0, 0.045, min(edge.x, edge.y));
   float h = NEAR(textureLod(uNear, hit, 0.0)).r / z;
-  valid *= 1.0 - smoothstep(0.035, 0.26, abs(h - (1.0 - b)));
-  vec3 sky = mirrored(r, 1.0) * uMisc.x;
-  vec3 clear = min(unsqueeze(textureLod(uPicture, hit, 0.0).rgb), 12.0);
-  vec3 soft = textureLod(uSmear, hit, 0.0).rgb;
-  return mix(sky, mix(soft, clear, 0.13 + 0.8 * pool), valid);
+  // Finish at the actual surface, even when it sits between two depth texels.
+  float t = clamp(1.0-h,a,b);
+  vec2 p = uv + t * stepUV, edge = min(p,1.0-p);
+  float valid = smoothstep(0.0,0.075,min(edge.x,edge.y));
+  float error = abs(h-(1.0-t)), thickness = 0.009 + 0.08*h*h;
+  valid *= (1.0-smoothstep(thickness,thickness*3.5,error)) * smoothstep(0.0,0.08,t);
+  // Blur over the angular footprint of a cone whose tip is at the road.
+  // The distant reflected scene spreads over more of the cone than a kerb.
+  float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
+  vec2 dy = vec2(0,0.016*blur);
+  vec3 soft = textureLod(uSmear,p,0.0).rgb * 5.0;
+  for (int i=1; i<=4; i++) {
+    vec2 offset = float(i)*dy;
+    soft += (textureLod(uSmear,p+offset,0.0).rgb + textureLod(uSmear,p-offset,0.0).rgb)*(5.0-float(i));
+  }
+  vec4 sharp = textureLod(uPicture,p,0.0);
+  vec3 detail = min(unsqueeze(sharp.rgb),8.0);
+  vec3 sky = mirrored(r, mix(2.7,1.0,pool))*uMisc.x;
+  return mix(sky,mix(soft*0.04,detail,pool*(0.72-0.31*t)), valid);
 }
 // Sample the upside-down cars and their bulbs together. The narrow core
 // stays attached to the contact patch and the film drags light towards us.
@@ -62,14 +74,19 @@ void main() {
   float lane = road * smoothstep(0.5, 0.8, vWorn.w) * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
   float film = uRain.y * (1.0 - uRain.w * (0.35 + 0.65 * lane));
   float mm = (hollow - (1.0 - 0.36 * uRain.z)) * 25.0 * (1.0 - 0.5 * lane * uRain.w);
-  float pool = smoothstep(-0.18, 0.85, mm) * smoothstep(0.0, 0.1, uRain.z);
+  float pool = smoothstep(0.0, 1.85, mm) * smoothstep(0.0, 0.1, uRain.z);
   float open = skyShare(textureLod(uVolumeMap, cell(vP), 0.0), vec3(0,1,0));
-  float wet = mix(film * (0.52 + 0.72 * hollow), 1.0, pool) * smoothstep(0.12, 0.68, open);
-  wet *= mix(0.18 + 0.44 * pool, 1.0, road) * (1.0 - smoothstep(38.0, 175.0 - 62.0 * uWeather.z, d));
+  float wet = mix(film * (0.48 + 0.64 * hollow), 1.0, pool) * mix(0.11,1.0,smoothstep(0.08,0.62,open));
+  // Alpha of opaque asphalt holds the fraction not painted. Keep white lines
+  // visible even through the strongest reflection on the starting grid.
+  wet *= mix(1.0,0.16+0.84*textureLod(uPicture,uv,0.0).a,road);
+  wet *= mix(0.13 + 0.27 * pool, 1.0, road) * (1.0 - smoothstep(38.0, 175.0 - 62.0 * uWeather.z, d));
   if (wet < 0.002) discard;
   vec2 q = vP.xz + mod(uEye.xz, 320.0);
   vec4 stone = texture(uDetail, vec3(q * 0.4, 0));
   float grain = stone.z - 0.5;
+  float grit = texture(uDetail,vec3(q*0.1,4)).b - 0.5;
+  pool *= smoothstep(-0.42,0.75,mm + 0.66*grit + 0.26*grain);
   // Two travelling wave trains, weighted by the wind along each axis.
   vec2 waveUV = q * 0.2 - vec2(0.06,0.09) * uWind.z;
   vec2 wind = (texture(uDetail, vec3(waveUV, 4)).gb - 0.5) * uWind.xy;
@@ -84,27 +101,27 @@ void main() {
     float ring = length(xy) - age*0.34;
     wave = sin(ring*64.0) * exp(-ring*ring*140.0) * age*(1.0-age)*2.4 * pool * uRain.x * (1.0-smoothstep(4.0,15.0,d));
   }
-  vec3 r = reflect(-v, n); r.y += wave * 0.048 + wake.y * (0.056 + 0.16*grain);
-  r.y += (grain * 0.19 * (1.0 - pool) + dot(wind,v.xz) * 0.005 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
-  r.xz += (stone.xy - 0.5) * mix(0.026, 0.004, pool);
+  vec3 r = reflect(-v, n); r.y += wave * 0.024 + wake.y * (0.056 + 0.16*grain);
+  r.y += ((grain * 0.055 + grit * 0.072) * (1.0 - pool) + dot(wind,v.xz) * 0.005 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
+  r.xz += (stone.xy - 0.5) * mix(0.013, 0.002, pool);
   float grazing = 1.0 - clamp(dot(n,v), 0.0, 1.0);
-  float f = (0.082 + 0.43 * pow(grazing, 4.0)) * mix(0.64, 1.0, pool);
-  vec3 c = reflected(r, uv, pool) * (1.0 + wave * 0.6 + wake.y * 0.52);
+  float f = (0.082 + 0.43 * pow(grazing, 4.0)) * mix(0.41, 1.0, pool);
+  vec3 c = reflected(r, uv, pool) * (1.0 + wave * 0.86 + wake.y * 0.52);
   vec4 car = vehicles(uv,pool,grain,wave,d);
   c = c*(1.0-car.a) + car.rgb*(1.0 + grain*0.65 + wave*0.48);
-  o = vec4(c * f * wet * (1.0 + grain * (1.0 - pool)), 1.0);
+  o = vec4(c * f * wet * (1.0 + (grain * 1.25 + grit * 0.9) * (1.0 - pool)), 1.0);
 }`;
-// Streaks are a vertical convolution of exposed radiance, so small bright lights
-// carry across many stones. The puddles look straight into the sharp picture.
+// Low-pass before tracing: a narrow bright tube must not turn into a dotted
+// line as the ray walks past it. Four bilinear footprints cover a 4x4 square.
 const SMEAR = F + `
 in vec2 uv; uniform sampler2D uPicture; out vec4 o;
 void main() {
   vec3 sum = vec3(0);
-  for (int i = -9; i <= 9; i++) {
-    vec3 c = unsqueeze(textureLod(uPicture, uv + vec2(0, float(i) * 0.006), 0.0).rgb);
-    sum += min(c, 20.0) * (10.0 - abs(float(i)));
+  for (int i=0;i<4;i++) {
+    vec2 offset = (vec2(i&1,i>>1)*2.0-1.0)*uSize.zw;
+    sum += min(unsqueeze(textureLod(uPicture,uv+offset,0.0).rgb),14.0);
   }
-  o = vec4(sum * 0.01, 1.0);
+  o = vec4(sum*0.25,1.0);
 }`;
 export function surface(s) {
   if (s.printed) return;

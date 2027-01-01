@@ -64,7 +64,7 @@ void main() {
     rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
 #ifdef WET
     film *= 1.0 - uRain.w * (0.35 + 0.65 * known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x))));
-    stripeWet = paint; b *= 1.0 - 0.72 * film;
+    stripeWet = paint; a = 1.0 - paint; b *= 1.0 - 0.72 * film;
 #endif
     n = normalize(n - vec3(b.x, 0.0, b.y)); ao = mix(1.0, clamp(st.w * 1.6, 0.55, 1.0), near * 0.7);
     if (known > 0.0) { // what the race cars leave: rubber on their line, black marks where they brake, crumbs beside the line, and leaves
@@ -102,9 +102,14 @@ void main() {
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
 #ifdef WET
   film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
-  if (cl == 1) { alb *= mix(1.0 - 0.64 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
-  else if (cl == 2) { alb *= mix(vec3(1), vec3(0.45, 0.61, 0.49), film); rough *= 1.0 - 0.45 * film; }
-  else if (cl != 6 && !room) { alb *= 1.0 - (cl == 3 ? 0.58 : 0.27) * film; rough *= 1.0 - 0.48 * film; }
+  if (cl == 1) { alb *= mix(1.0 - 0.58 * film, 1.0 + 0.52 * film, stripeWet); rough = mix(rough, 0.38, film); }
+  else if (cl == 2 || cl == 3) {
+    float soil = max(film, uRain.z*0.87);
+    alb *= mix(vec3(1), cl == 2 ? vec3(0.40,0.55,0.44) : vec3(0.34,0.31,0.28), soil);
+    rough = mix(rough,0.70,soil);
+  }
+  else if (cl == 4) { alb *= 1.0-0.42*film; rough = mix(rough,0.53,film); }
+  else if (cl != 6 && !room) { alb *= 1.0 - 0.34 * film; rough *= 1.0 - 0.48 * film; }
 #endif
   if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
     if (vR.x > 0.5) alb *= 0.75;
