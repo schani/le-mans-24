@@ -30,7 +30,7 @@ export class Showroom {
   fetch(k) { const n = this.row.length, i = this.row[(k + n) % n], { kept } = this; if (kept.has(i)) { const v = kept.get(i); kept.delete(i); kept.set(i, v); } else { kept.set(i, this.s.ask({ job: 'car', info: this.s.tables.cars[i], whole: true })); this.reading = kept.get(i).catch(() => {}); while (kept.size > 5) kept.delete(kept.keys().next().value); } return kept.get(i); }
   // puts the chosen car there: at once behind the ink, or it drives in from behind (dir 1) or from ahead (-1)
   async enter() { const { s } = this, key = s.car, there = () => s.car === key && s.screen === 'car', c = await this.model(); if (!there()) return; await s.covered(); if (!there()) return; this.leave(); this.road.want(key, 1); this.bring(c, key, -5); this.shine(); s.present(this); this.portraits(); }
-  leave() { this.road.cars.forEach(m => m.free()); this.road = new Queue(); this.front = null; this.size = 0; const { gl } = this.s; this.shades?.forEach(d => { gl.deleteTexture(d.t); gl.deleteFramebuffer(d.f); }); this.shades = null; }
+  leave() { this.road.cars.forEach(m => m.free()); this.road = new Queue(); this.front = null; this.size = 0; const { gl } = this.s; this.shades?.forEach(d => { gl.deleteTexture(d.t); gl.deleteFramebuffer(d.f); }); this.shades = null; if (this.sun.number) { gl.deleteTexture(this.sun.number); this.sun.number = null; } }
   // the model of the chosen car. (Cars that are passed over while another one is still being read are not read at all)
   async model() { const key = this.s.car; if (!this.kept.has(key)) { await this.reading; if (this.s.car !== key) return null; } return this.fetch(this.at); }
   bring(c, key, at) { const m = this.parade.load(c, false); m.key = key; this.road.add(m, at, this.seen); }
