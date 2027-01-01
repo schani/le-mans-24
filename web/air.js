@@ -123,6 +123,7 @@ export class Air {
     s.finishPrograms();
   }
   start(wet) { if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.w = this.h = 0; this.trails = []; this.line = this.track = this.nearest = null; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -264,7 +265,7 @@ export class Air {
   draw(pic,cam,player) {
     const s=this.s, { gl }=s, T=gl.TEXTURE_2D, {w,h}=s.glow[0];
     this.wakes(pic.wheels,cam,player ?? cam.eye);
-    if (w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
+    if (!this.map || w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
     s.plain(); s.target(this.map); gl.viewport(0,0,w,h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
     if (this.n || this.k) {
       gl.activeTexture(gl.TEXTURE0+28); gl.bindTexture(T,this.noise); gl.activeTexture(gl.TEXTURE0);

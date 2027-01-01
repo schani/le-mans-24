@@ -318,7 +318,7 @@ export class Wheels {
   }
   // for the body of car `id`
   body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (u.uFlow) gl.uniform2f(u.uFlow, f?.speed ?? 0, f?.run ?? 0); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
-  clear() { this.known.clear(); this.cars.clear(); this.shapes?.clear(); }
+  clear() { this.known.clear(); this.cars.clear(); this.shapes?.clear(); this._framePool.clear(); }
   draw() {
     const order = this._order, data = this.data, { gl } = this.s, n = this.n; if (!n) return;
     let close = 0;
