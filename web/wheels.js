@@ -78,17 +78,17 @@ export class Wheels {
       void main() {
         float heat = vPart > 0.5 ? pow(vD.w, 3.0) : 0.0;
         vec3 c = (uSky.rgb + uSunCol.rgb * max(0.0, dot(vN,uSun.xyz)) / PI) * (vPart < 0.5 ? 0.018 : 0.10);
-        o = vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(16.0,30.0,length(vP)));
+        o = vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
       }`);
   }
   // Reuse the instances already uploaded for the main view, with the coarse mesh.
-  reflect(p) {
+  reflect(p, limit) {
     const { gl } = this.s, g = this.parts[1]; let n = 0;
-    while (n < this.n && this._order[n].d < 31) n++;
+    while (n < this.n && this._order[n].d < limit + 2.2) n++;
     if (!n) return;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.useProgram(p.p);
     for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, k * 16);
-    gl.drawElementsInstanced(gl.TRIANGLES, g.solid + g.spokes, gl.UNSIGNED_SHORT, g.first * 2, n);
+    gl.drawElementsInstanced(gl.TRIANGLES, g.solid, gl.UNSIGNED_SHORT, g.first * 2, n);
   }
   wet() { return this.s.program(VS, FS.replace('void main()', '\n#define WET\nvoid main()'), { uLetters: 28 }); }
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];

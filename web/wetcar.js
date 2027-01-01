@@ -44,7 +44,7 @@ void main() {
     float lamp = glass * (0.48 + 0.52 * bulb.x * bulb.z);
     c += vec3(1.0,0.044,0.012) * lamp * (0.08 + 0.48*uWhole[1].w + 3.4*uWhole[3].w);
   }
-  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(16.0,30.0,length(vP)));
+  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(10.0,17.0,length(vP)));
 }`;
 
 export class Inverted {
@@ -69,20 +69,28 @@ export class Inverted {
     s.plain(); gl.viewport(0,0,a,b); gl.clearColor(0,0,0,0); gl.clearDepth(s.farthest); gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.nearer);
     list.length = 0; planes.clear();
+    // The stream is sorted by material. Select by distance before traversing
+    // it so the player's own reflection survives a crowded starting grid.
+    for (const r of lists3.solid) if (r.body && !r.skip) {
+      const p = r.body.place;
+      if (!planes.has(p)) planes.set(p, Math.hypot(p[12],p[13],p[14]));
+    }
+    const limit = Math.min(17, [...planes.values()].sort((x,y) => x-y)[2] ?? 17);
+    planes.clear();
     for (const batch of [lists3.solid, lists3.stickers, lists3.glass]) for (const r of batch) {
-      if (!r.body || r.skip) continue;
-      const { place: p, level } = r.body;
+      if (!r.body || r.skip || r.body.k < 0) continue;
+      const { place: p } = r.body;
       let place = planes.get(p);
       if (!place) {
-        if (planes.size >= 4 || Math.hypot(p[12],p[13],p[14]) > 31) continue;
+        if (Math.hypot(p[12],p[13],p[14]) > limit) continue;
         const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
         if (!fr) continue;
         place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
         place[15] = p[15] - 1; planes.set(p,place);
       }
-      list.push({ ...r, body: { ...r.body, place, level: level ? 2 : 1 } });
+      list.push({ ...r, body: { ...r.body, place, level: 2 } });
     }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW); s.stream(list,0,this); gl.frontFace(gl.CCW);
-    wheels.reflect(this.tyres); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
+    wheels.reflect(this.tyres, limit); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
   }
 }
