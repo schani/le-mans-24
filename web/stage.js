@@ -1,3 +1,4 @@
+import { Sheet } from './sheet.js';
 import { fields as rows, tracks } from './settings.js';
 // The choice of circuit, car and race inside the game, as a series of racing posters. This worker draws; scout.js reads the models from the disc for it; the page (main.js) sends keys and gets the choice. One poster each: circuits.js, showroom.js, race.js.
 import { Circuits } from './circuits.js'; import { Showroom } from './showroom.js'; import { Race } from './race.js'; import { Cards, words, long, slab, lean, button, clean, css, reads } from './sign.js'; import { setOf, inksOf, lettersOf } from './inks.js'; import { film, GRAIN, reel } from './grain.js';
@@ -41,22 +42,37 @@ export class Stage {
   covered() { const left = this.wipe.on + 0.34 - performance.now() / 1000; return new Promise(r => setTimeout(r, Math.max(0, left * 1000))); }
   uncover() { this.wipe.off = -1; } // (from the next picture on, which may take a moment)
   // ---- the cards
-  lay() { if (!this.tables) return; this.cards.put([...this.here.cards(), this.foot()], this.now, this.unit, this.width, this.height); }
+  lay() { if (!this.tables) return; const view = this.panel ? Object.create(this) : this;
+    if (this.panel) {
+      view.unit = Math.min(this.height / 1080, this.width / (this.aspect < 0.58 ? 1020 : 1300));
+      view.W = this.width / view.unit; view.H = this.height / view.unit;
+    }
+    const cards = this.panel ? this.panel.cards(view) : this.here.cards();
+    this.cards.put([...cards, view.foot()], this.now, view.unit, this.width, this.height);
+    this.spots = view.spots; this.hitUnit = view.unit; }
   // the name of what is chosen in large letters, and two lines on slabs below it
-  title(large, small, line, most = 196) { const [paper, ink, a, b] = this.letters, { W } = this, high = Math.min(most, most * W * 0.46 / long(large, most)), wide = long(large, high), turn = -0.05, out = [];
+  title(large, small, line, most = 196) { const [paper, ink, a, b] = this.letters, { W } = this, high = Math.min(most, most * W * (this.panel ? 0.82 : 0.46) / long(large, most)), wide = long(large, high), turn = -0.05, out = [];
     out.push({ name: 'place', key: large + this.set + high, again: true, x: 64, y: 58 + wide * -Math.sin(turn), w: wide, h: high, edge: 70, from: [-W * 0.7, 40], paint: g => { g.rotate(turn); lean(g, high, () => { g.fillStyle = g.strokeStyle = css(ink); for (let k = 15; k >= 0; k -= 1.5) words(g, large, k * 0.9, k, high, { stroke: 15 }); g.fillStyle = css(paper); words(g, large, 0, 0, high); }); } });
     const row = (id, text, y, x, h, back, front, wait) => { const w = long(text, h * 0.56, 3) + h * 0.95; out.push({ name: id, key: text + this.set, again: true, wait, x, y: y + w * -Math.sin(turn), w, h, edge: 30, from: [-W * 0.6, 34], paint: g => { g.rotate(turn); g.fillStyle = css(ink); slab(g, 7, 8, w, h); g.fillStyle = css(back); slab(g, 0, 0, w, h); g.fillStyle = css(front); lean(g, h / 2, () => words(g, text, h * 0.475, h * 0.22, h * 0.56, { apart: 3 })); } }); };
-    let y = 58 + high + 34; if (small) { row('kind', small, y, 56, 82, a, reads(ink, paper, a), 0.05); y += 94; } row('where', line, y, 40, 62, b, reads(ink, paper, b), 0.1); this.below = y + 62; return out; }
+    let y = 58 + high + 34; if (small) { row('kind', small, y, 56, 82, a, reads(ink, paper, a), 0.05); y += 94; } row('where', line, y, 40, Math.min(62, (W - 100) * 62 / (long(line, 62 * 0.56, 3) + 62)), b, reads(ink, paper, b), 0.1); this.below = y + 62; return out; }
   // what the buttons do, on a bar at the bottom: each poster says it as [[buttons], words]
-  foot() { const [paper, ink] = this.letters, { W, H } = this, k = this.names, items = W >= 1650 && k.a === 'ENTER' ? [...this.here.keys, [['music'], 'MUSIC']] : this.here.keys, size = 44, gap = 58, wide = items.map(([b, t]) => b.reduce((s, n) => s + Math.max(size, long(clean(k[n]), size * 0.46) + size * 0.62) + 8, 0) + 10 + long(t, 25, 3)), all = wide.reduce((s, v) => s + v + gap, -gap), start = (W - all) / 2; this.spots = []; { let x = start; items.forEach(([b], i) => { const e = x + wide[i]; if (b.length > 1) b.forEach((n, j) => this.spots.push([n, x + j * (size + 8), x + (j + 1) * (size + 8)])); else this.spots.push([b[0], x - 10, e + 10]); x = e + gap; }); }
+  foot() { const [paper, ink] = this.letters, { W, H } = this, k = this.names, items = W >= 1650 && k.a === 'ENTER' ? [...(this.panel ?? this.here).keys, [['music'], 'MUSIC']] : (this.panel ?? this.here).keys, size = W < 1200 ? 36 : 44, gap = W < 1200 ? 22 : 58, wide = items.map(([b, t]) => b.reduce((s, n) => s + Math.max(size, long(clean(k[n]), size * 0.46) + size * 0.62) + 8, 0) + 10 + long(t, 25, 3)), all = wide.reduce((s, v) => s + v + gap, -gap), start = (W - all) / 2; this.spots = []; { let x = start; items.forEach(([b], i) => { const e = x + wide[i]; if (b.length > 1) b.forEach((n, j) => this.spots.push([n, x + j * (size + 8), x + (j + 1) * (size + 8)])); else this.spots.push([b[0], x - 10, e + 10]); x = e + gap; }); }
     return { name: 'foot', key: JSON.stringify([items, k, W, this.set]), x: 0, y: H - 74, w: W, h: 74, from: [0, 90], paint: g => { g.fillStyle = css(ink); g.fillRect(0, 0, W, 74); let x = start; for (const [b, t] of items) { for (const n of b) x += button(g, k[n], x, 37, paper, ink, size) + 8; x += 10; g.fillStyle = css(paper); lean(g, 37, () => { x += words(g, t, x, 24.5, 25, { apart: 3 }); }); x += gap; } } }; }
   // ---- what the player does
-  // Keys can arrive here before the page has opened the sheet.
-  sheet() { this.inSheet = true; this.tell({ cmd: 'back' }); }
-  key(k) { if (this.inSheet) this.tell({ cmd: 'sheetKey', key: k }); else if (k === 'music') this.tell({ cmd: 'music' }); else if (k === 'start') this.tell({ cmd: 'start' }); else this.here.key(k); }
-  hit(x, y) { x /= this.unit; y /= this.unit; if (y > this.H - 74) { const b = this.spots?.find(([, a, e]) => x >= a && x <= e); if (b) this.key(b[0]); } else this.here.hit(x, y); }
+  sheet() { this.panel = new Sheet(this); this.lay(); this.panel.say(); }
+  key(k) {
+    if (k === 'music') {
+      this.saved.music = !this.saved.music; this.tell({ cmd: 'music' });
+      if (this.panel) this.lay();
+    } else if (this.panel) this.panel.key(k);
+    else if (k === 'start') this.tell({ cmd: 'start' });
+    else this.here.key(k);
+  }
+  hit(x, y) { const unit = this.hitUnit ?? this.unit; x /= unit; y /= unit; if (y > this.height / unit - 74) { const b = this.spots?.find(([, a, e]) => x >= a && x <= e); if (b) this.key(b[0]); } else (this.panel ?? this.here).hit(x, y); }
   // ---- one picture
-  draw(t) { const { gl, width, height, aspect } = this, w = this.wipe; this.now = t; if (w.off === -1) w.off = t; if (w.off && t - w.off > 0.6) w.on = w.off = 0; gl.bindFramebuffer(gl.FRAMEBUFFER, this.many.f); gl.viewport(0, 0, width, height); gl.clearColor(...(this.tables ? this.letters[1] : [0, 0, 0]), 1); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT); this.shown?.draw(t);
+  draw(t) { const { gl, width, height, aspect } = this, w = this.wipe; this.now = t; if (w.off === -1) w.off = t; if (w.off && t - w.off > 0.6) w.on = w.off = 0; gl.bindFramebuffer(gl.FRAMEBUFFER, this.many.f); gl.viewport(0, 0, width, height); gl.clearColor(...(this.tables ? this.letters[1] : [0, 0, 0]), 1); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT); // Let the landscape drift more slowly behind the controls.
+    this.drift = (this.drift ?? t) + (t - (this.lastFrame ?? t)) * (this.panel ? 0.25 : 1);
+    this.lastFrame = t; this.shown?.draw(t);
     if (w.on) { const { p, u } = this.wiper; gl.useProgram(p); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.uniform4f(u.uWipe, Math.min(1, (t - w.on) / 0.34), w.off ? Math.min(1, (t - w.off) / 0.55) : 0, w.dir, aspect); gl.uniform3fv(u.uStroke, w.inks); gl.bindVertexArray(this.none); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND); }
     this.cards.draw(t);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.many.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.one.f); gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST); gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.DEPTH_TEST);
@@ -67,17 +83,19 @@ if (typeof WorkerGlobalScope !== 'undefined' && self.name === 'stage') { let sta
   const scout = new Worker(new URL('scout.js', import.meta.url), { type: 'module', name: 'scout' }), waiting = new Map(); let id = 0; scout.onmessage = ({ data }) => { const [ok, no] = waiting.get(data.id); waiting.delete(data.id); if (data.error) no(Object.assign(new Error(data.error), { stack: data.stack })); else ok(data.r); }; scout.onerror = e => fail(new Error(e.message || 'scout.js could not be loaded.')); const ask = m => { const p = new Promise((ok, no) => { waiting.set(++id, [ok, no]); scout.postMessage({ ...m, id }); }); p.catch(() => {}); return p; };
   let there; const opened = new Promise(r => { there = r; }); // what is pressed before the disc's lists are here waits for them
   let frames = 0, spent = 0; const loop = () => { if (stage.waits) return; try { const t = performance.now(); stage.draw(t / 1000); spent += performance.now() - t; if (++frames % 60 === 0) { self.postMessage({ cmd: 'pace', ms: spent / 60, t }); spent = 0; } next(loop); } catch (e) { fail(e); } };
-  const on = { async open({ canvas, source, tables, chosen = {}, names, fields, reduced }) {
+  const on = { async open({ device, canvas, source, tables, chosen = {}, names, fields, reduced }) {
       const trackIdx = Math.max(0, tables.tracks.findIndex(t => t.TrackPath + ' ' + t.TrackModel === chosen.track));
       const screen = chosen.screen ?? 'track';
       let first = null;
       if (screen === 'track') { const t0 = tables.tracks[trackIdx], u = Math.min(canvas.height / 1080, canvas.width / 1300), H = canvas.height / u, y = v => 1 - 2 * v / H, sky = Math.max(320, H * 0.30); first = { path: t0.TrackPath, model: t0.TrackModel, aspect: canvas.width / canvas.height, room: [[-0.88, y(H - 206 - 46), 0.92, y(sky + 34)], [-0.1, y(430)], y(sky)] }; }
       const asked = ask({ job: 'open', source, tracks: tables.tracks.map(t => t.TrackPath), first });
-      stage = new Stage(canvas, tell, ask); stage.reduced = reduced; stage.now = performance.now() / 1000; stage.names = names; stage.saved = chosen; stage.fields = fields; stage.inks = chosen.graphics === 'poster' ? chosen.inks : 'track';
+      stage = new Stage(canvas, tell, ask); stage.device = device; stage.reduced = reduced; stage.now = performance.now() / 1000; stage.names = names; stage.saved = chosen; stage.fields = fields; stage.inks = chosen.graphics === 'poster' ? chosen.inks : 'track';
       const { maps, track } = await asked; stage.maps = maps; for (const c of tables.cars) c.CarNumber = PAINTED[c.CarModel] ?? c.CarNumber; stage.tables = tables; stage.track = trackIdx; stage.car = Math.max(0, tables.cars.findIndex(c => c.CarPath + ' ' + c.CarModel === chosen.car)); stage.screen = screen;
       if (track && first) stage.screens.track.kept.set(first.path + stage.aspect, Promise.resolve(track));
       stage.wipe.on = -9; stage.wipe.inks = stage.strokes(); tell({ cmd: 'open' }); next(loop); stage.lay(); there(); await stage.here.enter(); if (stage.screen === 'track') setTimeout(() => { if (stage && !stage.waits) stage.screens.car.parade; }, 16); },
     async pick({ track, car, inks, screen }) { const find = (l, f, v) => l.findIndex(x => f(x) === v), t = find(tables().tracks, x => x.TrackPath + ' ' + x.TrackModel, track), c = find(tables().cars, x => x.CarPath + ' ' + x.CarModel, car); if (t >= 0) stage.track = t; if (c >= 0) stage.car = c; stage.inks = inks ?? stage.inks; stage.screen = screen ?? stage.screen; stage.cover(1); stage.lay(); await stage.here.enter(); },
     async still() { stage.waits = true; stage.wipe.on = stage.wipe.off = 0; stage.draw(performance.now() / 1000); const bitmap = await createImageBitmap(canvas()); self.postMessage({ cmd: 'still', bitmap, inks: stage.letters }, [bitmap]); },
-    motion({ reduced }) { stage.reduced = reduced; }, key({ key }) { if (!stage.waits) stage.key(key); }, hit({ x, y }) { stage.hit(x, y); }, drag({ x }) { stage.here.drag?.(x); }, names({ names }) { stage.names = names; stage.lay(); }, closed() { stage.inSheet = false; }, settings({ saved, inks, changed }) { stage.saved = saved; const repaint = stage.inks !== inks && stage.screen === 'track'; stage.inks = inks; if (stage.screen === 'race') stage.here.refresh(stage.here.field?.id, changed); else { stage.fields = rows(saved); stage.lay(); if (repaint) stage.here.enter(); } }, async size({ width, height }) { stage.size(width, height); for (const s of Object.values(stage.screens)) s.resized(); stage.cover(1); stage.lay(); await stage.here.enter(); } };
+    motion({ reduced }) { stage.reduced = reduced; }, key({ key }) { if (!stage.waits) stage.key(key); }, hit({ x, y }) { stage.hit(x, y); }, drag({ x }) { stage.here.drag?.(x); }, names({ names }) { stage.names = names; stage.lay(); }, device({ device, done }) { stage.device = device; if (stage.panel) { if (done) stage.panel.waiting = null; stage.lay(); if (done) stage.panel.say(); } },
+    axes({ axes }) { stage.axes = axes; if (stage.panel) { stage.meterOnly = true; stage.lay(); stage.meterOnly = false; } },
+    async size({ width, height }) { stage.size(width, height); for (const s of Object.values(stage.screens)) s.resized(); stage.cover(1); stage.lay(); await stage.here.enter(); } };
   self.onunhandledrejection = e => { e.preventDefault(); fail(e.reason ?? new Error('?')); }; onmessage = ({ data: m }) => (m.cmd === 'open' ? Promise.resolve() : opened).then(() => on[m.cmd](m)).catch(fail); }

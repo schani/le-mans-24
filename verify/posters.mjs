@@ -1,3 +1,4 @@
+import { tap } from './frame/panel.mjs';
 // posters.mjs: the choice of circuit, car and race on posters in the real page, with keys, mouse and a (simulated) controller, up to a race that runs, and back, and in a window that changes its size. env OUT=folder for pictures, ANGLE
 import { browser } from './frame/cdp.mjs'; import { server } from '../web/serve.mjs'; import fs from 'node:fs';
 const out = process.env.OUT ?? 'build/shots'; fs.mkdirSync(out, { recursive: true }); await new Promise(r => server.listen(0, '127.0.0.1', r)); const b = await browser(['--window-size=1280,800', '--autoplay-policy=no-user-gesture-required']), sleep = ms => new Promise(r => setTimeout(r, ms)); let bad = 0; const ok = (t, v, more = '') => { console.log((v ? 'ok     ' : 'FAILED ') + t, v ? '' : more); if (!v) bad++; };
@@ -13,23 +14,29 @@ await step('back', async () => { await key('Escape'); await sleep(300); await E(
   const [w, h] = [900, 1000]; await b.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(2500); await pic('narrow'); const at = { x: w * 0.25, y: h - (74 + 26 + 46) * Math.min(h / 1080, w / 1300), button: 'left', clickCount: 1 }; for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, ...at }); await b.until(`!document.getElementById('race').hidden`, 5000).catch(() => {}); ok('in a window of another size: a click on START THE RACE starts it', await vis('race')); await b.until('self.racing || self.lastError', 60000); await b.until(`document.getElementById('still').hidden`, 30000); await key('Escape'); await sleep(300); await E(`document.getElementById('quit').click()`); await shown('race'); await b.send('Emulation.clearDeviceMetricsOverride'); await sleep(1500); });
 // a controller
 await step('controller', async () => { await shown('race'); await E(`self.fake = { id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', index: 0, connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0, touched: false })), timestamp: 1 }; navigator.getGamepads = () => [fake]; self.frames = async n => { while (n--) await new Promise(r => requestAnimationFrame(r)); }; self.press = async i => { fake.buttons[i] = { pressed: true, value: 1 }; await frames(4); fake.buttons[i] = { pressed: false, value: 0 }; await frames(4); }; 0`);
-  await E('press(1)'); await shown('car'); const a = await get('car'); await E('press(15)'); await sleep(200); ok('controller: another car', await get('car') !== a); await sleep(900); await pic('pad'); await E('press(5)'); await sleep(200); await E('press(1)'); await shown('track'); await E('press(1)'); await sleep(300); ok('B on the first poster opens Settings', await E('sheet.open') && await vis('posters')); await pic('settings'); await E('press(15)'); ok('controller changes graphics', await E("settings.graphics === 'poster'")); await E('press(14)'); await E('press(1)'); await shown('track'); await E('press(9)'); await b.until('self.racing || self.lastError', 90000); ok('Menu button: quick start', await E('!!self.racing')); });
+  await E('press(1)'); await shown('car'); const a = await get('car'); await E('press(15)'); await sleep(200); ok('controller: another car', await get('car') !== a); await sleep(900); await pic('pad'); await E('press(5)'); await sleep(200); await E('press(1)'); await shown('track'); await E('press(1)'); await sleep(300); ok('B on the first poster opens Settings', await E("posterPanel()?.page === 'settings'") && await vis('posters')); await pic('settings'); await E('press(15)'); ok('controller changes graphics', await E("settings.graphics === 'poster'")); await E('press(14)'); await E('press(1)'); await shown('track'); await E('press(9)'); await b.until('self.racing || self.lastError', 90000); ok('Menu button: quick start', await E('!!self.racing')); });
 // keys pressed before the lists of the disc are here
 await step('early keys', async () => { await b.goto(`http://127.0.0.1:${server.address().port}/`); const all = `tables.tracks`; await b.until(`document.querySelector('#posters canvas')`, 90000); const at = () => E(`${all}.findIndex(t => t.TrackPath + ' ' + t.TrackModel === settings.track)`), from = await at(), n = await E(`${all}.length`); await E(`for (const c of ['ArrowRight', 'ArrowRight']) dispatchEvent(new KeyboardEvent('keydown', { code: c, bubbles: true, cancelable: true })); 0`); await sleep(2500); await shown('track').catch(() => {}); ok('two arrows pressed before the first poster is there: they count', await vis('posters') && await at() !== from && !(await vis('menu')), JSON.stringify([from, await at(), n, await vis('posters')])); });
 const rapid = (...keys) => E(`for (const code of ${JSON.stringify(keys)}) dispatchEvent(new KeyboardEvent('keydown', { code, cancelable: true })); 0`);
 const size = (width, height) => b.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
 await step('settings', async () => {
   await shown('track'); await size(1920, 1080); await sleep(1300); await pic('before');
-  await rapid('Escape', 'ArrowRight', 'ArrowDown', 'ArrowRight'); await b.until("sheet.open && settings.graphics === 'poster' && settings.inks !== 'track'", 4000);
+  await rapid('Escape', 'ArrowRight', 'ArrowDown', 'ArrowRight'); await b.until("posterPanel()?.page === 'settings' && settings.graphics === 'poster' && settings.inks !== 'track'", 4000);
   await key('KeyM'); ok('M mutes music and saves the choice', await E("!settings.music && JSON.parse(localStorage.setup).music === false"));
-  await key('KeyM'); ok('M restores music', await E("settings.music && document.querySelector('[data-id=music]').textContent.includes('On')"));
-  await sleep(650); await pic('inks'); ok('rapid keys across the settings sheet', await E("document.activeElement.dataset.id === 'inks'"));
+  await key('KeyM'); ok('M restores music', await E("settings.music && posterPanel().rows.some(f => f.id === 'music' && f.text === 'On')"));
+  await sleep(650); await pic('inks'); ok('rapid keys across the settings sheet', await E("posterPanel().focus === 'inks'"));
   await rapid('ArrowLeft', 'ArrowUp', 'ArrowLeft'); await size(390, 844); await sleep(500); await pic('phone');
-  const click = async (selector, fraction = 0.5) => { const pos = await E(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x + r.width * ${fraction}, y: r.y + r.height / 2 }; })()`); for (const type of ['mousePressed','mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 }); };
-  await click('[data-id=volume]', 0.46); await click('[data-id=vibration]', 0.46); ok('mouse changes volume and vibration', await E('settings.volume === "0.75" && !settings.vibration'));
-  await click('[data-id=volume]', 0.94); await click('[data-id=vibration]', 0.94); await click('#controls'); await pic('controls-phone'); await size(1920, 1080); await sleep(500); await pic('controls');
-  ok('keyboard and controller guide', await E("guide.open && guide.textContent.includes('manual gears')"));
-  await rapid('Escape','Escape'); await b.until('!sheet.open && !guide.open'); await b.send('Emulation.clearDeviceMetricsOverride'); await sleep(700);
+  await tap(b,'volume',0.46); await tap(b,'vibration',0.46); await sleep(160);
+  ok('mouse changes volume and vibration', await E('settings.volume === "0.75" && !settings.vibration'));
+  await tap(b,'volume',0.94); await tap(b,'vibration',0.94);
+  await b.send('Emulation.setTouchEmulationEnabled',{enabled:true}); await tap(b,'controls',0.5,true);
+  await b.until("posterPanel()?.page === 'controls'"); await b.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await sleep(850); await pic('controls-phone'); await size(1920, 1080); await sleep(950); await pic('controls');
+  ok('keyboard and controller guide', await E("posterPanel()?.page === 'controls' && /manual gears/i.test(posterPanel().text)"));
+  await rapid('Escape','Escape'); await b.until('!posterPanel()');
+  await size(1100,700); await sleep(800); await rapid('Escape'); await sleep(900); await pic('settings-small');
+  await tap(b,'controls'); await sleep(900); await pic('controls-small');
+  await rapid('Escape','Escape'); await b.until('!posterPanel()'); await b.send('Emulation.clearDeviceMetricsOverride'); await sleep(700);
 });
 if (!await E(`import('./settings.js').then(m => m.fields(settings).some(f => f.id === 'weather'))`)) console.log('       no weather line in this version'); else await step('weather and hour', async () => {
   await size(1920,1080); await sleep(600); await rapid('Enter','Enter','ArrowDown','ArrowDown'); await shown('race'); await sleep(1900);
@@ -40,9 +47,9 @@ if (!await E(`import('./settings.js').then(m => m.fields(settings).some(f => f.i
   for (const kind of ['showers','rain','storm']) { await key('ArrowRight'); await sleep(450); ok('weather ' + kind, await get('weather') === kind); await pic(kind); }
   await rapid('ArrowUp','ArrowRight'); await sleep(250); ok('midnight wraps around', await get('time') === '0');
   await turn(23); await sleep(350); await pic('storm-day');
-  await rapid('KeyE','ArrowUp','Enter'); await b.until('sheet.open'); await rapid('ArrowRight','ArrowDown','ArrowRight','Escape'); await sleep(600);
+  await rapid('KeyE','ArrowUp','Enter'); await b.until("posterPanel()?.page === 'settings'"); await rapid('ArrowRight','ArrowDown','ArrowRight','Escape'); await sleep(600);
   await rapid('KeyE','ArrowDown','ArrowDown','ArrowDown'); await sleep(300); ok('Poster dries the track and keeps Weather', /Weather: Dry/.test(await spoken()) && await get('graphics') === 'poster'); await pic('other-ink');
-  await rapid('KeyE','ArrowUp','Enter'); await b.until('sheet.open'); await rapid('ArrowRight','Escape'); await sleep(300);
+  await rapid('KeyE','ArrowUp','Enter'); await b.until("posterPanel()?.page === 'settings'"); await rapid('ArrowRight','Escape'); await sleep(300);
   await rapid('KeyE','ArrowDown','ArrowDown'); await sleep(300); ok('Original omits the hour outside Le Mans', /Weather: Dry/.test(await spoken()), await spoken()); await pic('original');
   await rapid('ArrowDown','ArrowDown','ArrowLeft','ArrowLeft','ArrowUp','ArrowUp','ArrowRight'); await sleep(300);
   ok('wet choice switches both settings and announces them', /Weather: After the rain.*Graphics: New.*Simulation: New, arcade/.test(await spoken()), await spoken()); await pic('auto-wet');

@@ -54,14 +54,14 @@ try {
   await b.eval("Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange'))"); await check("song.context.state === 'suspended'");
   await b.eval("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))"); await check("song.context.state === 'running'");
   await key('Escape'); await key('Escape'); await check("shownPoster() === 'track' && notes.includes(36144)");
-  await key('Escape'); await check("sheet.open && missing.hidden"); await wait(600); await b.screenshot(out+'/music-settings.png'); await key('Escape');
+  await key('Escape'); await check("posterPanel()?.page === 'settings' && !device.missing"); await wait(600); await b.screenshot(out+'/music-settings.png'); await key('Escape');
   await b.eval("settings.graphics = 'original'; startSelected()"); await check("song.context.state === 'suspended' && vol.gain.value < 0.001"); await check('self.racing');
   await key('Escape'); await b.eval("document.getElementById('quit').click()"); await check("song.context.state === 'running' && vol.gain.value > 0.2 && shownPoster() === 'race'");
   if (archive) {
     const { lba, size } = disc.files.get('/MUSICUI.STREAM');
     await b.eval(`import('./kept.js').then(async k => { const d = await k.load(), lo = ${lba}, hi = ${lba + Math.ceil(size / 2048)};
       d.extents = d.extents.flatMap(([a,n,p]) => a >= hi || a+n <= lo ? [[a,n,p]] : [[a,lo-a,p],[hi,a+n-hi,p+hi-a]].filter(e => e[1]>0)); await k.store(d); })`);
-    await b.goto(url); await wait(400); await check("self.shownPoster?.() === 'track' && !missing.hidden"); await key('Escape'); await check("sheet.open && !self.song"); await wait(800); await b.screenshot(out+'/music-missing.png');
+    await b.goto(url); await wait(400); await check("self.shownPoster?.() === 'track' && device.missing"); await key('Escape'); await check("posterPanel()?.page === 'settings' && posterPanel().subtitle.includes('once more') && !self.song"); await wait(800); await b.screenshot(out+'/music-missing.png');
     await key('Escape'); await b.eval("settings.graphics = 'original'; startSelected()"); await check('self.racing && !self.song');
   }
 } finally { console.log(b.log.slice(-5)); b.close(); server.close(); }

@@ -24,7 +24,7 @@ The new graphics need a real graphics card (without one the page falls back to t
 
 ![Three racing posters: the circuit of Suzuka, a Porsche in front of the sun, and the cars on the grid](docs/posters.jpg)
 
-Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc or B on the circuit poster opens Settings. On the grid, press Up from Start and confirm to open the same sheet. Here you can change the graphics, sound and vibration, see the keys, assign controller buttons, choose another image or remove the stored disc after confirmation. Esc or B goes back.
+Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc or B on the circuit poster opens Settings. On the grid, press Up from Start and confirm to open the same sheet. Here you can change the graphics, sound and vibration, see the keys, assign controller buttons, choose another image or remove the stored disc after confirmation. Esc or B goes back one step. Under Keys and buttons you can watch the steering and pedals while assigning controls. Opening the system file picker needs a click, tap or keyboard press.
 
 Press a key or click to hear the menu music and button sounds from the disc. M switches the music on or off in the selector. In a race M still switches motor sounds. If the browser kept the disc before menu music was added, open Settings and choose the image again once.
 
@@ -117,6 +117,7 @@ From 100 miles per hour on, speed shows in lines, as in drawn films (`speed.js`)
 |---|---|
 | `select.js` | The page's side: keys, mouse, fingers and controllers go to the posters, the choices live in a plain object shared by the page and the posters through `settings.js`. The text of the poster is also there for screen readers |
 | `stage.js`, `sign.js` | The worker that draws: titles, lists and bars as cards in the letters of the displays, strokes of ink from one poster to the next, grain |
+| `sheet.js`, `disc-title.js` | Settings, controller assignment and disc choices over the live circuit or grid, and the poster lettering on the first visit |
 | `circuits.js`, `circuit.js`, `scenery.js`, `view.js` | The first poster. The whole track is read from its file, the place for the camera is searched so that much of the lap can be seen, and the lap lies in the landscape as a ribbon |
 | `showroom.js`, `race.js`, `parade.js` | The second and third poster: cars in a few flat inks with drawn outlines, sun, trees, grandstands, boards and flags in the colours of the circuit |
 | `scout.js`, `models.js`, `car.js` | Reads the models straight from the disc in a second worker, without the engine: packed files, textures, other paintings of the same car (`.CLONE`), wheels, rounded bodies |
