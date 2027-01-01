@@ -325,6 +325,28 @@ static void sample_race_line(f64 rs, int hint, f64 &tx, f64 &ty, f64 &kappa, f64
   tx = g_trk.p[0].tx; ty = g_trk.p[0].ty; kappa = g_trk.p[0].kappa; v_prof = cp.v[0];
 }
 
+// Fast monotonic speed-profile-only lookup (skips tangent sqrt/div; advances hint across lookahead loop)
+static inline f64 sample_v_prof(f64 rs, int &hint, const DriverCarProf &cp) {
+  const int n = g_trk.n;
+  const f64 L = g_trk.length_race;
+  rs = mod_s(rs, L);
+  int i = (hint >= 0 && hint < n) ? hint : (int)(rs / max(1.0, L) * n) % n;
+  for (int guard = 0; guard < n; guard++) {
+    int inxt = (i + 1 == n) ? 0 : (i + 1);
+    f64 ds = g_trk.p[i].rds;
+    f64 rel = rs - g_trk.p[i].rs;
+    if (rel < -0.5 * L) rel += L;
+    else if (rel > 0.5 * L) rel -= L;
+    if (rel >= 0.0 && rel <= ds + 1e-6) {
+      hint = i;
+      f64 u = clamp(rel / max(1e-6, ds), 0.0, 1.0);
+      return mix(cp.v[i], cp.v[inxt], u);
+    }
+    i = (rel > 0.0) ? inxt : ((i == 0) ? (n - 1) : (i - 1));
+  }
+  return cp.v[0];
+}
+
 // Deterministic hash in [-1, 1] from slot integer
 static inline f64 slot_hash(int slot, int salt) {
   unsigned int x = (unsigned int)(slot * 2654435761u ^ (salt * 2246822519u));
@@ -615,6 +637,8 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   const f64 v = c.speed;
   const f64 vx = c.speed_own.x;
   const f64 vy = c.speed_own.y;
+  const f64 beta_pre = (vx > 2.5) ? atan2(vy, vx) : 0.0;
+  const f64 beta_abs_pre = abs(beta_pre);
   const M3 m_car = axes(c.q);
   const f64 car_heading = atan2(m_car.x.y, m_car.x.x);
 
@@ -693,7 +717,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         }
       }
       f64 sa_max = max(sa_f, sa_r);
-      f64 beta_g = (vx > 2.5) ? abs(atan2(vy, vx)) : 0.0;
+      f64 beta_g = beta_abs_pre;
 
       // Seat-of-the-pants aero feel (tailwind/headwind/thin air) from straight-line full-throttle acceleration!
       if (v > 42.0 && st.thr_prev > 0.90 && abs(c.shifting) < 0.1 && c.limiter < 0.5 && c.clutch > 0.95
@@ -946,15 +970,18 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     f64 clampL = passLimL, clampR = -passLimR;
 
     if (realistic) {
+      const f64 inv_L_n = g_trk.n / max(1.0, L_trk);
       for (int j = 0; j < CARS; j++) {
         if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
         const SimCarState &oc = cars[j];
-        if (oc.mass < 10.0) continue;
         n_rivals++;
         if (abs(oc.pos.z - c.pos.z) > 4.8) continue;
 
         f64 ds = wrap_s(oc.line_s - c.line_s, L_trk);
         if (ds < -1.0 && ds > -65.0 && oc.speed > v + 9.0) fast_behind_rejoin = true;
+
+        int o_seg = (int)(mod_s(oc.line_s, L_trk) * inv_L_n);
+        if (o_seg < 0) o_seg = 0; else if (o_seg >= g_trk.n) o_seg = g_trk.n - 1;
 
         // Multi-class & attacker detection behind us (up to 55 m back)
         if (ds < -2.0 && ds > -55.0) {
@@ -963,9 +990,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
           if (much_faster && oc.speed > v + 1.5) {
             faster_class_behind = true;
           } else if (!much_faster && ds > -26.0 && ds < -5.0 && oc.speed > v + 0.35) {
-            int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
-            if (j_seg < 0) j_seg = 0; else if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
-            f64 nr = (oc.line_side - g_trk.p[j_seg].d_opt) - my_n;
+            f64 nr = (oc.line_side - g_trk.p[o_seg].d_opt) - my_n;
             if (abs(nr) < 4.8) { same_class_attack = true; attacker_n_rel = nr; }
           }
         }
@@ -979,20 +1004,22 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
           oc_n = my_n + n_rel;
         } else {
           s_loc = ds;
-          int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
-          if (j_seg < 0) j_seg = 0; else if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
-          oc_n = oc.line_side - g_trk.p[j_seg].d_opt;
+          oc_n = oc.line_side - g_trk.p[o_seg].d_opt;
           n_rel = oc_n - my_n;
         }
 
         f64 o_wid = g_car[j].valid ? max(1.8, g_car[j].f.width) : 2.0;
         f64 o_len = g_car[j].valid ? max(4.3, g_car[j].f.length) : 4.6;
-        M3 om = axes(oc.q);
-        int o_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
-        if (o_seg < 0 || o_seg >= g_trk.n) o_seg = st.seg;
-        f64 cos_o = abs(om.x.x * g_trk.p[o_seg].tx + om.x.y * g_trk.p[o_seg].ty);
-        f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
-        f64 o_proj_w = o_wid * cos_o + o_len * sin_o;
+        f64 o_proj_w = o_wid;
+        // Only compute projected sideways footprint when car is slow/spun or close
+        if (oc.speed < 25.0 || abs(ds) < 35.0) {
+          const Q &oq = oc.q;
+          f64 ox_x = 1.0 - 2.0 * (oq.y * oq.y + oq.z * oq.z);
+          f64 ox_y = 2.0 * (oq.x * oq.y + oq.w * oq.z);
+          f64 cos_o = abs(ox_x * g_trk.p[o_seg].tx + ox_y * g_trk.p[o_seg].ty);
+          f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
+          o_proj_w = o_wid * cos_o + o_len * sin_o;
+        }
         f64 eff_w = 0.5 * (my_wid + o_proj_w);
 
         near[n_near] = { j, s_loc, n_rel, oc_n, oc.speed, oc.accel.x, eff_w, o_len };
@@ -1077,7 +1104,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     } else {
       const f64 wet_search = smooth(0.28, 0.58, max(wet_now, 0.85 * clamp(sim_weather.pools, 0.0, 1.0)));
       if (wet_search > 0.05 && v > 14.0) {
-        if (((st.tick + slot) & 15) == 0) {
+        if (((st.tick + slot) % 24) == 0) {
           const f64 d_scan = clamp(v * 0.85, 18.0, 52.0);
           const int ahead = (st.seg + (int)(d_scan * g_trk.n / max(1.0, g_trk.length_race))) % g_trk.n;
           const auto &p = g_trk.p[ahead];
@@ -1238,7 +1265,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       f64 closing = v - bl.speed;
       // On a standing-start grid (cars spaced ~18 m apart in each column), don't swerve out at low speed
       // unless the car ahead is genuinely stalled or noticeably slower!
-      bool in_launch = (st.launch_timer < 4.5 && abs(kappa_now) < 0.004);
+      bool in_launch = (st.launch_timer < 4.5 && abs(kappa_now) < 0.004 && (!realistic || v < 36.0));
       bool stalled_ahead = (st.launch_timer > 1.2 && bl.speed < 2.5 && v > bl.speed + 2.0);
       f64 tx_up, ty_up, k_up, vp_up;
       sample_race_line(rs + clamp(v * 1.6, 25.0, 110.0), st.seg, tx_up, ty_up, k_up, vp_up, cp);
@@ -1252,7 +1279,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       f64 ay_avail = cp.mu_lat * st.grip_est * (G_ACC + cp.k_df * v * v);
       bool high_g_corner = (!slow_obstacle && (ay_demand > 0.48 * ay_avail || abs(kappa_now) > 0.012 || abs(k_up) > 0.016) && bl.s_loc > 6.0);
       if (wet_now > 0.25 && !slow_obstacle && (closing < 1.8 || ay_demand > 0.27 * ay_avail)) want_pass = false;
-      f64 pull_dist = (realistic && wet_now < 0.25) ? mix(22.0, 17.0, st.trait_courage) : 18.0;
+      f64 pull_dist = (realistic && wet_now < 0.25) ? max(mix(22.0, 17.0, st.trait_courage), 0.30 * v + 6.5) : 18.0;
       f64 tow_max = (realistic && wet_now < 0.25) ? 54.0 : 48.0;
       bool can_tow = !realistic || wet_now > 0.25 || (v > 27.0 && bl.speed > 25.0);
       if (!slow_obstacle && can_tow && bl.s_loc > pull_dist && bl.s_loc < tow_max && closing < 3.5 && ay_demand < 0.30 * ay_avail) {
@@ -1442,9 +1469,9 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
   // Slides & yaw-rate damping (road-wheel-scaled so front slip angle actually reverses during oversteer!)
   f64 lock_rad = max(0.25, f.lock);
-  f64 beta = (vx > 2.5) ? atan2(vy, vx) : 0.0;
+  f64 beta = beta_pre;
   f64 dr = c.omega_own.z - vx * kappa_now;
-  f64 beta_abs = abs(beta);
+  f64 beta_abs = beta_abs_pre;
   // As sideslip builds past 4 deg, fade turn-in feedforward & cross-track aggression so countersteer wins
   f64 slide_fade = smooth(0.06, 0.18, beta_abs);
   f64 track_w = 1.0 - 0.70 * slide_fade;
@@ -1559,9 +1586,18 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   if (wet_now > 0) v_scale *= 1 - wet_now * (0.07 * c.draught + 0.045 * min(1.0, offline_m) + 0.06 * crowd * corner_urg);
 
   f64 tx_t, ty_t, k_t, vp_now, vp_nxt;
-  sample_race_line(rs, st.seg, tx_t, ty_t, k_t, vp_now, cp);
+  int vp_hint = st.seg;
+  if (realistic) {
+    vp_now = sample_v_prof(rs, vp_hint, cp);
+  } else {
+    sample_race_line(rs, st.seg, tx_t, ty_t, k_t, vp_now, cp);
+  }
   f64 d_ff = clamp(v * 0.22, 5.0, 18.0);
-  sample_race_line(rs + d_ff, st.seg, tx_t, ty_t, k_t, vp_nxt, cp);
+  if (realistic) {
+    vp_nxt = sample_v_prof(rs + d_ff, vp_hint, cp);
+  } else {
+    sample_race_line(rs + d_ff, st.seg, tx_t, ty_t, k_t, vp_nxt, cp);
+  }
   f64 v_now_tgt = vp_now * v_scale;
   f64 v_nxt_tgt = vp_nxt * v_scale;
   // Direct feedforward longitudinal acceleration of the precomputed GGV profile
@@ -1583,16 +1619,20 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 a_dec_look = 0.0;
 
   static const f64 LOOK_D[14] = {10.0, 20.0, 32.0, 48.0, 68.0, 92.0, 120.0, 155.0, 195.0, 240.0, 290.0, 345.0, 410.0, 480.0};
+  int look_hint = st.seg;
+  f64 look_max = max(45.0, v * v / max(2.5, 1.3 * a_brk_eff) + 35.0);
+  f64 dec_base = max(1.5, a_brk_eff + a_drag);
   for (int m = 0; m < 14; m++) {
     f64 d_ahead = LOOK_D[m];
-    if (d_ahead > max(45.0, v * v / max(2.5, 1.3 * a_brk_eff) + 35.0)) break;
+    if (d_ahead > look_max) break;
     f64 vp_m;
-    sample_race_line(rs + d_ahead, st.seg, tx_t, ty_t, k_t, vp_m, cp);
+    if (realistic) vp_m = sample_v_prof(rs + d_ahead, look_hint, cp);
+    else sample_race_line(rs + d_ahead, st.seg, tx_t, ty_t, k_t, vp_m, cp);
     f64 v_tgt = vp_m * v_scale;
     if (v_tgt < v) {
       f64 dec_req = (v * v - v_tgt * v_tgt) / (2.0 * d_ahead);
       if (dec_req > a_dec_look) a_dec_look = dec_req;
-      f64 v_allow = sqrt(v_tgt * v_tgt + 2.0 * max(1.5, a_brk_eff + a_drag) * d_ahead);
+      f64 v_allow = sqrt(v_tgt * v_tgt + 2.0 * dec_base * d_ahead);
       if (v_allow < v_ref) v_ref = v_allow;
     }
   }
