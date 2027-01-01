@@ -88,7 +88,58 @@ vec4 veil(vec2 u) {
   return s * (1.0 - s.a*s.a*(0.095 + 0.17*uHaze.w + 0.14*(1.0-smoothstep(0.16,0.55,u.y))));
 }
 `;
-const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+'uniform sampler2D uWater, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veil(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb) + texture(uWater, uv).rgb * (1.0 - s.a);')
+// Depth-aware upsample of the 1/6-scale spray target against uNear so near car
+// silhouettes stay crisp without stair steps or a missing-spray dark fringe.
+const UPSAMPLE = `uniform sampler2D uNear;
+float depthGap(float a, float b) { return abs(a - b) / max(max(a, b), 0.001); }
+vec4 veilSharp(vec2 u) {
+  vec2 n = vec2(textureSize(uSpray, 0)), invN = 1.0 / n, q = u * n - 0.5, f = fract(q);
+  vec2 fc = floor(q), b = (fc + 0.5) * invN;
+  float r0 = NEAR(textureLod(uNear, u, 0.0)).r;
+  float r00 = NEAR(textureLod(uNear, b, 0.0)).r;
+  float r10 = NEAR(textureLod(uNear, b + vec2(invN.x, 0.0), 0.0)).r;
+  float r01 = NEAR(textureLod(uNear, b + vec2(0.0, invN.y), 0.0)).r;
+  float r11 = NEAR(textureLod(uNear, b + invN, 0.0)).r;
+  vec4 d = vec4(depthGap(r00, r0), depthGap(r10, r0), depthGap(r01, r0), depthGap(r11, r0));
+  vec4 s;
+  if (max(max(d.x, d.y), max(d.z, d.w)) < 0.20) {
+    s = texture(uSpray, u);
+  } else {
+    ivec2 c = ivec2(fc), nm = ivec2(n) - 1;
+    ivec2 c00 = clamp(c, ivec2(0), nm), c10 = clamp(c + ivec2(1, 0), ivec2(0), nm);
+    ivec2 c01 = clamp(c + ivec2(0, 1), ivec2(0), nm), c11 = clamp(c + ivec2(1, 1), ivec2(0), nm);
+    vec4 kb = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) + 0.001;
+    vec4 w = kb * smoothstep(0.35, 0.12, d);
+    float ws = w.x + w.y + w.z + w.w;
+    if (ws > 0.001) {
+      s = (texelFetch(uSpray, c00, 0) * w.x + texelFetch(uSpray, c10, 0) * w.y
+         + texelFetch(uSpray, c01, 0) * w.z + texelFetch(uSpray, c11, 0) * w.w) / ws;
+    } else {
+      ivec2 p0 = clamp(c + ivec2(-1, f.y > 0.5 ? 1 : 0), ivec2(0), nm);
+      ivec2 p1 = clamp(c + ivec2(2,  f.y > 0.5 ? 1 : 0), ivec2(0), nm);
+      ivec2 p2 = clamp(c + ivec2(f.x > 0.5 ? 1 : 0, -1), ivec2(0), nm);
+      ivec2 p3 = clamp(c + ivec2(f.x > 0.5 ? 1 : 0,  2), ivec2(0), nm);
+      vec4 d2 = vec4(
+        depthGap(NEAR(textureLod(uNear, (vec2(p0) + 0.5) * invN, 0.0)).r, r0),
+        depthGap(NEAR(textureLod(uNear, (vec2(p1) + 0.5) * invN, 0.0)).r, r0),
+        depthGap(NEAR(textureLod(uNear, (vec2(p2) + 0.5) * invN, 0.0)).r, r0),
+        depthGap(NEAR(textureLod(uNear, (vec2(p3) + 0.5) * invN, 0.0)).r, r0));
+      vec4 w2 = smoothstep(0.35, 0.12, d2);
+      float ws2 = w2.x + w2.y + w2.z + w2.w;
+      if (ws2 > 0.001) {
+        s = (texelFetch(uSpray, p0, 0) * w2.x + texelFetch(uSpray, p1, 0) * w2.y
+           + texelFetch(uSpray, p2, 0) * w2.z + texelFetch(uSpray, p3, 0) * w2.w) / ws2;
+      } else {
+        float md = min(min(d.x, d.y), min(d.z, d.w));
+        ivec2 bp = d.x == md ? c00 : d.y == md ? c10 : d.z == md ? c01 : c11;
+        s = texelFetch(uSpray, bp, 0);
+      }
+    }
+  }
+  return s * (1.0 - s.a*s.a*(0.095 + 0.17*uHaze.w + 0.14*(1.0-smoothstep(0.16,0.55,u.y))));
+}
+`;
+const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+UPSAMPLE+'uniform sampler2D uWater, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veilSharp(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb) + texture(uWater, uv).rgb * (1.0 - s.a);')
   .replace('c = agx(c * 1.7)', 'c = agx(c * (1.7 - uWeather.y * 0.69)); c *= 1.0 - 0.12*uWeather.y*(1.0-c)');
 const sat = x => Math.max(0, Math.min(1, x));
 // A periodic field of turbulence. Mips keep even the smallest wisps still.
