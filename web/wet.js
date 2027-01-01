@@ -46,14 +46,15 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   // The distant reflected scene spreads over more of the cone than a kerb.
   float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
   // Fold outer taps into bilinear pairs; deep pools fit within one smear texel.
+  // Cap each tap at 14.0 to match the former SMEAR pass on bright red tail lamps.
   vec3 hitCol;
   if (blur < 0.12) {
-    hitCol = textureLod(uSmear, p, 0.0).rgb;
+    hitCol = min(textureLod(uSmear, p, 0.0).rgb, 14.0);
   } else {
     vec2 o1 = vec2(0.003, 0.024) * blur, o2 = vec2(-0.001, 0.056) * blur;
-    hitCol = (textureLod(uSmear, p, 0.0).rgb * 5.0
-      + (textureLod(uSmear, p + o1, 0.0).rgb + textureLod(uSmear, p - o1, 0.0).rgb) * 3.0
-      + (textureLod(uSmear, p + o2, 0.0).rgb + textureLod(uSmear, p - o2, 0.0).rgb) * 3.0) * (1.0 / 17.0);
+    hitCol = (min(textureLod(uSmear, p, 0.0).rgb, 14.0) * 5.0
+      + (min(textureLod(uSmear, p + o1, 0.0).rgb, 14.0) + min(textureLod(uSmear, p - o1, 0.0).rgb, 14.0)) * 3.0
+      + (min(textureLod(uSmear, p + o2, 0.0).rgb, 14.0) + min(textureLod(uSmear, p - o2, 0.0).rgb, 14.0)) * 3.0) * (1.0 / 17.0);
   }
   if (pool > 0.001) {
     vec3 detail = min(unsqueeze(textureLod(uPicture, p, 0.0).rgb), 8.0);
