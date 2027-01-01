@@ -5,7 +5,8 @@ const ENVIRONMENT = 0x8c27a898, SWITCH = [0x8c1f03a4, 0x8c1f03bc]; // lmWorldEnv
 const TIMED = [0x8c1ea508, 0x8c1edc3c]; // lmTrackMeshSurfaceDayTransitionTimer, lmMultipleMaterialsMeshSurface: their colours depend on the time of day
 const GREY = 0x8c1ec7bc, COLOURED = 0x8c1ec5d4; // vlKamuiGeometrySet_PIT: corners with a brightness; vlKamuiGeometrySet_PCT: with a colour
 // Notes of one picture: N: word positions. SCENES: up to 6 cameras of 32 floats: view and projection (for row vectors); CARS: up to 32 of 16 words: address, scene, method table, free, 4 x 3 matrix model to view
-export const N = { SCENES: 0, GROUPS: 1, CARS: 2, LAMPS: 3, SUN: 4, MOON: 7, SECONDS: 10, DAY: 11, LIGHTS: 12, FOG: 13, GROUP: 16, SCENE: 32, PLAYER: 224, REVS: 228, CAR: 256 };
+export const N = { SCENES: 0, GROUPS: 1, CARS: 2, LAMPS: 3, SUN: 4, MOON: 7, SECONDS: 10, DAY: 11, LIGHTS: 12, FOG: 13, CLOCK: 14, GROUP: 16, SCENE: 32, PLAYER: 224, REVS: 228, CAR: 256 };
+// CLOCK: seconds since the race began, with the new simulation; with the original one minus the seconds since the console was switched on
 // REVS: how fast the player's motor turns, from 0 to 1, the top of its rev counter
 // where the player's car is, also when no camera sees it: the lmPlayerCar among the blocks of the game's heap, and from there its plPhysics, as in verify/drive.mjs. x, y, height, 1.
 // On the same walk: the lmSkidder of every car, which knows the car's wheels.
@@ -28,12 +29,12 @@ export function wheels(e, out) { const { u32, f32 } = e, w = a => u32[HEAP + (a 
     for (let i = 0; i < m; i++) { const sb = off + 4 + i * 88, o = base + i * 28; out[o] = sf[sb]; out[o + 1] = sf[sb + 2]; out[o + 2] = -sf[sb + 1]; out[o + 3] = 0;
       for (let k = 0; k < 4; k++) { const sw = sb + 26 + k * 15, q = o + 4 + k * 6; out[q] = sf[sw + 7]; out[q + 1] = sf[sw + 8]; out[q + 2] = sf[sw + 9]; out[q + 3] = sf[sw + 10]; out[q + 4] = sf[sw + 6]; out[q + 5] = sf[sw + 12]; } } } }
 export function notes(e, out) {
-  const { u32, f32 } = e, U = new Uint32Array(out.buffer), x = e.x.sceneExtra() >> 2, E = e.r32(ENVIRONMENT) >>> 0; out.fill(0);
+  const { u32, f32, simView: sv } = e, U = new Uint32Array(out.buffer), x = e.x.sceneExtra() >> 2, E = e.r32(ENVIRONMENT) >>> 0; out.fill(0);
   for (let k = 0; k < 4; k++) U[k] = u32[x + k]; const n = U[0], g = U[1], c = U[2];
   for (let k = 0; k < n * 32; k++) out[N.SCENE + k] = f32[x + 4 + k];
   for (let k = 0; k < g; k++) U[N.GROUP + k] = u32[x + 196 + k];
   for (let k = 0; k < c * 16; k++) U[N.CAR + k] = u32[x + 204 + k];
-  player(e, out, U); if (E >>> 24 !== 0x8c) return;
+  out[N.CLOCK] = sv ? sv.u32[sv.off + 1] / 120 : -e.device.vblanks * 1001 / 60000; player(e, out, U); if (E >>> 24 !== 0x8c) return;
   const vec = (p, at) => { if (p >>> 24 === 0x8c) for (let k = 0; k < 3; k++) out[at + k] = e.rf(p + 0x38 + k * 4); }; vec(e.r32(E + 0x56c), N.SUN); vec(e.r32(E + 0x570), N.MOON);
   out[N.SECONDS] = e.rf(E + 0x38); out[N.DAY] = e.rf(E + 0xb4); const l = e.r32(E + 0x5d8); U[N.LIGHTS] = l >>> 24 === 0x8c ? e.r8(l) : 0;
 }

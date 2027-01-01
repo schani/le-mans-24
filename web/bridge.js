@@ -418,6 +418,9 @@ export class Bridge {
     return true;
   }
 
+  // steps since the race began; a replay counts them again. The weather goes by this clock, here and in the picture
+  get clock() { return this.inReplay ? this.replayTick : this.log.length; }
+
   reset() {
     if (!this.attached) return;
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
@@ -705,7 +708,7 @@ export class Bridge {
 
     const slot = ++this.seq % SIM_SLOTS;
     this.lastSlot = slot;
-    packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.tick, this.conesMeta);
+    packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.clock, this.conesMeta);
     return { slot, seq: this.seq, tick: this.tick, paused: false };
   }
 

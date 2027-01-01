@@ -24,6 +24,9 @@ layout(std140) uniform Frame {
   vec4 uLamps;      // number of lights; way of the camera while the shutter is open
   vec4 uDome;       // share of the newer map of the clouds; how far their shadows have moved since they were drawn
   vec4 uClouds;     // for the older and the newer map: seconds since it was drawn, then unit of brightness
+  vec4 uRain;       // the weather (weather.js): rain that falls now; water on the road; how full its hollows are; how much drier the driven line is
+  vec4 uWeather;    // share of the sky that is covered, light that the clouds take, mist, light of a lightning
+  vec4 uWind;       // wind, x and z in metres per second; seconds since the race began; wetness of the driven line
 };
 `;
 export const COMMON = `
