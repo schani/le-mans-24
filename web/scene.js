@@ -410,7 +410,8 @@ export class Scene extends Renderer {
     if (na) this.spread(pic, oa, na);
     this.drawOver(pic, o0, n0, o4, n4, o2, n2);
   }
-  // in a picture wider than 4:3 the displays keep their shape: what stands on the left stays at the left edge, and so on. Things that touch or nearly touch move together; a glow (light added to the picture, as around the start lights) reaches far beyond its lamp and joins nothing
+  // in a picture wider than 4:3 the displays keep their shape: what stands on the left stays at the left edge, and so on. Things that touch or nearly touch move together; a glow (light added to the picture, as around the start lights) reaches far beyond its lamp and joins nothing.
+  // The start lights are a small scene with a camera of its own: in a wide picture the game has narrowed them already (setWide in scene.cpp), and a glow stands where its lamp is, so only its own size is left to do
   spread(pic, own, na = own.length) {
     const w = this.canvas.width / this.canvas.height * 0.75;
     if (Math.abs(w - 1) < 0.01 || pic.spread) return;
@@ -418,12 +419,14 @@ export class Scene extends Renderer {
     const { recs: R, idx: I } = pic, Vc = pic.corners;
     const C = this._spF?.buffer === Vc.buffer && this._spF.byteOffset === Vc.byteOffset && this._spF.length === Vc.length ? this._spF : this._spF = new Float32Array(Vc.buffer, Vc.byteOffset, Vc.length);
     const stamp = this._spStamp, partOf = this._spPart, GAP = 26;
+    const P = pic.scene, seen = s => { const k = N.SCENE + s * 32 + 16; return P && P[k + 11] && P[k] ? 0.75 * P[k + 5] / P[k] : 1; }, ready = Math.abs(seen(0) / w - 1) < 0.02;
     let gen = ++this._spGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this._spGen = 1; }
     let x0 = this._spX0, x1 = this._spX1, y0 = this._spY0, y1 = this._spY1, glow = this._spGlow, pS = this._spS, pE = this._spE, pv = this._spV;
     let np = 0, nv = 0;
     const growP = () => { const c = x0.length * 2, g = (a, T) => { const b = new T(c); b.set(a); return b; }; x0 = this._spX0 = g(x0, Float32Array); x1 = this._spX1 = g(x1, Float32Array); y0 = this._spY0 = g(y0, Float32Array); y1 = this._spY1 = g(y1, Float32Array); glow = this._spGlow = g(glow, Uint8Array); pS = this._spS = g(pS, Int32Array); pE = this._spE = g(pE, Int32Array); this._spOrd = new Int32Array(c); this._spPar = new Int32Array(c); this._spG0 = new Float32Array(c); this._spG1 = new Float32Array(c); };
     for (let oi = 0; oi < na; oi++) {
-      const q = own[oi], isGlow = (R[q + 2] >>> 26 & 7) === 1 ? 1 : 0;
+      const q = own[oi], isGlow = (R[q + 2] >>> 26 & 7) === 1 ? 1 : 0, s = R[q + 10] >>> 21 & 7;
+      if (s && Math.abs(seen(s) / w - 1) < 0.02) continue;
       let last = -1;
       for (let i = R[q + 4], end = i + R[q + 5]; i < end; i += 3) {
         const c0 = I[i], c1 = I[i + 1], c2 = I[i + 2];
@@ -459,7 +462,7 @@ export class Scene extends Renderer {
     for (let k = 0; k < ns; k++) {
       const p = ord[k]; let r = p; while (par[r] !== r) r = par[r];
       const gx0 = g0[r], gx1 = g1[r], mid = (gx0 + gx1) * 0.5;
-      const at = glow[p] ? (mid < 230 ? 0 : mid > 410 ? 640 : 320) : (gx1 < 250 ? 0 : gx0 > 390 ? 640 : 320);
+      const at = glow[p] ? ready ? mid : (mid < 230 ? 0 : mid > 410 ? 640 : 320) : (gx1 < 250 ? 0 : gx0 > 390 ? 640 : 320);
       for (let i = pS[p], e = pE[p]; i < e; i++) { const vx = pv[i] * 8; C[vx] = at + (C[vx] - at) / w; }
     }
   }
