@@ -7,7 +7,7 @@ export const F = HEAD + FRAME + COMMON;
 // light from everywhere but the sun: sky and ground as far as they can be seen from here, light of the lamps at night; amb: with the share of it that arrives in x
 export const BEAMS = `
 // lights of the cars: two beams of the player's car, one of each car nearby, red light behind them
-vec3 beams(vec3 p, vec3 n) { vec3 c = vec3(0.0); int k = int(uLamps.x); for (int i = 0; i < k; i++) { vec4 at = uLamp[i * 3], to = uLamp[i * 3 + 1]; vec3 d = p - at.xyz; float r2 = dot(d, d); if (r2 > at.w * at.w) continue; float r = sqrt(r2); d /= r; float f = clamp(dot(n, -d) * 0.9 + 0.1, 0.0, 1.0) * sq(1.0 - r / at.w) / (r2 + (to.w == 1.0 ? 170.0 : to.w == 1.25 ? 600.0 : to.w > 1.5 ? 4.0 : 1.5)); if (to.w > 1.5) f *= smoothstep(-0.1, 0.95, dot(d, to.xyz)); else if (to.w > 0.5) { float m = dot(d, to.xyz); f *= smoothstep(0.86, 0.998, m) * 0.9 + 0.1 * smoothstep(0.5, 0.95, m); } c += uLamp[i * 3 + 2].rgb * f; } return c / PI; }
+vec3 beams(vec3 p, vec3 n) { vec3 c = vec3(0.0); int k = int(uLamps.x); for (int i = 0; i < k; i++) { vec4 at = uLamp[i * 3], to = uLamp[i * 3 + 1]; vec3 d = p - at.xyz; float r2 = dot(d, d); if (r2 > at.w * at.w) continue; float dt = dot(d, to.xyz); if (to.w > 1.5) { if (dt < 0.0 && dt * dt >= 0.01 * r2) continue; } else if (to.w > 0.5) { if (dt <= 0.0 || dt * dt <= 0.25 * r2) continue; } float ir = inversesqrt(max(r2, 1e-8)), r = r2 * ir, nd = dot(n, -d) * ir; if (nd <= -0.1112) continue; float f = clamp(nd * 0.9 + 0.1, 0.0, 1.0) * sq(1.0 - r / at.w) / (r2 + (to.w == 1.0 ? 170.0 : to.w == 1.25 ? 600.0 : to.w > 1.5 ? 4.0 : 1.5)); if (to.w > 1.5) f *= smoothstep(-0.1, 0.95, dt * ir); else if (to.w > 0.5) { float m = dt * ir; f *= smoothstep(0.86, 0.998, m) * 0.9 + 0.1 * smoothstep(0.5, 0.95, m); } c += uLamp[i * 3 + 2].rgb * f; } return c / PI; }
 `;
 export const AROUND = VOLUME + MIRRORS + `
 #define CORNER corner()
@@ -99,23 +99,26 @@ void main() {
     if (cl == 2 && vLine.y > 0.0) { float edge = vLine.x + 0.21 * (e.z - 0.5) + 0.6 * (e2.z - 0.5), soil = 1.0 - smoothstep(vLine.y * 0.48, vLine.y + 0.12, edge);
       alb = mix(alb, vec3(0.19, 0.115, 0.058) * tone * (0.24 + e.z + 0.58 * e2.z), soil * fade); ao *= 1.0 - 0.48 * fade * (1.0 - smoothstep(0.0, 0.085, vLine.x)); } }
   if (cl == 5 && vR.x < 0.0 && abs(g.y) < 0.45) {
-    vec3 mould = formwork(vUv, false); float face = 1.0 - smoothstep(42.0, 125.0, d);
-    vec2 p = vec2(vUv.x * 2.0, vUv.y); float run = texture(uDetail, vec3(p * vec2(1.3, 0.12), 4)).b;
-    float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
+    float face = 1.0 - smoothstep(42.0, 125.0, d); vec2 p = vec2(vUv.x * 2.0, vUv.y), dpx = dFdx(p), dpy = dFdy(p);
+    if (face > 0.0) {
+      vec3 mould = formwork(vUv, false);
+      float run = textureGrad(uDetail, vec3(p * vec2(1.3, 0.12), 4), dpx * vec2(1.3, 0.12), dpy * vec2(1.3, 0.12)).b;
+      float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
 #ifdef WET
-    float rivulet = texture(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4)).g;
-    alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
+      float rivulet = textureGrad(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4), dpx * vec2(5.5, 0.16), dpy * vec2(5.5, 0.16)).g;
+      alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
 #endif
-    alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
-    ao *= 1.0 - face * 0.58 * mould.x; }
+      alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
+      ao *= 1.0 - face * 0.58 * mould.x; } }
   if (PASS == 2 && cl == 8 && vR.x < 0.0) { vec2 wire = fence(vUv, -vR.x, false); a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
   if (cl == 4 && vWorn.w > 0.5) { // kerbs: ribs across, rubber of the tyres, paint that has come off
-    vec3 w = vP + mod(uEye.xyz, 320.0), ex = dFdx(vP), ey = dFdy(vP), r1 = cross(ey, g), r2 = cross(g, ex); float turn = vLine.y * 23.27, px = fwidth(turn), rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec3 way = normalize((r1 * dFdx(vLine.y) + r2 * dFdy(vLine.y)) * sign(dot(ex, r1)) + 1e-6);
-    float run = textureLod(uDetail, vec3(vLine * vec2(1.4, 14.0 / 270.0), 4), max(lod, 0.0)).b, rub = smoothstep(0.30, 0.72, run + 0.22 * k - 0.05 * max(abs(vLine.x) - 4.0, 0.0)), chip = smoothstep(0.60, 0.72, textureLod(uDetail, vec3(w.xz * 0.9, 4), lod + 1.0).b * 0.6 + textureLod(uDetail, vec3(w.zx * 3.1, 3), lod + 3.0).z * 0.45);
-    if (!(t.g > t.b * 1.35 && t.g > t.r * 0.82 && t.g < 0.23)) { alb = mix(alb, vec3(0.19, 0.185, 0.175), 0.75 * chip); alb *= 1.0 - 0.62 * rub; alb *= 1.0 - 0.22 * rib * (0.5 - 0.5 * sin(turn)); ao *= 1.0 - 0.32 * smoothstep(0.018, 0.065, 1.0 - dot(n, g)); n = normalize(mix(n, g, 0.82) + way * 0.24 * rib * cos(turn)); } }
+    vec3 ex = dFdx(vP), ey = dFdy(vP); float turn = vLine.y * 23.27, px = fwidth(turn), dlx = dFdx(vLine.y), dly = dFdy(vLine.y);
+    if (!(t.g > t.b * 1.35 && t.g > t.r * 0.82 && t.g < 0.23)) { vec3 w = vP + mod(uEye.xyz, 320.0), r1 = cross(ey, g), r2 = cross(g, ex); float rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec3 way = normalize((r1 * dlx + r2 * dly) * sign(dot(ex, r1)) + 1e-6);
+      float run = textureLod(uDetail, vec3(vLine * vec2(1.4, 14.0 / 270.0), 4), max(lod, 0.0)).b, rub = smoothstep(0.30, 0.72, run + 0.22 * k - 0.05 * max(abs(vLine.x) - 4.0, 0.0)), chip = smoothstep(0.60, 0.72, textureLod(uDetail, vec3(w.xz * 0.9, 4), lod + 1.0).b * 0.6 + textureLod(uDetail, vec3(w.zx * 3.1, 3), lod + 3.0).z * 0.45);
+      alb = mix(alb, vec3(0.19, 0.185, 0.175), 0.75 * chip); alb *= 1.0 - 0.62 * rub; alb *= 1.0 - 0.22 * rib * (0.5 - 0.5 * sin(turn)); ao *= 1.0 - 0.32 * smoothstep(0.018, 0.065, 1.0 - dot(n, g)); n = normalize(mix(n, g, 0.82) + way * 0.24 * rib * cos(turn)); } }
   if (cl == 7 && vR.x > 0.5) { vec3 w = vP + mod(uEye.xyz, 320.0); vec4 e = textureLod(uDetail, vec3((abs(g.x) > abs(g.z) ? w.zy : w.xy) * 0.21, 3), log2(max(d * 0.35, 1.0))); alb = vec3(0.30, 0.295, 0.285) * (0.55 + 0.9 * e.z) * (0.45 + 0.55 * smoothstep(0.0, 0.5, fract(vUv.y * -2.0))); } // steps of a stand: the people on them are drawn by crowd.js
   Pane W; bool room = PASS < 2 && (flags & 64) != 0 && window(vUv, dFdx(vUv), dFdy(vUv), vP, dFdx(vP), dFdy(vP), g, uSun.xyz, flags, int(vR.x), int(vR.y), vR.z, uHaze.w, W); if (room) { float solid = W.is * (1.0 - W.glass), glass = W.is * W.glass; lit *= 1.0 - W.is; alb = mix(alb, W.alb, W.is) * (1.0 - glass); n = normalize(mix(n, W.n, W.is)); rough = mix(mix(rough, 0.55, W.is), 0.03, glass); f0 = mix(f0, vec3(0.055), glass); ao = mix(ao, 1.0, W.is); } // (see rooms.js)
-  float pane = 0.0; if (cl == 10 && !room && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L); pane = clamp(pane, 0.0, 1.0); vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
+  float pane = 0.0; if (cl == 10 && !room && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = clamp(smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L), 0.0, 1.0); if (pane > 0.0) { vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
 #ifdef WET
   film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
@@ -249,7 +252,7 @@ ${PANEL_PAINT}
       alb *= 1.0 - 0.44 * length(drop.xy) * water;
     }
 #endif
-    float speck = smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
+    float speck = near > 0.0 && G.x > 0.25 ? smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near : 0.0; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
 ${WEATHER}
 ${LENS_PAINT}
     // flakes of metal in the paint; not right in front of the eye, where each would be a white square
@@ -257,7 +260,7 @@ ${LENS_PAINT}
     if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }
   float s = nl > 0.0 || gleam > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s;
   c = alb * (sun / PI * nl + amb) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * sun : vec3(0.0)) + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * up) + gleam * sun * (0.4 + alb) * 1.4;
-  c = c * (1.0 - f) + mirrored(r, level) * f * up + (s > 0.0 ? highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat : vec3(0.0));
+  c = c * (1.0 - f) + (f > 0.001 ? mirrored(r, level) * f * up : vec3(0.0)) + (s > 0.0 ? highlight(n, v, l, 0.13, vec3(0.04)) * sun * coat : vec3(0.0));
   o = vec4(squeeze(hazed(c, vP) * uMisc.x + rearLight), k.a); }`;
 // ---- sky
 export const LOSS_FS = HEAD + AIR + `in vec2 uv; out vec4 o; void main() { float H = sqrt(R1 * R1 - R0 * R0), rho = H * uv.y, r = sqrt(rho * rho + R0 * R0), a = R1 - r, b = rho + H, d = a + uv.x * (b - a), mu = d == 0.0 ? 1.0 : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); vec3 t = vec3(0.0); float dt = d / 40.0; for (int i = 0; i < 40; i++) { float s = (float(i) + 0.5) * dt, h = sqrt(r * r + s * s + 2.0 * r * s * mu) - R0; vec3 ray, loss; float mie; air(h, ray, mie, loss); t += loss * dt; } o = vec4(exp(-t), 1.0); }`;
@@ -344,5 +347,5 @@ void main() { vec3 near = smoothly(uGlow1, uv), wide = smoothly(uGlow2, uv), c =
   // as the eye does: large dark parts of the picture are brightened, large bright parts darkened a little
   float gain = clamp(pow(0.3 / (lum(near * 0.4 + wide * 0.6) + 0.015), 0.26 * uShafts.y), 0.8, 1.7);
   // how much of the light in the air on the way to what is seen there comes from the sun directly
-  if (uShafts.x > 0.0) { vec3 v = transpose(mat3(uView)) * vec3((uv * 2.0 - 1.0) / uProj.xy, 1.0); float k = pow(clamp(dot(normalize(v), uSun.xyz), 0.0, 1.0), 6.0); k = max(k * uShafts.x - 0.003, 0.0); if (k > 0.0) { vec2 e = 1.5 / vec2(textureSize(uNear, 0)); float z = 0.0; for (int i = 0; i < 4; i++) z += NEAR(textureLod(uNear, uv + (vec2(i & 1, i >> 1) * 2.0 - 1.0) * e, 0.0).r); /* (on average: leaves are full of gaps) */ z = min(uProj.z * 4.0 / max(z, 1e-7), 170.0); float j = dither(gl_FragCoord.xy), s = 0.0; vec3 vz = v * z, c0[4], cd[4]; for (int m = 0; m < 4; m++) { c0[m] = uShadow[m][3].xyz - vec3(0.0, 0.0, 0.4 * uCascade[m].x * uCascade[m].z); cd[m] = mat3(uShadow[m]) * vz; } for (int i = 0; i < 14; i++) { float q = (float(i) + j) / 14.0, sum = 0.0, left = 1.0; for (int m = 0; m < 4; m++) { if (uCascade[m].w < 0.5) continue; vec3 p = c0[m] + cd[m] * q; vec2 d = abs(p.xy - 0.5); float a = max(d.x, d.y); if (a > 0.495) continue; if (p.z <= -0.4 * uCascade[m].x * uCascade[m].z || p.z >= 1.0 - 0.4 * uCascade[m].x * uCascade[m].z) { sum += left; left = 0.0; break; } float sh = left * smoothstep(0.495, m == 0 ? 0.24 : 0.36, a); sum += sh * texture(uShadowMap, vec4(p.xy, float(m), p.z)); left -= sh; if (left < 0.01) break; } s += sum + left; } share = s / 14.0 * (1.0 - exp(-z * 0.006)) * k; } }
+  if (uShafts.x > 0.0) { vec3 v = transpose(mat3(uView)) * vec3((uv * 2.0 - 1.0) / uProj.xy, 1.0); float k = pow(clamp(dot(normalize(v), uSun.xyz), 0.0, 1.0), 6.0); k = max(k * uShafts.x - 0.003, 0.0); if (k > 0.0) { vec2 e = 1.5 / vec2(textureSize(uNear, 0)); float z = 0.0; for (int i = 0; i < 4; i++) z += NEAR(textureLod(uNear, uv + (vec2(i & 1, i >> 1) * 2.0 - 1.0) * e, 0.0).r); /* (on average: leaves are full of gaps) */ z = min(uProj.z * 4.0 / max(z, 1e-7), 170.0); float j = dither(gl_FragCoord.xy), s = 0.0; vec3 vz = v * z, c0[4], cd[4]; for (int m = 0; m < 4; m++) { c0[m] = uShadow[m][3].xyz - vec3(0.0, 0.0, 0.4 * uCascade[m].x * uCascade[m].z); cd[m] = mat3(uShadow[m]) * vz; } for (int i = 0; i < 14; i++) { float q = (float(i) + j) / 14.0, sum = 0.0, left = 1.0; for (int m = 0; m < 4; m++) { if (uCascade[m].w < 0.5) continue; vec3 p = c0[m] + cd[m] * q; vec2 d = abs(p.xy - 0.5); float a = max(d.x, d.y); if (a > 0.495) continue; if (p.z <= -0.4 * uCascade[m].x * uCascade[m].z || p.z >= 1.0 - 0.4 * uCascade[m].x * uCascade[m].z) { sum += left; left = 0.0; break; } float sh = left * smoothstep(0.495, m == 0 ? 0.38 : m < 3 ? 0.43 : 0.36, a); sum += sh * texture(uShadowMap, vec4(p.xy, float(m), p.z)); left -= sh; if (left < 0.01) break; } s += sum + left; } share = s / 14.0 * (1.0 - exp(-z * 0.006)) * k; } }
   o = vec4(c + uSunCol.rgb * (share * uMisc.x / uShafts.z), gain); }`;

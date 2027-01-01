@@ -4,6 +4,7 @@ export const PANELS = `
 // The removable tail follows the haunches. Where it meets the door, the joint
 // bends down the flank to the sill. Keep the thin recess about a pixel wide.
 vec2 shut(vec3 p, float up, float side, float px) {
+  if (px >= 0.026) return vec2(0.0);
   float x = p.x - uShape[1].y, z = abs(p.z), w = uShape[1].z, h = p.y;
   float deck = smoothstep(0.36, 0.78, up) * (1.0 - smoothstep(0.71, 0.81, h));
   float joint = z-w + 0.185 + 0.105*x*x;
@@ -32,8 +33,9 @@ float grime(vec3 p, float up, float side) {
 // Five pressed louvres above the rear tyre. The mouth narrows at the ends,
 // the rolled lip catches the sky, and the inside falls into shadow.
 vec3 vent(vec3 p, float up, float px) {
+  if (px >= 0.018 || up < 0.55 || p.y < 0.46) return vec3(0.0);
   vec2 q = vec2(p.x - uShape[1].y + 0.035, abs(p.z) - uShape[1].z);
-  if (abs(q.x) > 0.16 || abs(q.y) > 0.13 || up < 0.55 || p.y < 0.46) return vec3(0.0);
+  if (abs(q.x) > 0.16 || abs(q.y) > 0.13) return vec3(0.0);
   float end = smoothstep(0.078, 0.119, abs(q.y)), x = fract((q.x + end * 0.006) / 0.060 + 0.5) - 0.5;
   float show = (1.0 - smoothstep(0.006, 0.018, px)) * smoothstep(0.55, 0.82, up)
     * (1.0 - smoothstep(0.77, 0.86, p.y)) * (1.0 - end) * (1.0 - smoothstep(0.141, 0.153, abs(q.x)));
@@ -42,6 +44,7 @@ vec3 vent(vec3 p, float up, float px) {
   return vec3(slot, lip, smoothstep(0.0, 0.12, x) * (1.0 - smoothstep(0.12, 0.49, x))) * show;
 }
 vec3 panel(vec3 p, float up, float px) {
+  if (px >= 0.018 || up < 0.34 || p.y > 0.755) return vec3(0.0);
   float x = p.x - uShape[1].y, z = abs(p.z), w = uShape[1].z;
   float show = (1.0 - smoothstep(0.007, 0.018, px)) * smoothstep(0.34, 0.74, up)
     * (1.0 - smoothstep(0.69, 0.755, p.y)) * smoothstep(-0.48, -0.36, x) * (1.0 - smoothstep(0.38, 0.51, x));
@@ -76,9 +79,11 @@ export const PANEL_INK = `
     float side = abs(dot(uCar[2].xyz, g));
     vec2 seam = shut(p, up, side, px);
     float rubber = grime(p, up, side);
-    float trail = abs(p.z)-uShape[1].z-0.14*(p.x-uShape[1].y), width = max(px,0.002);
-    float streak = max(0.021-abs(trail-0.043),max(0.012-abs(trail+0.024),0.038-abs(trail-0.14)));
-    c = mix(c, over(c), 0.45 * clamp((streak-0.038*(1.0-rubber))/width+0.5,0.0,1.0)*smoothstep(0.28,0.68,rubber));
+    if (rubber > 0.28) {
+      float trail = abs(p.z)-uShape[1].z-0.14*(p.x-uShape[1].y), width = max(px,0.002);
+      float streak = max(0.021-abs(trail-0.043),max(0.012-abs(trail+0.024),0.038-abs(trail-0.14)));
+      c = mix(c, over(c), 0.45 * clamp((streak-0.038*(1.0-rubber))/width+0.5,0.0,1.0)*smoothstep(0.28,0.68,rubber));
+    }
     c = mix(mix(c, NAVY, seam.x), CREAM, seam.y*0.24);
     vec3 fin = vent(p, up, px);
     c = mix(mix(c, NAVY, fin.x), CREAM, fin.y * 0.55);
@@ -138,12 +143,16 @@ export const WEATHER = `
     // Long smears and the shorter marks around them share the body's coordinates.
     vec2 seam = shut(L, G.y, abs(G.z), px);
     float rubber = grime(L, G.y, abs(G.z)), trail = across - 0.14*L.x - 0.51*L.y;
-    vec4 streak = texture(uDetail, vec3(L.x * 0.62 + 0.15*L.z, trail*3.9, 4));
-    float film = clamp(rubber*(0.27 + 0.95*(0.5-streak.b) + 0.74*(0.5-fine.b) + 0.3*(0.5-spots.b)), 0.0, 0.78);
-    float pepper = smoothstep(0.62, 0.81, texture(uDetail, vec3(L.x*1.8 + L.z, trail*2.4, 0)).b) * rubber;
-    film = max(film, 0.85*pepper);
-    alb = mix(alb, vec3(0.038,0.031,0.026), film);
-    f *= 1.0 - film; rough = mix(rough, 0.8, film); level += 3.6*film;
+    vec2 sUv = vec2(L.x * 0.62 + 0.15*L.z, trail*3.9), sDx = dFdx(sUv), sDy = dFdy(sUv);
+    vec2 pUv = vec2(L.x*1.8 + L.z, trail*2.4), pDx = dFdx(pUv), pDy = dFdy(pUv);
+    if (rubber > 0.0) {
+      vec4 streak = textureGrad(uDetail, vec3(sUv, 4), sDx, sDy);
+      float film = clamp(rubber*(0.27 + 0.95*(0.5-streak.b) + 0.74*(0.5-fine.b) + 0.3*(0.5-spots.b)), 0.0, 0.78);
+      float pepper = smoothstep(0.62, 0.81, textureGrad(uDetail, vec3(pUv, 0), pDx, pDy).b) * rubber;
+      film = max(film, 0.85*pepper);
+      alb = mix(alb, vec3(0.038,0.031,0.026), film);
+      f *= 1.0 - film; rough = mix(rough, 0.8, film); level += 3.6*film;
+    }
     alb = mix(alb, vec3(0.006), seam.x) + seam.y * vec3(0.08);
     f *= 1.0-seam.x; f0 *= 1.0-seam.x;
 `;

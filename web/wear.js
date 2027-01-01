@@ -36,7 +36,8 @@ export function grid(gl, p, n) { if (!p.u.uGrid) return; gl.useProgram(p.p); gl.
 export const WEAR = `float cover(float a, float h, float px) { return clamp((h - a) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * h / px + 0.15); }
 // Two pulls of the paver along the edges. A ragged tar joint with a worn shoulder and a slight change of aggregate across it.
 vec2 joint(vec2 bank, float d, float grain, float blot) {
-  float x = min(bank.x, bank.y) - 3.65, px = max(fwidth(x), 0.002), fade = 1.0 - smoothstep(22.0, 68.0, d);
+  float x = min(bank.x, bank.y) - 3.65, px = max(fwidth(x), 0.002); if (d >= 68.0) return vec2(0.0);
+  float fade = 1.0 - smoothstep(22.0, 68.0, d);
   x += 0.062 * blot + 0.024 * grain;
   float seam = cover(abs(x), 0.017, px) * (0.84 + grain * 0.6) + cover(abs(x), 0.078, px) * (0.24 + blot * 0.32);
   return vec2(seam, (1.0 - smoothstep(-0.035, 0.035, x)) * smoothstep(0.0, 1.0, x + 3.65)) * fade; }
@@ -53,8 +54,10 @@ vec3 boxes(vec2 p, float d) {
   float rubber = cover(abs(y - 0.79), 0.15, px.y) * smoothstep(-1.55, -1.05, x) * (1.0 - smoothstep(0.0, 6.0, x));
   return vec3(max(side, front), tick, rubber) * (1.0 - smoothstep(48.0, 95.0, d)); }
 // marks of locked wheels: three layers of pieces of the road, in each a pair of marks, at random places, as often as cars brake there
-float skids(vec2 at, vec2 k, vec2 px) { if (max(k.x, k.y * 0.45) <= 1e-4) return 0.0; float sum = 0.0; for (int i = 0; i < 4; i++) { float L = 47.0 + 19.0 * float(i), q = at.y / L + 0.37 * float(i), c = floor(q), t = q - c, a = hash12(vec2(c, 3.7 + 11.0 * float(i))), b = hash12(vec2(c + 57.0, 1.3 + 7.0 * float(i))), e = hash12(vec2(c + 113.0, 5.1 + 5.0 * float(i))), from = 0.04 + 0.4 * b, to = min(from + 0.18 + 0.45 * a, 0.97), much = smoothstep(e * 0.8, e * 0.8 + 0.25, max(k.x, k.y * 0.45)); if (much <= 0.0) continue;
-    float x = (a - 0.5) * 3.6 + (t - from) * (b - 0.5) * 4.0 * (0.4 + k.y), on = smoothstep(from, from + 0.06, t) * (1.0 - smoothstep(to - 0.02, to, t)); float u = abs(abs(at.x - x) - 0.77), w = 0.075 + 0.065 * b, line = floor((u + 1.0) * 55.0), fine = 1.0 - smoothstep(0.008, 0.02, px.x); if (u < w + 2.0 * px.x) sum = max(sum, much * on * (0.35 + 0.65 * e) * cover(u, w, px.x) * mix(0.85, 0.55 + 0.45 * hash12(vec2(line, c)) + 0.2 * smoothstep(0.4, 0.9, u / w), fine) * (0.75 + 0.35 * sin(at.y * (0.5 + a) + e * 40.0) * sin(at.y * 0.23))); } return min(sum, 1.0); }
+float skids(vec2 at, vec2 k, vec2 px) { float m = max(k.x, k.y * 0.45); if (m <= 1e-4) return 0.0; float sum = 0.0, fine = 1.0 - smoothstep(0.008, 0.02, px.x); for (int i = 0; i < 4; i++) { float fi = float(i), L = 47.0 + 19.0 * fi, q = at.y / L + 0.37 * fi, c = floor(q), t = q - c, e = hash12(vec2(c + 113.0, 5.1 + 5.0 * fi)), much = smoothstep(e * 0.8, e * 0.8 + 0.25, m); if (much <= 0.0) continue;
+    float a = hash12(vec2(c, 3.7 + 11.0 * fi)), b = hash12(vec2(c + 57.0, 1.3 + 7.0 * fi)), from = 0.04 + 0.4 * b, to = min(from + 0.18 + 0.45 * a, 0.97); if (t <= from || t >= to) continue;
+    float x = (a - 0.5) * 3.6 + (t - from) * (b - 0.5) * 4.0 * (0.4 + k.y), u = abs(abs(at.x - x) - 0.77), w = 0.075 + 0.065 * b; if (u >= w + 2.0 * px.x) continue;
+    float on = smoothstep(from, from + 0.06, t) * (1.0 - smoothstep(to - 0.02, to, t)), line = floor((u + 1.0) * 55.0); sum = max(sum, much * on * (0.35 + 0.65 * e) * cover(u, w, px.x) * mix(0.85, 0.55 + 0.45 * hash12(vec2(line, c)) + 0.2 * smoothstep(0.4, 0.9, u / w), fine) * (0.75 + 0.35 * sin(at.y * (0.5 + a) + e * 40.0) * sin(at.y * 0.23))); } return min(sum, 1.0); }
 // how much rubber the many wheels have left; streak: 0 to 1, a pattern that runs along the road
 float groove(vec2 at, vec2 k, float streak) { float a = abs(at.x), body = exp(-a * a / 6.5), feet = exp(-sq((a - 0.8) / 0.55)); return body * (0.6 + 0.4 * feet) * (0.5 + 0.5 * clamp(k.x + k.y, 0.0, 1.0)) * smoothstep(0.12, 0.72, streak + 0.12); }
 // fallen leaves: one in some of the squares of 0.4 metres. q: place on the ground; result: how much of the point it covers, and its number
