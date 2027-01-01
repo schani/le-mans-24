@@ -10,11 +10,16 @@ static inline f64 min(f64 a, f64 b) { return a < b ? a : b; } static inline f64 
 static inline f64 mix(f64 a, f64 b, f64 t) { return a + (b - a) * t; } static inline f64 smooth(f64 a, f64 b, f64 x) { const f64 t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); } static inline f64 sq(f64 x) { return x * x; }
 // sine and cosine in one go: quarter turn taken off (in two parts), then the series
 struct SinCos { f64 s, c; };
-static inline SinCos sincos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11, q = r * r;
-  const f64 s = r + r * q * (-1.6666666666666667e-1 + q * (8.3333333333333333e-3 + q * (-1.9841269841269841e-4 + q * (2.7557319223985891e-6 + q * (-2.5052108385441719e-8 + q * (1.6059043836821615e-10 - q * 7.6471637318198165e-13))))));
-  const f64 c = 1 + q * (-0.5 + q * (4.1666666666666667e-2 + q * (-1.3888888888888889e-3 + q * (2.4801587301587302e-5 + q * (-2.7557319223985891e-7 + q * (2.0876756987868099e-9 + q * (-1.1470745597729725e-11 + q * 4.7794773323873853e-14)))))));
+static inline f64 sin_poly(f64 r) { const f64 q = r * r; return r + r * q * (-1.6666666666666667e-1 + q * (8.3333333333333333e-3 + q * (-1.9841269841269841e-4 + q * (2.7557319223985891e-6 + q * (-2.5052108385441719e-8 + q * (1.6059043836821615e-10 - q * 7.6471637318198165e-13)))))); }
+static inline f64 cos_poly(f64 r) { const f64 q = r * r; return 1 + q * (-0.5 + q * (4.1666666666666667e-2 + q * (-1.3888888888888889e-3 + q * (2.4801587301587302e-5 + q * (-2.7557319223985891e-7 + q * (2.0876756987868099e-9 + q * (-1.1470745597729725e-11 + q * 4.7794773323873853e-14))))))); }
+static inline SinCos sincos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const f64 s = sin_poly(r), c = cos_poly(r);
   switch ((int64_t)n & 3) { case 0: return {s, c}; case 1: return {c, -s}; case 2: return {-s, -c}; default: return {-c, s}; } }
-static inline f64 sin(f64 x) { return sincos(x).s; } static inline f64 cos(f64 x) { return sincos(x).c; } static inline f64 tan(f64 x) { const SinCos a = sincos(x); return a.s / a.c; }
+static inline f64 sin(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const int q = (int)((int64_t)n & 3); const f64 v = (q & 1) ? cos_poly(r) : sin_poly(r); return (q & 2) ? -v : v; }
+static inline f64 cos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const int q = (int)((int64_t)n & 3); const f64 v = (q & 1) ? sin_poly(r) : cos_poly(r); return (q == 1 || q == 2) ? -v : v; }
+static inline f64 tan(f64 x) { const SinCos a = sincos(x); return a.s / a.c; }
 static inline f64 atan(f64 x) { const bool minus = x < 0; if (minus) x = -x; const bool big = x > 1; if (big) x = 1 / x; const bool far = x > 0.2679491924311227; if (far) x = (x * 1.7320508075688773 - 1) / (x + 1.7320508075688773);
   const f64 q = x * x; f64 a = 0; for (int k = 23; k > 0; k -= 2) a = 1.0 / k - q * a; a *= x; if (far) a += PI / 6; if (big) a = PI / 2 - a; return minus ? -a : a; }
 static inline f64 atan2(f64 y, f64 x) { if (x == 0 && y == 0) return 0; if (abs(x) >= abs(y)) { const f64 a = atan(y / x); return x > 0 ? a : y < 0 ? a - PI : a + PI; } const f64 a = atan(x / y); return y > 0 ? PI / 2 - a : -PI / 2 - a; }
@@ -45,14 +50,14 @@ static inline SinCos2 sincos2(v128_t x) {
   c = wasm_f64x2_add(wasm_f64x2_const_splat(4.1666666666666667e-2), wasm_f64x2_mul(q, c));
   c = wasm_f64x2_add(wasm_f64x2_const_splat(-0.5), wasm_f64x2_mul(q, c));
   c = wasm_f64x2_add(wasm_f64x2_const_splat(1.0), wasm_f64x2_mul(q, c));
-  const v128_t quad = wasm_f64x2_sub(n, wasm_f64x2_mul(wasm_f64x2_floor(wasm_f64x2_mul(n, wasm_f64x2_const_splat(0.25))), wasm_f64x2_const_splat(4.0)));
-  const v128_t swap = wasm_v128_or(wasm_f64x2_eq(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_eq(quad, wasm_f64x2_const_splat(3.0)));
+  const v128_t q64 = wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n));
+  const v128_t swap = wasm_i64x2_shr(wasm_i64x2_shl(q64, 63), 63);
   const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
-  const v128_t neg_s = wasm_f64x2_ge(quad, wasm_f64x2_const_splat(2.0));
-  const v128_t neg_c = wasm_v128_and(wasm_f64x2_ge(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_le(quad, wasm_f64x2_const_splat(2.0)));
+  const v128_t neg_s = wasm_v128_and(wasm_i64x2_shl(q64, 62), sign_bit);
+  const v128_t neg_c = wasm_i64x2_shl(wasm_v128_xor(q64, wasm_i64x2_shr(q64, 1)), 63);
   return {
-    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), wasm_v128_and(neg_s, sign_bit)),
-    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), wasm_v128_and(neg_c, sign_bit))
+    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), neg_s),
+    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), neg_c)
   };
 }
 static inline v128_t atan2_x2(v128_t x) {
@@ -61,16 +66,20 @@ static inline v128_t atan2_x2(v128_t x) {
   x = wasm_v128_bitselect(wasm_f64x2_neg(x), x, minus);
   const v128_t one = wasm_f64x2_const_splat(1.0);
   const v128_t big = wasm_f64x2_gt(x, one);
-  x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
+  const bool any_big = wasm_v128_any_true(big);
+  if (any_big) x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
   const v128_t far = wasm_f64x2_gt(x, wasm_f64x2_const_splat(0.2679491924311227));
-  const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
-  x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  const bool any_far = wasm_v128_any_true(far);
+  if (any_far) {
+    const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
+    x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  }
   const v128_t q = wasm_f64x2_mul(x, x);
   v128_t a = wasm_f64x2_const_splat(0.0);
   for (int k = 23; k > 0; k -= 2) a = wasm_f64x2_sub(wasm_f64x2_splat(1.0 / k), wasm_f64x2_mul(q, a));
   a = wasm_f64x2_mul(a, x);
-  a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
-  a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
+  if (any_far) a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
+  if (any_big) a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
   return wasm_v128_xor(a, wasm_v128_and(minus, sign_bit));
 }
 static inline v128_t exp_x2(v128_t x) {
@@ -83,9 +92,7 @@ static inline v128_t exp_x2(v128_t x) {
   const v128_t one = wasm_f64x2_const_splat(1.0);
   v128_t a = one;
   for (int k = 13; k > 0; k--) a = wasm_f64x2_add(one, wasm_f64x2_mul(wasm_f64x2_div(r, wasm_f64x2_splat((f64)k)), a));
-  const int64_t n0 = (int64_t)(int)wasm_f64x2_extract_lane(n, 0);
-  const int64_t n1 = (int64_t)(int)wasm_f64x2_extract_lane(n, 1);
-  const v128_t p2 = wasm_i64x2_make((n0 + 1023) << 52, (n1 + 1023) << 52);
+  const v128_t p2 = wasm_i64x2_shl(wasm_i64x2_add(wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n)), wasm_i64x2_const_splat(1023)), 52);
   return wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), wasm_f64x2_mul(a, p2), under);
 }
 // vectors

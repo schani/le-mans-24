@@ -25,7 +25,7 @@ const teams = t => {
 };
 export async function openSimData(disc) {
   const [data, teamBytes] = await Promise.all([openData(disc), disc.load('/TEAMS.TXT')]);
-  const byModel = teams(td.decode(teamBytes)), physCache = new Map(), trackCache = new Map(); let carsP = null;
+  const byModel = teams(td.decode(teamBytes)), physCache = new Map(), carCache = new Map(), trackCache = new Map(); let carsP = null;
   const load = async p => { const b = await data.load(p); if (!b) throw new Error('missing in DATA.ZIP: ' + p); return b; };
   return {
     data, teams: byModel, trim: trimOf,
@@ -33,27 +33,35 @@ export async function openSimData(disc) {
     async track(trackPath, trackModel, playerClass = 'GTP') {
       const lineFile = playerClass === 'GTS' ? 'GTSTRACK.PT2' : 'GTPTRACK.PT2', key = `${trackPath}:${trackModel}:${lineFile}`;
       if (trackCache.has(key)) return trackCache.get(key);
-      const [collision, line] = await Promise.all([load(`${trackPath}/${trackModel}.COLLISIONSCENE`), load(`${trackPath}/${lineFile}`)]);
-      const trk = { collision, line, trim: trimOf(trackModel), lineFile };
+      const p = Promise.all([load(`${trackPath}/${trackModel}.COLLISIONSCENE`), load(`${trackPath}/${lineFile}`)])
+        .then(([collision, line]) => ({ collision, line, trim: trimOf(trackModel), lineFile }));
       if (trackCache.size >= 2) trackCache.delete(trackCache.keys().next().value);
-      trackCache.set(key, trk); return trk;
+      trackCache.set(key, p); return p;
     },
     async car(carPath, carModel) {
       const info = byModel.get((carModel ?? '').toLowerCase());
       const path = carPath || info?.path, model = carModel || info?.model;
       if (!path || !model) throw new Error('unknown car: ' + carModel);
-      const txt = td.decode(await load(`${path}/${model}.TXT`)), m = txt.match(/physicsName\s+"([^"]+)"/i);
-      if (!m) throw new Error('no physicsName in ' + `${path}/${model}.TXT`);
-      const key = `CARS/VEHICLEPHYSICS/${m[1]}.TXT`.toUpperCase();
-      let physics = physCache.get(key);
-      if (!physics) physCache.set(key, physics = await load(key));
-      return { physics, name: model.toLowerCase(), cls: info?.cls ?? 'GTP', physFile: key };
+      const ckey = `${path}:${model}`.toLowerCase();
+      if (carCache.has(ckey)) return carCache.get(ckey);
+      const p = (async () => {
+        const txt = td.decode(await load(`${path}/${model}.TXT`)), m = txt.match(/physicsName\s+"([^"]+)"/i);
+        if (!m) throw new Error('no physicsName in ' + `${path}/${model}.TXT`);
+        const key = `CARS/VEHICLEPHYSICS/${m[1]}.TXT`.toUpperCase();
+        let pp = physCache.get(key);
+        if (!pp) physCache.set(key, pp = load(key));
+        return { physics: await pp, name: model.toLowerCase(), cls: info?.cls ?? 'GTP', physFile: key };
+      })();
+      carCache.set(ckey, p);
+      return p;
+    },
+    preloadCars() {
+      return carsP ??= Promise.all([...byModel.values()].map(c => this.car(c.path, c.model).then(r => [r.name, r]))).then(list => new Map(list));
     },
     // Preloads track + all cars into a synchronous bundle so js_step can initialize sim.wasm without awaiting.
     async preload(trackPath, trackModel, playerModel) {
       const playerCls = byModel.get((playerModel ?? '').toLowerCase())?.cls ?? 'GTP';
-      carsP ??= Promise.all([...byModel.values()].map(c => this.car(c.path, c.model).then(r => [r.name, r]))).then(list => new Map(list));
-      const [trk, cars] = await Promise.all([this.track(trackPath, trackModel, playerCls), carsP]);
+      const [trk, cars] = await Promise.all([this.track(trackPath, trackModel, playerCls), this.preloadCars()]);
       return { track: trk, cars, car: name => cars.get((name ?? '').toLowerCase()) ?? cars.get((playerModel ?? '').toLowerCase()) };
     },
   };
