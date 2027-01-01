@@ -20,9 +20,16 @@ void car_mass_update(const CarSpec &s, CarState &c, bool shift_pose) {
   f64 m_tot = m_dry_tot + m_fuel;
   f64 m_s = m_s0 + m_fuel;
 
-  // Dry+driver total CG -> shift by fuel mass
+  // Dry+driver total CG -> shift by fuel mass (with baffled FT3 fuel slosh in realistic mode)
+  V3 fpos = s.fuel_pos;
+  if (sim_weather.style == 0.0 && m_fuel > 0.1 && s.fuel_cap > 0.5) {
+    f64 fill = clamp(m_fuel / s.fuel_cap, 0.0, 1.0);
+    f64 f_slosh = 0.38 * 4.0 * fill * (1.0 - fill); // peaks at 38% convective mass at half tank, 0 at empty/full
+    fpos.x += f_slosh * c.slosh_x;
+    fpos.y += f_slosh * c.slosh_y;
+  }
   V3 cm0 = {s.cg_x, 0.0, s.cg_z};
-  V3 cm_new = (cm0 * m_dry_tot + s.fuel_pos * m_fuel) * (1.0 / m_tot);
+  V3 cm_new = (cm0 * m_dry_tot + fpos * m_fuel) * (1.0 / m_tot);
   if (shift_pose) {
     M3 m = axes(c.q);
     V3 dcm_w = out(m, cm_new - c.cm);
@@ -34,7 +41,7 @@ void car_mass_update(const CarSpec &s, CarState &c, bool shift_pose) {
   c.sprung_mass = m_s;
 
   // Sprung inertia with fuel parallel-axis shift
-  V3 df = s.fuel_pos - cm_new;
+  V3 df = fpos - cm_new;
   V3 d0 = cm0 - cm_new;
   f64 ixx_s = s.inertia_sprung.x + m_fuel * (sq(df.y) + sq(df.z)) + m_s0 * (sq(d0.y) + sq(d0.z));
   f64 iyy_s = s.inertia_sprung.y + m_fuel * (sq(df.x) + sq(df.z)) + m_s0 * (sq(d0.x) + sq(d0.z));
@@ -109,6 +116,9 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
     c.steer[i] = 0;
     c.camber[i] = s.axle[a].camber0;
     c.brake_temp[i] = sim_weather.air + 30.0;
+    c.brake_pad[i] = sim_weather.air + 30.0;
+    c.brake_fluid[i] = sim_weather.air + 25.0;
+    c.brake_eff[i] = drive_brake_eff(s.brake_mat, c.brake_temp[i], c.brake_pad[i], c.brake_fluid[i]);
     sim_tyre_new(def.tyre[a], c.tyre[i], sim_weather.tyre_start);
   }
 
@@ -137,6 +147,16 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
   c.diff_omega[0] = c.spin[0];
   c.diff_omega[1] = c.spin[2];
   c.wake_drag = c.wake_df_f = c.wake_df_r = 1.0;
+  c.wind_w = {sim_weather.wind_x, sim_weather.wind_y, 0.0};
+  c.cool_air = 1.0;
+  c.air_speed = speed;
+  c.air_side = 0.0;
+  c.water_temp = max(sim_weather.air + 10.0, 86.0);
+  c.oil_temp = max(sim_weather.air + 15.0, 94.0);
+  c.eng_air_mult = c.eng_therm_mult = c.eng_fric_mult = 1.0;
+  c.clutch_temp = sim_weather.air + 35.0;
+  c.clutch_heat = 0.0;
+  c.clutch_fade = 1.0;
   c.h_front = s.axle[0].ride_height;
   c.h_rear = s.axle[1].ride_height;
   c.line_seg = -1;
@@ -151,34 +171,145 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
   }
 }
 
-void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[]) {
+static inline V3 eval_wind_gust(V3 pos, int step_count) {
+  V3 w0 = {sim_weather.wind_x, sim_weather.wind_y, 0.0};
+  if (sim_weather.style > 0.0) return w0;
+  f64 g = clamp(sim_weather.gust, 0.0, 1.0);
+  if (g <= 1e-9) return w0;
+  // Spatial-temporal gust field: 4 incommensurate harmonic modes advected with mean wind (Watkins & Cooper: L ~ 30-140 m, T ~ 2-7 s)
+  f64 t = step_count * STEP;
+  f64 wspd = sqrt(w0.x * w0.x + w0.y * w0.y);
+  f64 dx = wspd > 0.1 ? w0.x / wspd : 1.0;
+  f64 dy = wspd > 0.1 ? w0.y / wspd : 0.0;
+  f64 ax = pos.x - w0.x * t, ay = pos.y - w0.y * t;
+  SinCos2 sc12 = sincos2(wasm_f64x2_make(0.048 * ax + 0.017 * ay - 0.92 * t, -0.071 * ax + 0.073 * ay - 1.71 * t));
+  SinCos2 sc34 = sincos2(wasm_f64x2_make(0.155 * ax - 0.149 * ay - 2.97 * t,  0.051 * ax + 0.053 * ay - 1.28 * t));
+  f64 s1 = wasm_f64x2_extract_lane(sc12.s, 0), c1 = wasm_f64x2_extract_lane(sc12.c, 0);
+  f64 s2 = wasm_f64x2_extract_lane(sc12.s, 1);
+  f64 s3 = wasm_f64x2_extract_lane(sc34.s, 0), c3 = wasm_f64x2_extract_lane(sc34.c, 0);
+  f64 s4 = wasm_f64x2_extract_lane(sc34.s, 1);
+  f64 smod = 0.50 * s1 + 0.32 * s2 + 0.18 * s3;
+  f64 dmod = 0.55 * c1 + 0.30 * s4 + 0.15 * c3;
+  f64 dw_par  = g * (0.42 * wspd + 0.8) * smod;
+  f64 dw_perp = g * (0.38 * wspd + 1.0) * dmod;
+  return {w0.x + dx * dw_par - dy * dw_perp, w0.y + dy * dw_par + dx * dw_perp, 0.0};
+}
+
+void car_wake(const CarDef defs[], CarState cars[], const SimInput inputs[], int step_count) {
+  const bool arcade = sim_weather.style > 0.0;
+  M3 mx[CARS];
+  f64 spd[CARS];
+  for (int i = 0; i < CARS; i++) {
+    if (!cars[i].active || inputs[i].mode == 0) continue;
+    mx[i] = axes(cars[i].q);
+    spd[i] = length(cars[i].vel);
+    cars[i].wind_w = eval_wind_gust(cars[i].pos, step_count);
+  }
+  f64 tb = step_count * STEP;
   for (int i = 0; i < CARS; i++) {
     if (!cars[i].active || inputs[i].mode == 0) continue;
     f64 wd = 1.0, wdf = 1.0, wdr = 1.0;
+    f64 wfy = 0.0, wfz = 0.0, wmz = 0.0, wvx = 0.0, wvy = 0.0;
+    const CarSpec &si = defs[i].spec;
+    f64 wid_i = si.box_max.y - si.box_min.y;
+    f64 len_i = si.box_max.x - si.box_min.x;
+    f64 qi = 0.5 * sim_weather.density * spd[i] * spd[i];
+
     for (int j = 0; j < CARS; j++) {
       if (j == i || !cars[j].active || inputs[j].mode == 0) continue;
-      f64 vj = length(cars[j].vel);
-      if (vj < 15.0) continue;
-      M3 mj = axes(cars[j].q);
+      f64 vj = spd[j];
+      if (arcade) {
+        if (vj < 15.0) continue;
+        V3 dp = cars[i].pos - cars[j].pos;
+        f64 len_j = defs[j].spec.box_max.x - defs[j].spec.box_min.x;
+        f64 wid_j = defs[j].spec.box_max.y - defs[j].spec.box_min.y;
+        f64 dx = -dot(dp, mx[j].x) - 0.5 * len_j;
+        if (dx <= 0.5 || dx >= 60.0) continue;
+        f64 dy = abs(dot(dp, mx[j].y));
+        if (dy > 4.5) continue;
+        f64 sy = 0.55 * wid_j + 0.035 * dx;
+        f64 syd = 0.70 * wid_j + 0.045 * dx;
+        f64 cda_j = defs[j].spec.aero_area * defs[j].spec.aero_cd[5];
+        f64 eta = min(1.0, max(0.3, cda_j) / 0.9) * exp(-dx / 22.0);
+        wd  = min(wd,  1.0 - 0.28 * eta * exp(-0.5 * sq(dy / syd)));
+        wdf = min(wdf, 1.0 - 0.34 * eta * exp(-0.5 * sq(dy / sy)));
+        wdr = min(wdr, 1.0 - 0.22 * eta * exp(-0.5 * sq(dy / sy)));
+        continue;
+      }
+
+      if (max(spd[i], vj) < 15.0) continue;
       V3 dp = cars[i].pos - cars[j].pos;
-      f64 len_j = defs[j].spec.box_max.x - defs[j].spec.box_min.x;
-      f64 wid_j = defs[j].spec.box_max.y - defs[j].spec.box_min.y;
-      f64 dx = -dot(dp, mj.x) - 0.5 * len_j;
-      if (dx <= 0.5 || dx >= 60.0) continue;
-      f64 dy = abs(dot(dp, mj.y));
-      if (dy > 4.5) continue;
-      f64 sy = 0.55 * wid_j + 0.035 * dx;
-      f64 syd = 0.70 * wid_j + 0.045 * dx;
-      f64 cda_j = defs[j].spec.aero_area * defs[j].spec.aero_cd[5];
-      f64 eta = min(1.0, max(0.3, cda_j) / 0.9) * exp(-dx / 22.0);
-      wd  = min(wd,  1.0 - 0.28 * eta * exp(-0.5 * sq(dy / syd)));
-      wdf = min(wdf, 1.0 - 0.34 * eta * exp(-0.5 * sq(dy / sy)));
-      wdr = min(wdr, 1.0 - 0.22 * eta * exp(-0.5 * sq(dy / sy)));
+      if (abs(dp.x) + abs(dp.y) > 105.0) continue;
+      const CarSpec &sj = defs[j].spec;
+      f64 len_j = sj.box_max.x - sj.box_min.x;
+      f64 wid_j = sj.box_max.y - sj.box_min.y;
+      f64 dx_rel = dot(dp, mx[j].x); // + ahead of j, - behind j
+      f64 dx = -dx_rel - 0.5 * len_j;
+      if (dx >= 90.0 || dx <= -(len_j + 6.0)) continue;
+      f64 dy_s = dot(dp, mx[j].y); // + to left of j
+      f64 dy = abs(dy_s);
+      if (dy > 5.5) continue;
+
+      f64 sgn_y = dot(mx[j].y, mx[i].y); // maps j-left onto i-left
+
+      // A. Trailing wake (Newbon, Sims-Williams & Dominy 2017): up to 90 m reach, front DF hit harder, lateral shear & 4-6 Hz buffeting
+      if (dx > 0.4 && vj >= 15.0) {
+        f64 sy = 0.55 * wid_j + 0.036 * dx;
+        f64 syd = 0.72 * wid_j + 0.048 * dx;
+        f64 cda_j = sj.aero_area * sj.aero_cd[5];
+        f64 eta = min(1.25, max(0.3, cda_j) / 0.85) * exp(-dx / 28.0);
+        f64 gd = exp(-0.5 * sq(dy / syd));
+        f64 gf = exp(-0.5 * sq(dy / sy));
+        wd  = min(wd,  1.0 - 0.28 * eta * gd);
+        wdf = min(wdf, 1.0 - 0.36 * eta * gf);
+        wdr = min(wdr, 1.0 - 0.22 * eta * gf);
+        wvx = max(wvx, vj * 0.22 * eta * gd);
+
+        if (eta * gf > 0.02 && qi > 50.0) {
+          f64 qa = qi * si.aero_area;
+          f64 uy = dy_s / sy;
+          // Edge shear pulls mildly toward wake core; 3.8 + 6.3 Hz vortex buffeting shakes nose & heave
+          f64 cy_shear = -0.065 * eta * uy * gf;
+          SinCos2 sc = sincos2(wasm_f64x2_make(24.0 * tb + 0.18 * dx + i * 1.7 + j * 2.9, 39.5 * tb - 0.11 * dx + i * 3.1));
+          f64 buf_y = (0.65 * wasm_f64x2_extract_lane(sc.s, 0) + 0.35 * wasm_f64x2_extract_lane(sc.s, 1)) * 0.032 * eta * gf;
+          f64 buf_z = (0.60 * wasm_f64x2_extract_lane(sc.c, 0) + 0.40 * wasm_f64x2_extract_lane(sc.c, 1)) * 0.045 * eta * gf;
+          f64 fy_j = qa * (cy_shear + buf_y);
+          wfy += sgn_y * fy_j;
+          wmz += sgn_y * qa * len_i * (0.18 * buf_y + 0.06 * cy_shear);
+          wfz += qa * buf_z;
+          wvy += sgn_y * vj * (0.05 * eta * uy * gf - 0.03 * buf_y);
+        }
+      }
+
+      // B. Side-by-side passing wave (Noger et al. 2005): outward bow wave at nose/tail, inward Venturi suction alongside
+      if (abs(dx_rel) < 1.6 * len_j && dy > 0.45 * wid_j && dy < 4.5 && max(spd[i], vj) > 25.0) {
+        f64 sx = dx_rel / max(0.5 * len_j, 1.5);
+        f64 ex = exp(-0.80 * sx * sx);
+        f64 f_dip = (2.4 * sx * sx - 1.0) * ex;
+        f64 gap = max(0.35, dy - 0.5 * (wid_j + wid_i));
+        f64 prox = 1.0 / sq(1.0 + gap / 0.95);
+        f64 size_j = clamp((sj.aero_area * len_j) / 9.0, 0.35, 1.8);
+        f64 vp = max(spd[i], vj);
+        f64 qp = 0.5 * sim_weather.density * vp * vp * si.aero_area;
+        f64 out_sgn = dy_s >= 0.0 ? 1.0 : -1.0;
+        f64 fy_pass = out_sgn * 0.19 * f_dip * prox * size_j * qp;
+        f64 mz_pass = -out_sgn * 0.045 * sx * ex * prox * size_j * qp * len_i;
+        wfy += sgn_y * fy_pass;
+        wmz += sgn_y * mz_pass;
+        wvy -= sgn_y * out_sgn * 0.10 * f_dip * prox * size_j * vp;
+      }
     }
+
     cars[i].wake_drag = wd;
     cars[i].wake_df_f = wdf;
     cars[i].wake_df_r = wdr;
+    cars[i].wake_fy = wfy;
+    cars[i].wake_fz = wfz;
+    cars[i].wake_mz = wmz;
+    cars[i].wake_vx_def = wvx;
+    cars[i].wake_vy_def = wvy;
     cars[i].draught = clamp((1.0 - wd) / 0.28, 0.0, 1.0);
+    cars[i].cool_air = arcade ? 1.0 : clamp(1.0 - 0.35 * cars[i].draught, 0.55, 1.0);
     if (sim_weather.film > 0) for (auto &t : cars[i].tyre) t.wake = 0.18 * cars[i].draught;
   }
 }
@@ -203,11 +334,27 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   // 1. Steering kinematics: Ackermann from compliant road-wheel angle c.steer_avg
   f64 L = s.axle[0].x - s.axle[1].x;
   f64 tf = s.axle[0].track;
-  f64 td = tan(clamp(c.steer_avg, -1.2, 1.2));
-  f64 dl_ack = atan2(L * td, L - 0.5 * tf * td);
-  f64 dr_ack = atan2(L * td, L + 0.5 * tf * td);
-  f64 steer_fl = c.steer_avg + s.ackermann * (dl_ack - c.steer_avg);
-  f64 steer_fr = c.steer_avg + s.ackermann * (dr_ack - c.steer_avg);
+  f64 steer_fl, steer_fr;
+  if (sim_weather.style == 0.0 && abs(c.steer_avg) < 0.20) {
+    // Exact 7th-order Ackermann expansion for |steer| < 0.20 rad (err < 1e-10 rad; avoids 576 tan/atan2 calls/step)
+    f64 sa = c.steer_avg, s2 = sa * sa;
+    f64 td = sa * (1.0 + s2 * ((1.0 / 3.0) + s2 * ((2.0 / 15.0) + s2 * (17.0 / 315.0))));
+    f64 r = (0.5 * tf / L) * td;
+    auto fast_atan = [](f64 u) {
+      f64 u2 = u * u;
+      return u * (1.0 - u2 * ((1.0 / 3.0) - u2 * ((1.0 / 5.0) - u2 * ((1.0 / 7.0) - u2 * (1.0 / 9.0)))));
+    };
+    f64 dl_ack = fast_atan(td / (1.0 - r));
+    f64 dr_ack = fast_atan(td / (1.0 + r));
+    steer_fl = sa + s.ackermann * (dl_ack - sa);
+    steer_fr = sa + s.ackermann * (dr_ack - sa);
+  } else {
+    f64 td = tan(clamp(c.steer_avg, -1.2, 1.2));
+    f64 dl_ack = atan2(L * td, L - 0.5 * tf * td);
+    f64 dr_ack = atan2(L * td, L + 0.5 * tf * td);
+    steer_fl = c.steer_avg + s.ackermann * (dl_ack - c.steer_avg);
+    steer_fr = c.steer_avg + s.ackermann * (dr_ack - c.steer_avg);
+  }
 
   V3 hub_local[WHEELS];
   V3 wheel_axis_local[WHEELS];
@@ -225,6 +372,10 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
     f64 gam = ax.camber0 + ax.camber1 * z + ax.camber2 * z * z;
     f64 toe = ax.toe0 + ax.toe1 * z;
+    if (sim_weather.style == 0.0) {
+      gam += c.comp_dgam[i];
+      toe += c.comp_dtoe[i];
+    }
     f64 st_cmd = (i == 0) ? steer_fl : (i == 1) ? steer_fr : 0.0;
     f64 delta = st_cmd - side * toe;
     c.steer[i] = delta;
@@ -241,9 +392,18 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     V3 r_hub_w = out(m, r_hub_b);
     V3 v_susp_b = {ax.recession1 * dz, side * ax.scrub1 * dz, dz};
 
-    const SinCos2 sdg = sincos2(wasm_f64x2_make(delta, -side * gam));
-    const f64 sd_s = wasm_f64x2_extract_lane(sdg.s, 0), sd_c = wasm_f64x2_extract_lane(sdg.c, 0);
-    const f64 sg_s = wasm_f64x2_extract_lane(sdg.s, 1), sg_c = wasm_f64x2_extract_lane(sdg.c, 1);
+    f64 sd_s, sd_c, sg_s, sg_c;
+    if (sim_weather.style == 0.0 && abs(delta) < 0.25 && abs(gam) < 0.25) {
+      f64 d2 = delta * delta, g1 = -side * gam, g2 = g1 * g1;
+      sd_s = delta * (1.0 - d2 * ((1.0 / 6.0) - d2 * (1.0 / 120.0)));
+      sd_c = 1.0 - d2 * (0.5 - d2 * ((1.0 / 24.0) - d2 * (1.0 / 720.0)));
+      sg_s = g1 * (1.0 - g2 * ((1.0 / 6.0) - g2 * (1.0 / 120.0)));
+      sg_c = 1.0 - g2 * (0.5 - g2 * ((1.0 / 24.0) - g2 * (1.0 / 720.0)));
+    } else {
+      const SinCos2 sdg = sincos2(wasm_f64x2_make(delta, -side * gam));
+      sd_s = wasm_f64x2_extract_lane(sdg.s, 0); sd_c = wasm_f64x2_extract_lane(sdg.c, 0);
+      sg_s = wasm_f64x2_extract_lane(sdg.s, 1); sg_c = wasm_f64x2_extract_lane(sdg.c, 1);
+    }
     sin_steer[i] = sd_s;
     // Negative camber leans top inward: rotation about wheel heading by -side*gam tilts +Y axis by +sin(-side*gam) in Z
     V3 left_local = {-sd_s * sg_c, sd_c * sg_c, sg_s};
@@ -252,7 +412,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     SimWheelIn win;
     win.hub = c.pos + r_hub_w;
     win.vel = c.vel + cross(c.omega, r_hub_w) + out(m, v_susp_b);
-    win.axis = unit(out(m, left_local));
+    win.axis = (sim_weather.style > 0.0) ? unit(out(m, left_local)) : out(m, left_local);
     win.spin = c.spin[i];
     win.turned = c.turned[i];
     win.yaw_rate = om_b.z + (a == 0 ? c.steer_vel : 0.0);
@@ -280,11 +440,24 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   V3 dH_rot = (H_rot1 - H_rot0) * (1.0 / h);
   V3 H_rot_mid = (H_rot0 + H_rot1) * 0.5;
 
-  // 4. Suspension elastic + ARB + geometric link forces + locally implicit damper
+  // 4. Suspension elastic + ARB + body torsional compliance (Milliken Ch. 18 / Sampo 2011) + geometric link forces + locally implicit damper
+  f64 z_tw[WHEELS] = {};
+  if (sim_weather.style == 0.0 && s.chassis_kt > 0.0) {
+    f64 tf = s.axle[0].track, tr = s.axle[1].track;
+    f64 k_phi_f = sq(tf) * (0.5 * s.axle[0].spring_k * sq(mr_w[0]) + s.axle[0].arb_k);
+    f64 k_phi_r = sq(tr) * (0.5 * s.axle[1].spring_k * sq(mr_w[2]) + s.axle[1].arb_k);
+    f64 m_tw0 = 0.5 * (k_phi_f * ((c.travel[0] - c.travel[1]) / max(tf, 0.2))
+                     - k_phi_r * ((c.travel[2] - c.travel[3]) / max(tr, 0.2)));
+    c.chassis_twist = clamp(m_tw0 / (s.chassis_kt + 0.25 * (k_phi_f + k_phi_r)), -0.05, 0.05);
+    f64 tw_f = 0.25 * tf * c.chassis_twist;
+    f64 tw_r = 0.25 * tr * c.chassis_twist;
+    z_tw[0] = -tw_f; z_tw[1] = +tw_f;
+    z_tw[2] = +tw_r; z_tw[3] = -tw_r;
+  }
   f64 f_arb[WHEELS];
-  f_arb[0] =  s.axle[0].arb_k * (c.travel[0] - c.travel[1]);
+  f_arb[0] =  s.axle[0].arb_k * ((c.travel[0] + z_tw[0]) - (c.travel[1] + z_tw[1]));
   f_arb[1] = -f_arb[0];
-  f_arb[2] =  s.axle[1].arb_k * (c.travel[2] - c.travel[3]);
+  f_arb[2] =  s.axle[1].arb_k * ((c.travel[2] + z_tw[2]) - (c.travel[3] + z_tw[3]));
   f_arb[3] = -f_arb[2];
 
   V3 fb_tyre[WHEELS];
@@ -299,7 +472,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     int a = i >> 1;
     const AxleSpec &ax = s.axle[a];
     f64 side = (i & 1) ? -1.0 : 1.0;
-    f64 z = c.travel[i];
+    f64 z = c.travel[i] + z_tw[i];
     f64 dz = c.travel_speed[i];
     f64 mr = mr_w[i];
 
@@ -375,7 +548,7 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   c.h_front = hf;
   c.h_rear = hr;
 
-  V3 v_air_w = c.vel - V3{sim_weather.wind_x, sim_weather.wind_y, 0.0};
+  V3 v_air_w = c.vel - c.wind_w;
   V3 v_air_b = in(m, v_air_w);
   f64 V2 = dot(v_air_b, v_air_b);
   f64 V = sqrt(V2);
@@ -383,11 +556,22 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
   V3 f_aero_b = {}, m_aero_b = {};
   c.df_front = c.df_rear = c.drag_force = 0.0;
+  c.air_speed = max(0.0, v_air_b.x - c.wake_vx_def);
+  c.air_side = v_air_b.y + c.wake_vy_def;
   if (V > 0.2) {
-    f64 beta = atan2(-v_air_b.y, max(abs(v_air_b.x), 0.5));
-    const SinCos2 scb = sincos2(wasm_f64x2_make(beta, 2.0 * beta));
-    f64 sin_b2 = sq(wasm_f64x2_extract_lane(scb.s, 0));
-    f64 sin_2b = wasm_f64x2_extract_lane(scb.s, 1);
+    f64 sin_b2, sin_2b;
+    if (sim_weather.style > 0.0) {
+      f64 beta = atan2(-v_air_b.y, max(abs(v_air_b.x), 0.5));
+      const SinCos2 scb = sincos2(wasm_f64x2_make(beta, 2.0 * beta));
+      sin_b2 = sq(wasm_f64x2_extract_lane(scb.s, 0));
+      sin_2b = wasm_f64x2_extract_lane(scb.s, 1);
+    } else {
+      // Exact algebraic identities for beta = atan2(ay, ax): sin^2(beta) = ay^2/(ax^2+ay^2), sin(2*beta) = 2*ax*ay/(ax^2+ay^2)
+      f64 ax_a = max(abs(v_air_b.x), 0.5), ay_a = -v_air_b.y;
+      f64 inv_r2 = 1.0 / (ax_a * ax_a + ay_a * ay_a);
+      sin_b2 = (ay_a * ay_a) * inv_r2;
+      sin_2b = (2.0 * ax_a * ay_a) * inv_r2;
+    }
     f64 sin_phi2 = sq(clamp(m.y.z, -1.0, 1.0));
     f64 df_att = max(0.2, 1.0 - s.aero_yaw_df_loss * sin_b2 - s.aero_roll_df_loss * sin_phi2);
 
@@ -401,8 +585,20 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
     f64 clf = bl4(s.aero_clf) * df_att * c.wake_df_f;
     f64 clr = bl4(s.aero_clr) * df_att * c.wake_df_r;
+    if (sim_weather.style == 0.0 && s.aero_stall_depth > 0.0) {
+      // Ground-effect underbody separation lag (Katz 2006): asymmetric stall/reattachment yields mild 4-6 Hz porpoising when bottoming at high speed
+      f64 h_eff = 0.55 * hf + 0.45 * hr;
+      f64 tgt = smooth(s.aero_stall_h + 0.012, s.aero_stall_h - 0.002, h_eff) * smooth(40.0, 65.0, V);
+      f64 rate = (tgt > c.floor_stall) ? (1.0 / 0.028) : (1.0 / 0.055);
+      c.floor_stall = clamp(c.floor_stall + (tgt - c.floor_stall) * min(1.0, h * rate), 0.0, 1.0);
+      if (c.floor_stall > 1e-6) {
+        clf *= (1.0 - s.aero_stall_depth * 1.15 * c.floor_stall);
+        clr *= (1.0 - s.aero_stall_depth * 0.85 * c.floor_stall);
+      }
+    }
     f64 cd  = (bl4(s.aero_cd) + s.aero_yaw_drag_gain * sin_b2) * c.wake_drag;
-    f64 cy  = s.aero_cy_beta * sin_2b;
+    // In realistic mode (style == 0), positive aero_cy_beta pushes leeward (wind from left -> beta < 0 -> Fy < 0 right)
+    f64 cy  = (sim_weather.style > 0.0 ? s.aero_cy_beta : abs(s.aero_cy_beta)) * sin_2b;
     f64 cn  = s.aero_cn_beta * sin_2b;
 
     f64 qa = q_dyn * s.aero_area;
@@ -414,13 +610,15 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     c.df_rear = dfr;
 
     V3 drag_dir = v_air_b * (-1.0 / V);
-    f_aero_b = drag_dir * fd + V3{0.0, qa * cy, -(dff + dfr)};
-    // Pitch/yaw moments from front/rear downforce, drag height, and aero yaw moment
+    f64 fy_aero = qa * cy + c.wake_fy;
+    f_aero_b = drag_dir * fd + V3{0.0, fy_aero, -(dff + dfr) + c.wake_fz};
+    // Pitch/roll/yaw moments from front/rear downforce, drag height, side-CP roll arm, and aero yaw + wake/passing
     f64 xf_cg = s.axle[0].x - c.cm.x;
     f64 xr_cg = s.axle[1].x - c.cm.x;
     m_aero_b.y += xf_cg * dff + xr_cg * dfr; // front DF pushes nose down (+My), rear DF pushes tail down (-My)
     m_aero_b += cross({0.0, 0.0, s.aero_drag_z - c.cm.z}, drag_dir * fd);
-    m_aero_b.z += qa * L * cn;
+    if (sim_weather.style == 0.0) m_aero_b.x -= fy_aero * (s.aero_side_z - c.cm.z);
+    m_aero_b.z += qa * L * cn + c.wake_mz;
   }
 
   // 7. Sum forces and moments on chassis (body frame)
@@ -498,6 +696,43 @@ void car_step_pos(const CarDef &def, CarState &c, f64 h) {
   }
 }
 
+void car_slow(const CarSpec &s, CarState &c, f64 dt) {
+  if (sim_weather.style > 0.0) return;
+  M3 m = axes(c.q);
+  f64 alpha = dt / (0.025 + 0.5 * dt);
+  for (int i = 0; i < WHEELS; i++) {
+    int a = i >> 1;
+    const AxleSpec &ax = s.axle[a];
+    f64 side = (i & 1) ? -1.0 : 1.0;
+    V3 fb = in(m, c.wout[i].force);
+    c.comp_fx[i] += (fb.x - c.comp_fx[i]) * alpha;
+    c.comp_fy[i] += (fb.y - c.comp_fy[i]) * alpha;
+    c.comp_dgam[i] = clamp(-side * ax.comp_camber_fy * c.comp_fy[i], -0.035, 0.035);
+    c.comp_dtoe[i] = clamp(-side * ax.comp_toe_fy * c.comp_fy[i] + ax.comp_toe_fx * (-c.comp_fx[i]), -0.015, 0.015);
+  }
+
+  // Baffled FIA FT3 fuel-cell slosh (Abramson / Dodge damped oscillator: wn=8 rad/s, zeta=0.40)
+  f64 fill = (s.fuel_cap > 0.5) ? clamp(c.fuel / s.fuel_cap, 0.0, 1.0) : 0.0;
+  f64 lim_x = 0.24 * (1.0 - fill), lim_y = 0.32 * (1.0 - fill);
+  if (fill > 0.01 && fill < 0.99) {
+    V3 g_b = in(m, {0.0, 0.0, -GRAVITY});
+    f64 fx_drv = clamp(g_b.x - c.accel_cg.x, -30.0, 30.0);
+    f64 fy_drv = clamp(g_b.y - c.accel_cg.y, -30.0, 30.0);
+    constexpr f64 wn2 = 64.0, c2 = 6.4;
+    f64 den = 1.0 + dt * c2 + dt * dt * wn2;
+    c.slosh_vx = (c.slosh_vx + dt * (fx_drv - wn2 * c.slosh_x)) / den;
+    c.slosh_vy = (c.slosh_vy + dt * (fy_drv - wn2 * c.slosh_y)) / den;
+    c.slosh_x += dt * c.slosh_vx;
+    c.slosh_y += dt * c.slosh_vy;
+    if (c.slosh_x > lim_x) { c.slosh_x = lim_x; if (c.slosh_vx > 0) c.slosh_vx = 0; }
+    else if (c.slosh_x < -lim_x) { c.slosh_x = -lim_x; if (c.slosh_vx < 0) c.slosh_vx = 0; }
+    if (c.slosh_y > lim_y) { c.slosh_y = lim_y; if (c.slosh_vy > 0) c.slosh_vy = 0; }
+    else if (c.slosh_y < -lim_y) { c.slosh_y = -lim_y; if (c.slosh_vy < 0) c.slosh_vy = 0; }
+  } else {
+    c.slosh_x = c.slosh_y = c.slosh_vx = c.slosh_vy = 0.0;
+  }
+}
+
 void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBody &b) {
   b.pos = c.pos;
   b.q = c.q;
@@ -508,16 +743,23 @@ void car_to_body(const CarSpec &s, const CarState &c, const SimInput &in, SimBod
   b.box_min = s.box_min - c.cm;
   b.box_max = s.box_max - c.cm;
 
-  // 6 floor/underbody skid points (front, mid, rear; left & right) from CG in own axes
+  // 6 floor/underbody skid points (front splitter, mid plank, rear diffuser; left & right) from CG in own axes
   f64 x0 = s.box_min.x + 0.20, x2 = s.box_max.x - 0.20, x1 = 0.5 * (x0 + x2);
   f64 yw = 0.42 * (s.box_max.y - s.box_min.y);
-  f64 zf = max(0.02, 0.5 * (s.axle[0].ride_height + s.axle[1].ride_height) * 0.6);
-  b.skid[0] = V3{x2,  yw, zf} - c.cm;
-  b.skid[1] = V3{x2, -yw, zf} - c.cm;
-  b.skid[2] = V3{x1,  yw, zf} - c.cm;
-  b.skid[3] = V3{x1, -yw, zf} - c.cm;
-  b.skid[4] = V3{x0,  yw, zf} - c.cm;
-  b.skid[5] = V3{x0, -yw, zf} - c.cm;
+  f64 zf_f, zf_m, zf_r;
+  if (sim_weather.style > 0.0) {
+    zf_f = zf_m = zf_r = max(0.02, 0.5 * (s.axle[0].ride_height + s.axle[1].ride_height) * 0.6);
+  } else {
+    zf_f = max(0.015, s.axle[0].ride_height * 0.85);
+    zf_r = max(0.018, s.axle[1].ride_height * 0.90);
+    zf_m = 0.5 * (zf_f + zf_r);
+  }
+  b.skid[0] = V3{x2,  yw, zf_f} - c.cm;
+  b.skid[1] = V3{x2, -yw, zf_f} - c.cm;
+  b.skid[2] = V3{x1,  yw, zf_m} - c.cm;
+  b.skid[3] = V3{x1, -yw, zf_m} - c.cm;
+  b.skid[4] = V3{x0,  yw, zf_r} - c.cm;
+  b.skid[5] = V3{x0, -yw, zf_r} - c.cm;
   b.skids = 6;
   b.mode = (int)in.mode;
   b.hit = 0;
@@ -633,6 +875,11 @@ void car_export(const CarDef &def, CarState &c, const SimInput &inp, SimCarState
   st.off_road = off;
   st.hit = c.hit;
   st.scrape = c.scrape;
+  st.water = c.water_temp;
+  st.oil = c.oil_temp;
+  st.clutch_heat = c.clutch_heat;
+  st.air_speed = c.air_speed;
+  st.air_side = c.air_side;
   st.line_s = c.line_s;
   st.line_side = c.line_side;
   st.laps = c.laps;

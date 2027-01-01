@@ -95,6 +95,7 @@ OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres) {
   const CarDef &def = defs[slot];
   if (fuel >= 0.0) {
     c.fuel = clamp(fuel, 0.0, def.spec.fuel_cap);
+    c.slosh_x = c.slosh_y = c.slosh_vx = c.slosh_vy = 0.0;
     car_mass_update(def.spec, c, true);
   }
   if (tyres > 0) {
@@ -129,6 +130,8 @@ OUTSIDE(void, sim_step)() {
     if (mode == 0) continue;
     c.hit = 0;
     c.scrape = 0;
+    c.eng_heat_w = c.eng_heat_o = 0;
+    c.clutch_work = 0;
     for (int w = 0; w < WHEELS; w++) c.brake_work[w] = 0;
     if (mode == 2) {
       Q q = unit(world.poses[i].q);
@@ -164,7 +167,7 @@ OUTSIDE(void, sim_step)() {
     drive_controls(defs[i].spec, c, world.inputs[i], STEP);
   }
 
-  car_wake(defs, world.car, world.inputs);
+  car_wake(defs, world.car, world.inputs, world.step_count);
 
   // 2. Inner steps (default 8 -> 960 Hz)
   SimBody bodies[CARS];
@@ -219,6 +222,7 @@ OUTSIDE(void, sim_step)() {
       for (int w = 0; w < WHEELS; w++) {
         sim_tyre_slow(defs[i].tyre[w >> 1], c.tyre[w], spd, c.brake_temp[w]);
       }
+      car_slow(defs[i].spec, c, STEP);
       drive_slow(defs[i].spec, c, STEP);
     }
 

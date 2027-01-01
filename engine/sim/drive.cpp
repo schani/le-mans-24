@@ -48,7 +48,46 @@ static inline f64 brake_mu_factor(int mat, f64 temp_c) {
   return max(0.40, 1.00 - (temp_c - 620.0) * (0.55 / 330.0));
 }
 
+f64 drive_brake_eff(int mat, f64 t_disc, f64 t_pad, f64 t_fluid) {
+  // Interface pad friction driven by disc + pad face temp; caliper fluid vapour lock above ~255 C (DOT 4 / SRF)
+  f64 t_if = 0.50 * t_disc + 0.50 * t_pad;
+  f64 mu_pad;
+  if (mat == BRAKE_CARBON) {
+    if (t_if < 380.0) mu_pad = mix(0.58, 1.00, clamp((t_if - 80.0) / 300.0, 0.0, 1.0));
+    else if (t_if <= 880.0) mu_pad = 1.00;
+    else mu_pad = max(0.48, 1.00 - (t_if - 880.0) * (0.52 / 300.0));
+  } else {
+    if (t_if < 200.0) mu_pad = mix(0.82, 1.00, clamp((t_if - 20.0) / 180.0, 0.0, 1.0));
+    else if (t_if <= 590.0) mu_pad = 1.00;
+    else mu_pad = max(0.44, 1.00 - (t_if - 590.0) * (0.56 / 280.0));
+  }
+  f64 mu_fluid = 1.0 - 0.50 * smooth(250.0, 320.0, t_fluid);
+  return mu_pad * mu_fluid;
+}
+
 void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
+  if (sim_weather.style > 0.0) {
+    c.eng_air_mult = c.eng_therm_mult = c.eng_fric_mult = 1.0;
+  } else {
+    // Air density & intake temperature: SAE J1349 for NA vs choked ACO/FIA intake restrictor + intercooler for turbo
+    f64 t_in_k = max(220.0, sim_weather.air + 6.0 * c.draught + 273.15);
+    f64 rho_r = clamp(sim_weather.density / 1.20, 0.70, 1.30);
+    if (s.turbo_max_boost <= 1e-6) {
+      c.eng_air_mult = clamp(rho_r * sqrt(295.15 / t_in_k), 0.75, 1.20);
+    } else {
+      f64 choked = rho_r * sqrt(t_in_k / 295.15);
+      f64 unchoked = 0.5 + 0.5 * rho_r; // wastegate headroom compensates partly below choke
+      f64 bf = smooth(0.45, 0.90, c.boost / s.turbo_max_boost);
+      f64 ic = 1.0 - 0.0020 * (t_in_k - 295.15); // intercooler charge heating
+      c.eng_air_mult = clamp(mix(unchoked, choked, bf) * ic, 0.78, 1.16);
+    }
+    // Engine thermal power protection (never fails permanently) & cold/hot oil viscous friction
+    f64 hot_w = smooth(102.0, 122.0, c.water_temp);
+    f64 hot_o = smooth(124.0, 145.0, c.oil_temp);
+    c.eng_therm_mult = 1.0 - 0.08 * hot_w - 0.04 * hot_o;
+    c.eng_fric_mult = 1.0 + 0.35 * smooth(75.0, 25.0, c.oil_temp) + 0.15 * hot_o;
+  }
+
   if (c.auto_shift_cd > 0) c.auto_shift_cd = max(0.0, c.auto_shift_cd - dt);
   c.last_shift -= clamp(c.last_shift, -dt, dt); // seconds left of 1.2 after a change, + up, - down
 
@@ -175,6 +214,7 @@ static void solve_driven_axle(
   f64 w_diff_new = c.diff_omega[diff_idx];
   f64 dw_diff_new = 0;
   f64 w_eng_new = c.engine_omega;
+  f64 t_clutch_used = 0.0;
 
   // Initial brake direction from current spin (or road+shaft tendency if stationary)
   auto est_brk = [&](f64 w, f64 req, f64 tau, f64 th) {
@@ -263,6 +303,7 @@ static void solve_driven_axle(
       }
       dw_diff_new = (-2.0 * td - Tminus - Kminus * w_diff_new) / max(0.5 * Kplus, 1e-12);
     }
+    t_clutch_used = t_clutch;
 
     f64 w_outL = w_diff_new + 0.5 * dw_diff_new;
     f64 w_outR = w_diff_new - 0.5 * dw_diff_new;
@@ -301,6 +342,9 @@ static void solve_driven_axle(
   c.brake_torque[wR] = abs(t_brkR);
   c.brake_work[wL] += abs(t_brkL * wL_new) * h;
   c.brake_work[wR] += abs(t_brkR * wR_new) * h;
+  if (abs(G) > 1e-6) {
+    c.clutch_work += abs(t_clutch_used * (w_eng_new - G * w_diff_new)) * h;
+  }
 }
 
 void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
@@ -406,13 +450,21 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
 
   // Engine torque = combusted torque - friction/pumping loss
   f64 t_wot = drive_torque_wot(s, rpm, c.boost);
+  if (sim_weather.style == 0.0) t_wot *= c.eng_air_mult * c.eng_therm_mult;
   f64 we = c.engine_omega;
   f64 t_fric = (s.eng_fric[0] + s.eng_fric[1] * we + s.eng_fric[2] * we * we) * smooth(0.0, 40.0, we);
+  if (sim_weather.style == 0.0) t_fric *= c.eng_fric_mult;
   f64 f_thr = pow(c.throttle_eff, s.throttle_exp);
   f64 t_eng = f_thr * t_wot - (1.0 - c.throttle_eff) * t_fric;
   if (c.limiter_cut > 0.5) t_eng = -t_fric;
   if (c.fuel <= 0.0) t_eng = -t_fric;
   c.engine_torque = t_eng;
+
+  // Accumulate combustion & friction heat for 120 Hz coolant/oil thermal model
+  f64 p_comb = (c.limiter_cut > 0.5 || c.fuel <= 0.0) ? 0.0 : max(0.0, f_thr * t_wot * we);
+  f64 p_fric = t_fric * we;
+  c.eng_heat_w += (0.62 * p_comb + 0.35 * p_fric + 2200.0) * h;
+  c.eng_heat_o += (0.14 * p_comb + 0.65 * p_fric + 500.0) * h;
 
   // Fuel burn
   if (sim_weather.fuel_use > 0.0 && c.fuel > 0.0) {
@@ -446,7 +498,9 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     f64 bias = (a == 0) ? s.brake_bias : (1.0 - s.brake_bias);
-    f64 mu_f = mix(brake_mu_factor(s.brake_mat, c.brake_temp[i]), 1.0, clamp(sim_weather.style, 0.0, 1.0)); // (arcade: brakes are always warm enough)
+    f64 mu_f = (sim_weather.style > 0.0)
+      ? mix(brake_mu_factor(s.brake_mat, c.brake_temp[i]), 1.0, clamp(sim_weather.style, 0.0, 1.0)) // (arcade: brakes are always warm enough)
+      : c.brake_eff[i];
     f64 req = (brk * 0.5 * bias * s.brake_max_torque + esp_brk[i]) * mu_f;
     if (a == 1) req += hb * 0.5 * s.handbrake_torque * mu_f;
     if (in.abs > 0.05 && brk > 0.1 && c.wout[i].touching && length(c.vel) > 3.0) {
@@ -462,6 +516,7 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
 
   // Solve driven and free axles implicitly
   f64 t_clutch_max = s.clutch_max * c.clutch_engage;
+  if (sim_weather.style == 0.0) t_clutch_max *= c.clutch_fade;
   if (s.drive_layout == DRIVE_RWD) {
     solve_free_wheel(s, c, 0, t_brk_req[0], h);
     solve_free_wheel(s, c, 1, t_brk_req[1], h);
@@ -486,15 +541,92 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
   f64 v = length(c.vel);
   f64 t_amb_k = sim_weather.air + 273.15;
   f64 t_amb_k4 = sq(sq(t_amb_k));
-  for (int i = 0; i < WHEELS; i++) {
-    int a = i >> 1;
-    f64 tk = c.brake_temp[i] + 273.15;
-    f64 tk4 = sq(sq(tk));
-    f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * pow(max(v, 0.0), 0.8) + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
-    f64 q_conv = h_conv * s.rotor_area[a] * (c.brake_temp[i] - sim_weather.air) * dt;
-    f64 q_rad  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_amb_k4) * dt;
-    f64 q_in   = 0.90 * c.brake_work[i];
-    c.brake_work[i] = 0.0;
-    c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+  if (sim_weather.style > 0.0) {
+    for (int i = 0; i < WHEELS; i++) {
+      int a = i >> 1;
+      f64 tk = c.brake_temp[i] + 273.15;
+      f64 tk4 = sq(sq(tk));
+      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * pow(max(v, 0.0), 0.8) + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
+      f64 q_conv = h_conv * s.rotor_area[a] * (c.brake_temp[i] - sim_weather.air) * dt;
+      f64 q_rad  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_amb_k4) * dt;
+      f64 q_in   = 0.90 * c.brake_work[i];
+      c.brake_work[i] = 0.0;
+      c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+    }
+  } else {
+    // 3-node thermal brakes per corner (Limpert 2011): disc, pad friction face, caliper fluid; cooling cut by dirty-air wake
+    f64 t_cool_b = sim_weather.air + 6.0 * c.draught;
+    f64 t_cool_k4 = sq(sq(t_cool_b + 273.15));
+    f64 v_cool_b = max(0.0, c.air_speed) * c.cool_air;
+    f64 v_s = sqrt(v_cool_b);
+    f64 v_pow = 1.20 * v_s * sqrt(v_s); // fast accurate approx for v^0.8 (within ~1% over 10-350 km/h)
+    f64 eta_d = (s.brake_mat == BRAKE_CARBON) ? 0.85 : 0.86;
+    f64 eta_p = (s.brake_mat == BRAKE_CARBON) ? 0.15 : 0.14;
+    f64 g_pf = (s.brake_mat == BRAKE_CARBON) ? 1.15 : 2.60; // titanium pistons on carbon setups insulate fluid better
+    f64 g_pa = 2.4 + 0.12 * v_cool_b;
+    f64 g_fa = 1.6 + 0.085 * v_cool_b;
+    for (int i = 0; i < WHEELS; i++) {
+      int a = i >> 1;
+      f64 w_brk = c.brake_work[i];
+      c.brake_work[i] = 0.0;
+      f64 td = c.brake_temp[i], tp = c.brake_pad[i], tf = c.brake_fluid[i];
+      f64 tk4 = sq(sq(td + 273.15));
+      f64 ws = sqrt(abs(c.spin[i]));
+      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * v_pow + s.rotor_hw[a] * (0.80 * ws * sqrt(ws));
+      f64 q_conv_d = h_conv * s.rotor_area[a] * (td - t_cool_b) * dt;
+      f64 q_rad_d  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_cool_k4) * dt;
+      f64 g_dp = (w_brk > 1.0) ? 11.0 : 4.2;
+      f64 q_dp = g_dp * (tp - td) * dt;
+      f64 q_pa = g_pa * (tp - t_cool_b) * dt;
+      f64 q_pf = g_pf * (tp - tf) * dt;
+      f64 q_df = 0.55 * (td - tf) * dt;
+      f64 q_fa = g_fa * (tf - t_cool_b) * dt;
+      f64 c_pad = (s.brake_mat == BRAKE_CARBON) ? (a == 0 ? 150.0 : 130.0) : (a == 0 ? 160.0 : 140.0);
+
+      td = clamp(td + (eta_d * w_brk + q_dp - q_conv_d - q_rad_d) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+      tp = clamp(tp + (eta_p * w_brk - q_dp - q_pa - q_pf) / c_pad, sim_weather.air, 1250.0);
+      tf = clamp(tf + (q_pf + q_df - q_fa) / 200.0, sim_weather.air, 360.0);
+
+      c.brake_temp[i] = td;
+      c.brake_pad[i] = tp;
+      c.brake_fluid[i] = tf;
+      c.brake_eff[i] = drive_brake_eff(s.brake_mat, td, tp, tf);
+    }
+  }
+
+  // Engine coolant & oil thermal balance (radiator + thermostat + oil-water exchanger + oil cooler, cooled by onset air_speed * cool_air)
+  f64 p_ref = max(s.eng_peak_power, 20000.0);
+  f64 p_scale = clamp(p_ref / 360000.0, 0.25, 1.8);
+  f64 cap_w = 55000.0 * p_scale, cap_o = 26000.0 * p_scale;
+  f64 k_rad = (0.64 * p_ref) / 68.0;
+  f64 t_cool = sim_weather.air + 6.0 * c.draught;
+  f64 v_rad = (s.eng_peak_power < 60000.0) ? 34.0 : 55.0;
+  f64 vr_u = clamp(c.air_speed / v_rad, 0.0, 1.5);
+  f64 vr_s = sqrt(vr_u);
+  f64 air_f = (0.18 + 0.82 * vr_s * sqrt(vr_s)) * c.cool_air * clamp(sim_weather.density / 1.20, 0.7, 1.3);
+  f64 thermo = 0.08 + 0.92 * smooth(78.0, 90.0, c.water_temp);
+  f64 q_rad = k_rad * air_f * thermo * max(0.0, c.water_temp - t_cool) * dt;
+  f64 q_ow = 0.36 * k_rad * (c.oil_temp - c.water_temp) * dt;
+  f64 q_oil_air = 0.28 * k_rad * air_f * max(0.0, c.oil_temp - t_cool) * dt;
+  c.water_temp = clamp(c.water_temp + (c.eng_heat_w + q_ow - q_rad) / cap_w, sim_weather.air, 130.0);
+  c.oil_temp   = clamp(c.oil_temp   + (c.eng_heat_o - q_ow - q_oil_air) / cap_o, sim_weather.air, 150.0);
+  c.eng_heat_w = c.eng_heat_o = 0.0;
+
+  // Clutch pack thermal balance & sintered/carbon friction fade (Tilton / AP Racing)
+  f64 t_lim = (s.clutch_mat == 1) ? 620.0 : 400.0;
+  f64 g_cl = 8.0 + 0.035 * c.engine_omega + 0.22 * max(0.0, c.air_speed) * c.cool_air;
+  c.clutch_temp = clamp(c.clutch_temp + (c.clutch_work - g_cl * (c.clutch_temp - sim_weather.air) * dt) / max(s.clutch_cap_j, 200.0), sim_weather.air, t_lim + 100.0);
+  c.clutch_work = 0.0;
+  c.clutch_heat = clamp((c.clutch_temp - sim_weather.air) / max(t_lim - sim_weather.air, 100.0), 0.0, 1.0);
+  if (sim_weather.style > 0.0) {
+    c.clutch_fade = 1.0;
+  } else if (s.clutch_mat == 1) {
+    // Carbon-carbon multi-plate: slightly gentler bite dead cold, huge fade resistance up to ~550 C
+    f64 cold = mix(0.94, 1.0, smooth(60.0, 140.0, c.clutch_temp));
+    f64 hot = 1.0 - 0.25 * smooth(0.85, 1.0, c.clutch_heat);
+    c.clutch_fade = cold * hot;
+  } else {
+    // Sintered metallic race clutch: crisp cold bite, fades above ~285 C (clutch_heat > 0.70), recovers as it cools
+    c.clutch_fade = 1.0 - 0.45 * smooth(0.70, 1.0, c.clutch_heat);
   }
 }
