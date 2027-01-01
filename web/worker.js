@@ -2,7 +2,7 @@
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
 import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
 export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
-class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks;
+class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks, simModP, simDataP;
 // disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
 const BLOCK = 1 << 19, KEEP = 40;
 async function discFiles(files, remote) { const ctl = new Int32Array(new SharedArrayBuffer(8)), buffer = new Uint8Array(new SharedArrayBuffer(BLOCK)), w = new Worker(new URL('disc-reader.js', import.meta.url)); await new Promise((r, no) => { w.onmessage = r; w.onerror = () => no(new Error('The disc reader could not be loaded.')); w.postMessage({ files, remote, ctl: ctl.buffer, buffer: buffer.buffer }); });
@@ -19,7 +19,8 @@ onmessage = async ({ data: m }) => { try {
   if (m.cmd === 'disc') { const load = async u => { const r = await fetch(new URL(u, import.meta.url)); if (!r.ok) throw new Error(`${u} could not be loaded (${r.status}).`); const all = +r.headers.get('Content-Length'); if (!all || !r.body) return r.arrayBuffer(); let n = 0, told = 0; // (the page shows how far it is: over a slow connection the engine takes a minute)
       return new Response(r.body.pipeThrough(new TransformStream({ transform(b, c) { n += b.length; const part = Math.min(1, n / all); if (all > 1e6 && part >= told + 0.01) postMessage({ cmd: 'loading', part: told = part }); c.enqueue(b); } }))).arrayBuffer(); };
     // compile the engine in the background so the posters can open as soon as the disc is checked
-    engineReady = Promise.all([load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]).then(r => { [wasm, sin] = r; }); engineReady.catch(() => {});
+    simDataP = null;
+    engineReady = Promise.all([load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]).then(r => { [wasm, sin] = r; simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(q => q.ok ? q.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${q.status}).`))).then(b => WebAssembly.compile(b)); simModP.catch(() => {}); }); engineReady.catch(() => {});
     disc = await discFiles(m.files, m.remote).then(l => m.kept ? openKept(l[0], m.kept) : openDisc(l));
     if (!disc.files.has('/LEMANS24.BIN') || await sum(await disc.load('/LEMANS24.BIN')) !== PROGRAM) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast. The page needs exactly that one.');
     const [tr, ca] = await Promise.all([text('/TRACKS.TXT'), text('/TEAMS.TXT')]);
@@ -38,18 +39,17 @@ onmessage = async ({ data: m }) => { try {
 
 async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth = 1, jobs = [], graphics, motors: shared }) {
   const C = new Int32Array(ctl), CF = new Float32Array(ctl), R = new Int16Array(ring); const hand = new Hand(port, 3); let e, motors, showers, bridge = null, simRing = null, sub = 3, lastGame = 0, curSnap = null, lastShift = Atomics.load(C, CTL.SHIFT), lastRescue = Atomics.load(C, CTL.RESCUE), got = 0, next = 0, bar = false, racing = false; const stat = { t: performance.now(), v: 0, n: 0, busy: 0, before: 0, copy: 0, picture: 0 }; let began = 0; let woke = performance.now(), at = 0, off = 0; let delay = 9; const abs = performance.timeOrigin; // a picture is shown this many ms after the vertical blank it belongs to: as few as this computer can manage
-  // Only load the new simulation when explicitly requested via "# sim new" in LEMANS.INI
-  if (/^\s*#\s*sim\s+new\b/m.test(ini)) {
-    const [{ openSim }, { openSimData, parseIni }, { Bridge, SIM_RING_BYTES }, simRes] = await Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js'), fetch(new URL('./data/sim.wasm', import.meta.url))]);
-    if (!simRes.ok) throw new Error(`sim.wasm could not be loaded (${simRes.status}).`);
-    const iniCfg = parseIni(ini), [sim, sd] = await Promise.all([openSim(await simRes.arrayBuffer()), openSimData(disc)]);
-    const bundle = await sd.preload(iniCfg.trackPath, iniCfg.trackModel, iniCfg.carModel);
+  const wantSim = /^\s*#\s*sim\s+new\b/m.test(ini);
+  const simSetup = wantSim ? (async () => {
+    const [{ openSim }, { openSimData, parseIni }, { Bridge, SIM_RING_BYTES }, simMod] = await Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js'), simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${r.status}).`))).then(b => WebAssembly.compile(b))]);
+    const iniCfg = parseIni(ini), [sim, sd] = await Promise.all([openSim(simMod), simDataP ??= openSimData(disc)]);
+    const [bundle, shMod] = await Promise.all([sd.preload(iniCfg.trackPath, iniCfg.trackModel, iniCfg.carModel), graphics === 'new' && iniCfg.weather && iniCfg.weather.kind !== 'dry' ? import('./showers.js') : null]);
     if (graphics !== 'new') iniCfg.weather = null;
     simRing = new SharedArrayBuffer(SIM_RING_BYTES);
     bridge = new Bridge({ sim, bundle, ini: iniCfg, ring: simRing });
-    if (iniCfg.weather && iniCfg.weather.kind !== 'dry') showers = (await import('./showers.js')).Showers;
+    if (shMod) showers = shMod.Showers;
     delay = 6;
-  }
+  })() : Promise.resolve();
   const rawInput = () => {
     if (test?.pad) { const p = test.at(e.device.vblanks); return { steer: p.x != null ? -(p.x - 128) / 128 : 0, throttle: (p.rt ?? 0) / 255, brake: (p.lt ?? 0) / 255, handbrake: ((p.buttons ?? 0) >> 1) & 1, shiftUp: 0, shiftDown: 0, rescue: 0, device: 1 }; }
     const sh = Atomics.load(C, CTL.SHIFT), up = (sh & 0xffff) !== (lastShift & 0xffff) ? 1 : 0, dn = (sh >>> 16) !== (lastShift >>> 16) ? 1 : 0; lastShift = sh;
@@ -105,10 +105,10 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   const draw = game => { began = performance.now(); if (racing) stat.before += began - at; covered = coming; coming = false; if (!jobs.length || !racing && !test || !stepped) return; const wide = C[CTL.WIDE] / 10000 || 1;
     if (bridge?.attached) { if (test) { coming = wide > 1.01; curSnap = snap(); if (coming) jobs[0].postMessage({ job: { ...curSnap, of: 4, parts: [0], simSlot: bridge.lastSlot, noStep: true } }); } return; } // (otherwise see dispatchSub)
     const all = wide > 1.01 ? smooth + 1 : smooth; coming = all > smooth; stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); const due = test ? 0 : at + abs + delay; jobs.forEach((p, i) => { const parts = []; for (let k = 1 + i; k < all; k += jobs.length) parts.push(k); if (parts.length) p.postMessage({ job: { seq, which, state, game, due, of: smooth, parts, pack, wide } }); }); };
-  let synced = false;
-  const o = { wasm, disc, language, sinTable: new Uint32Array(sin), overrides: { '/LEMANS.INI': new TextEncoder().encode(ini) }, log: (...a) => console.log(...a), pad, pack, rumble, frame, render: ta => { stat.n++; if (test && e.device.renders % (test.show ?? 1)) return; const must = racing && (!synced || !known); if (must || !racing && !test) e.device.touched(); const ok = hand.send(ta, { due: racing && !test ? at + abs + delay : 0, hidden: covered && !test ? 1 : 0 }, must); if (racing && ok) synced = true; if (!known && ok) show(ta); stat.picture += performance.now() - began; }, step, draw };
+  let synced = false; const raw = graphics !== 'new' && graphics !== 'poster';
+  const o = { wasm, disc, language, sinTable: new Uint32Array(sin), overrides: { '/LEMANS.INI': new TextEncoder().encode(ini) }, log: (...a) => console.log(...a), pad, pack, rumble, frame, render: ta => { stat.n++; if (test && e.device.renders % (test.show ?? 1)) return; if (!racing && !test && !raw) { e.u32[ta.l] = 0; return; } const must = racing && (!synced || !known); if (must || !racing && !test) e.device.touched(); const ok = hand.send(ta, { due: racing && known && !test ? at + abs + delay : 0, hidden: covered && known && !test ? 1 : 0 }, must); if (racing && ok) synced = true; if (!known && ok) show(ta); stat.picture += performance.now() - began; }, step, draw };
   // for the new graphics: the whole track, once, with the first picture of the race. The game waits until the painter has made what it needs from it
-  let known = graphics !== 'new' && graphics !== 'poster'; const show = ta => { const U = new Uint32Array(ta.scene.buffer), n = U[N.GROUPS]; if (!racing || !n) return; known = true; const t = track(e, [...U.subarray(N.GROUP, N.GROUP + n)], U[N.LAMPS]), gate = new Int32Array(new SharedArrayBuffer(4)); port.postMessage({ track: t, gate: gate.buffer }, [t.vertices.buffer, t.indices.buffer]); Atomics.wait(gate, 0, 0, 60000); };
-  e = new Engine(o); if (rtc) e.device.rtc = rtc; e.i16 = new Int16Array(e.memory.buffer); await e.init(); if (shared) { motors = new Motors(e, shared); if (bridge) motors.bridge = bridge; }
+  let known = raw; const show = ta => { const U = new Uint32Array(ta.scene.buffer), n = U[N.GROUPS]; if (!racing || !n) return; known = true; const t = track(e, [...U.subarray(N.GROUP, N.GROUP + n)], U[N.LAMPS]), gate = new Int32Array(new SharedArrayBuffer(4)); port.postMessage({ track: t, gate: gate.buffer }, [t.vertices.buffer, t.indices.buffer]); Atomics.wait(gate, 0, 0, 60000); };
+  e = new Engine(o); if (rtc) e.device.rtc = rtc; e.i16 = new Int16Array(e.memory.buffer); await Promise.all([e.init(), simSetup]); if (shared) { motors = new Motors(e, shared); if (bridge) motors.bridge = bridge; }
   if (jobs.length) { const midnight = /^\s*m_secondsIntoDay\s+0+\s*$/m.test(ini); bases = Array.from({ length: 2 }, () => new Uint8Array(new SharedArrayBuffer(baseSize(e)))); seqs = new Int32Array(new SharedArrayBuffer(8)); await Promise.all(jobs.map(p => new Promise(r => { p.onmessage = r; p.postMessage({ init: { wasm, sin, buffers: bases.map(b => b.buffer), seq: seqs.buffer, simRing, midnight } }); }))); }
   const t0 = performance.now(); try { e.run(); postMessage({ cmd: 'end' }); } catch (x) { if (x instanceof Over) return Atomics.load(C, CTL.STATE) === 2 ? undefined : postMessage({ cmd: 'end' }); if (!(x instanceof Stop)) throw x; let h = 0; const b = HEAP >> 2; for (let i = 0x10000 >> 2; i < 0x1000000 >> 2; i++) h = Math.imul(h ^ e.u32[b + i], 0x01000193); postMessage({ cmd: 'test', hash: h >>> 0, samples: e.u32[e.x.soundSamples.value >> 2], renders: e.device.renders, vblanks: e.device.vblanks, ms: performance.now() - t0 }); } finally { dropBlocks?.(); e = motors = bridge = simRing = curSnap = bases = seqs = null; port.close(); for (const p of jobs) p.close(); } }
