@@ -53,51 +53,56 @@ void main() {
 
 export class Inverted {
   constructor(s) {
-    const { gl } = s;
+    this.s = s; const { gl } = s;
     this.car = this.carHoles = s.program(VS, FS); this.tyres = s.wheels.reflected();
-    this.fb = gl.createFramebuffer(); this.depth = gl.createRenderbuffer();
+    this.fb = gl.createFramebuffer(); this.depth = null;
     this.planes = new Map(); this.moulds = new Map(); this.opacity = new Map();
-    this.places = [new Float32Array(16), new Float32Array(16), new Float32Array(16), new Float32Array(16)];
+    this._dist = []; this.places = []; this._infos = [];
     this.list = []; this.box = new Float32Array([2, 2, -1, -1]); this.clear = true;
   }
+  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); this.image = null; } if (this.depth) { gl.deleteRenderbuffer(this.depth); this.depth = null; } this.a = this.b = 0; this.clear = true; this.planes.clear(); this.moulds.clear(); this.opacity.clear(); this.list.length = 0; }
   draw(s, a, b, cam) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
     a = Math.ceil(a*0.63); b = Math.ceil(b*0.63);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
-    if (this.a !== a || this.b !== b) {
+    if (!this.image || this.a !== a || this.b !== b) {
       this.a = a; this.b = b; this.clear = false;
       if (this.image) gl.deleteTexture(this.image);
       this.image = s.make(gl.TEXTURE_2D, gl.RGBA8, a, b);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.image, 0);
+      this.depth ??= gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, a, b);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
     }
     planes.clear(); this.moulds.clear(); this.opacity.clear();
     // The stream is sorted by material. Select by distance before traversing
     // it so the player's own reflection survives a crowded starting grid.
-    for (const r of lists3.solid) if (r.body && !r.skip) {
+    const distance = this._dist; distance.length = 0;
+    for (let i = 0, L = lists3.solid.length; i < L; i++) {
+      const r = lists3.solid[i];
+      if (!r.body || r.skip) continue;
       const p = r.body.place;
       if (!planes.has(p)) {
-        this.moulds.set((r.own ?? pic.recs)[r.q+11],p[11]);
-        planes.set(p, Math.hypot(p[12],p[13],p[14]));
+        const d = Math.hypot(p[12], p[13], p[14]);
+        this.moulds.set((r.own ?? pic.recs)[r.q + 11], p[11]);
+        planes.set(p, d); distance.push(d);
       }
     }
-    const distance = [...planes.values()].sort((x,y) => x-y);
-    const limit = Math.min(17,distance[2] ?? 17);
+    distance.sort((x, y) => x - y);
+    const limit = Math.min(17, distance[2] ?? 17);
     // Fade towards the fourth car's distance before exchanging places.
-    const edge = Math.min(19,distance[3] ?? 19);
+    const edge = Math.min(19, distance[3] ?? 19);
     planes.clear();
     let ln = 0, pn = 0;
     const box = this.box; box[0] = 2; box[1] = 2; box[2] = -1; box[3] = -1;
     const M = cam.M, m0=M[0],m1=M[1],m2=M[2],m3=M[3],m4=M[4],m5=M[5],m6=M[6],m7=M[7],m8=M[8];
     const px = cam.px / s.aspect, py = cam.py;
-    const batches = [lists3.solid, lists3.stickers, lists3.glass];
     for (let bi = 0; bi < 3; bi++) {
-      const batch = batches[bi];
+      const batch = bi === 0 ? lists3.solid : bi === 1 ? lists3.stickers : lists3.glass;
       for (let i = 0, L = batch.length; i < L; i++) {
-        const r = batch[i];
-        if (!r.body || r.skip || r.body.k < 0) continue;
-        const { place: p, m, k } = r.body, rng = m.levels[2][k], count = rng[1];
+        const r = batch[i], rb = r.body;
+        if (!rb || r.skip || rb.k < 0) continue;
+        const { place: p, m, k } = rb, rng = m.levels[2][k], count = rng[1];
         if (!count) continue;
         let info = planes.get(p);
         if (info === undefined) {
@@ -111,7 +116,8 @@ export class Inverted {
           const fade = Math.min(1,(edge - dist)/2);
           this.opacity.set(id,fade); place[11] += 0.5*fade;
           place[15] = p[15] - 1;
-          info = { place, idx: pn++ };
+          info = this._infos[pn] ?? (this._infos[pn] = { place: null, idx: 0 });
+          info.place = place; info.idx = pn++;
           planes.set(p, info);
           // Project inverted car AABB to bound uInverted sampling in WATER.
           const sh = fr.shape, x0 = sh[0] - 0.35, x1 = sh[1] + 0.35, w0 = sh[2] + 0.35, h1 = sh[3] + 0.35;

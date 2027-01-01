@@ -182,6 +182,7 @@ export class Air {
     s.finishPrograms();
   }
   start(wet) { if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.w = this.h = 0; this.trails = []; this.line = this.track = this.nearest = null; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -323,7 +324,7 @@ export class Air {
   draw(pic,cam,player) {
     const s=this.s, { gl }=s, T=gl.TEXTURE_2D, w=Math.max(4,Math.ceil(s.w/6)), h=Math.max(4,Math.ceil(s.h/6));
     this.wakes(pic.wheels,cam,player ?? cam.eye);
-    if (w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
+    if (!this.map || w!==this.w || h!==this.h) { if (this.map) gl.deleteTexture(this.map); this.map=s.make(T,gl.RGBA8,w,h); this.w=w; this.h=h; }
     let fn=0, jn=0;
     const M=cam.M, [ex,ey,ez]=cam.eye, px=cam.px/s.aspect, py=cam.py;
     const m0=M[0],m1=M[1],m2=M[2],m3=M[3],m4=M[4],m5=M[5],m6=M[6],m7=M[7],m8=M[8];

@@ -644,7 +644,8 @@ static void arcade(CarSpec &s, f64 k) {
   s.cg_z *= 1.0 - 0.42 * k; s.inertia_sprung.x *= 1.0 - 0.3 * k; s.inertia_sprung.y *= 1.0 - 0.2 * k; s.inertia_sprung.z *= 1.0 - 0.25 * k;
   const f64 press = 0.5 * 1.2 * sq(200.0 / 3.6) * s.aero_area * (s.aero_clf[10] + s.aero_clr[10]) / (max(100.0, s.mass_dry + s.mass_driver) * GRAVITY), wing = press > 0.5 ? (0.5 + 0.35 * (press - 0.5)) / press : 1.0; // (in g at 200 km/h)
   for (int i = 0; i < 16; i++) { s.aero_clf[i] *= 1.0 + (wing - 1.0) * k; s.aero_clr[i] *= 1.0 + (wing - 1.0) * k; }
-  s.brake_max_torque *= 1.0 + 0.45 * k; s.turbo_tau_spool *= 1.0 - 0.8 * k;
+  // its brakes: about 2 g, whatever the tyres could hold (measured in the original: 19 m from 100 km/h, 53 to 59 m from 170, 99 to 110 m from 250)
+  s.brake_max_torque = mix(s.brake_max_torque, (press > 0.5 ? 2.1 : 1.95) * GRAVITY * (s.mass_dry + s.mass_driver + 50.0) * 0.5 * (s.axle[0].tyre_radius + s.axle[1].tyre_radius), k); s.turbo_tau_spool *= 1.0 - 0.8 * k;
 }
 
 bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_len, f64 trim, f64 &default_fuel) {
@@ -762,6 +763,8 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     ax.hub_z0 = max(ax.tyre_rim + 0.01, ax.tyre_radius - rho0);
   }
 
+  s.tan_caster = tan(s.caster);
+  s.sin_kpi = sin(s.kpi);
   default_fuel = s.fuel_cap;
   def.loaded = 1;
   return true;

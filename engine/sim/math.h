@@ -2,6 +2,7 @@
 // Arithmetic of the simulation. Own sine, exponential and so on: every browser has its own, and the same input must give the same bits everywhere.
 #include <stdint.h>
 #include <stddef.h>
+#include <wasm_simd128.h>
 typedef double f64;
 static constexpr f64 PI = 3.14159265358979323846, GRAVITY = 9.80665;
 static inline f64 sqrt(f64 x) { return __builtin_sqrt(x); } static inline f64 abs(f64 x) { return __builtin_fabs(x); } static inline f64 floor(f64 x) { return __builtin_floor(x); } static inline f64 ceil(f64 x) { return __builtin_ceil(x); }
@@ -23,6 +24,70 @@ static inline f64 exp(f64 x) { if (x > 700) x = 700; if (x < -700) return 0; con
 static inline f64 log(f64 x) { if (x <= 0) return -745; union { f64 d; int64_t i; } u; u.d = x; int n = (int)(u.i >> 52) - 1023; u.i = (u.i & 0xfffffffffffffLL) | 0x3ff0000000000000LL; f64 m = u.d; if (m > 1.4142135623730951) { m *= 0.5; n++; }
   const f64 s = (m - 1) / (m + 1), q = s * s; f64 a = 0; for (int k = 21; k > 0; k -= 2) a = 1.0 / k + q * a; return 2 * s * a + n * 0.6931471805599453; }
 static inline f64 pow(f64 x, f64 y) { return x <= 0 ? 0 : exp(y * log(x)); } static inline f64 tanh(f64 x) { if (x > 20) return 1; if (x < -20) return -1; const f64 a = exp(2 * x); return (a - 1) / (a + 1); }
+// 2-wide IEEE-754 bit-exact SIMD transcendentals (branchless f64x2)
+struct SinCos2 { v128_t s, c; };
+static inline SinCos2 sincos2(v128_t x) {
+  const v128_t n = wasm_f64x2_floor(wasm_f64x2_add(wasm_f64x2_mul(x, wasm_f64x2_const_splat(2.0 / PI)), wasm_f64x2_const_splat(0.5)));
+  const v128_t r = wasm_f64x2_sub(wasm_f64x2_sub(x, wasm_f64x2_mul(n, wasm_f64x2_const_splat(1.5707963267341256))), wasm_f64x2_mul(n, wasm_f64x2_const_splat(6.0771005065061922e-11)));
+  const v128_t q = wasm_f64x2_mul(r, r);
+  v128_t s = wasm_f64x2_sub(wasm_f64x2_const_splat(1.6059043836821615e-10), wasm_f64x2_mul(q, wasm_f64x2_const_splat(7.6471637318198165e-13)));
+  s = wasm_f64x2_add(wasm_f64x2_const_splat(-2.5052108385441719e-8), wasm_f64x2_mul(q, s));
+  s = wasm_f64x2_add(wasm_f64x2_const_splat(2.7557319223985891e-6), wasm_f64x2_mul(q, s));
+  s = wasm_f64x2_add(wasm_f64x2_const_splat(-1.9841269841269841e-4), wasm_f64x2_mul(q, s));
+  s = wasm_f64x2_add(wasm_f64x2_const_splat(8.3333333333333333e-3), wasm_f64x2_mul(q, s));
+  s = wasm_f64x2_add(wasm_f64x2_const_splat(-1.6666666666666667e-1), wasm_f64x2_mul(q, s));
+  s = wasm_f64x2_add(r, wasm_f64x2_mul(wasm_f64x2_mul(r, q), s));
+  v128_t c = wasm_f64x2_add(wasm_f64x2_const_splat(-1.1470745597729725e-11), wasm_f64x2_mul(q, wasm_f64x2_const_splat(4.7794773323873853e-14)));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(2.0876756987868099e-9), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(-2.7557319223985891e-7), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(2.4801587301587302e-5), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(-1.3888888888888889e-3), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(4.1666666666666667e-2), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(-0.5), wasm_f64x2_mul(q, c));
+  c = wasm_f64x2_add(wasm_f64x2_const_splat(1.0), wasm_f64x2_mul(q, c));
+  const v128_t quad = wasm_f64x2_sub(n, wasm_f64x2_mul(wasm_f64x2_floor(wasm_f64x2_mul(n, wasm_f64x2_const_splat(0.25))), wasm_f64x2_const_splat(4.0)));
+  const v128_t swap = wasm_v128_or(wasm_f64x2_eq(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_eq(quad, wasm_f64x2_const_splat(3.0)));
+  const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
+  const v128_t neg_s = wasm_f64x2_ge(quad, wasm_f64x2_const_splat(2.0));
+  const v128_t neg_c = wasm_v128_and(wasm_f64x2_ge(quad, wasm_f64x2_const_splat(1.0)), wasm_f64x2_le(quad, wasm_f64x2_const_splat(2.0)));
+  return {
+    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), wasm_v128_and(neg_s, sign_bit)),
+    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), wasm_v128_and(neg_c, sign_bit))
+  };
+}
+static inline v128_t atan2_x2(v128_t x) {
+  const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
+  const v128_t minus = wasm_f64x2_lt(x, wasm_f64x2_const_splat(0.0));
+  x = wasm_v128_bitselect(wasm_f64x2_neg(x), x, minus);
+  const v128_t one = wasm_f64x2_const_splat(1.0);
+  const v128_t big = wasm_f64x2_gt(x, one);
+  x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
+  const v128_t far = wasm_f64x2_gt(x, wasm_f64x2_const_splat(0.2679491924311227));
+  const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
+  x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  const v128_t q = wasm_f64x2_mul(x, x);
+  v128_t a = wasm_f64x2_const_splat(0.0);
+  for (int k = 23; k > 0; k -= 2) a = wasm_f64x2_sub(wasm_f64x2_splat(1.0 / k), wasm_f64x2_mul(q, a));
+  a = wasm_f64x2_mul(a, x);
+  a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
+  a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
+  return wasm_v128_xor(a, wasm_v128_and(minus, sign_bit));
+}
+static inline v128_t exp_x2(v128_t x) {
+  const v128_t under = wasm_f64x2_lt(x, wasm_f64x2_const_splat(-700.0));
+  const v128_t over = wasm_f64x2_gt(x, wasm_f64x2_const_splat(700.0));
+  x = wasm_v128_bitselect(wasm_f64x2_const_splat(700.0), x, over);
+  x = wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), x, under);
+  const v128_t n = wasm_f64x2_floor(wasm_f64x2_add(wasm_f64x2_mul(x, wasm_f64x2_const_splat(1.4426950408889634)), wasm_f64x2_const_splat(0.5)));
+  const v128_t r = wasm_f64x2_sub(wasm_f64x2_sub(x, wasm_f64x2_mul(n, wasm_f64x2_const_splat(0.6931471805521448))), wasm_f64x2_mul(n, wasm_f64x2_const_splat(7.8005210291298475e-12)));
+  const v128_t one = wasm_f64x2_const_splat(1.0);
+  v128_t a = one;
+  for (int k = 13; k > 0; k--) a = wasm_f64x2_add(one, wasm_f64x2_mul(wasm_f64x2_div(r, wasm_f64x2_splat((f64)k)), a));
+  const int64_t n0 = (int64_t)(int)wasm_f64x2_extract_lane(n, 0);
+  const int64_t n1 = (int64_t)(int)wasm_f64x2_extract_lane(n, 1);
+  const v128_t p2 = wasm_i64x2_make((n0 + 1023) << 52, (n1 + 1023) << 52);
+  return wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), wasm_f64x2_mul(a, p2), under);
+}
 // vectors
 struct V3 { f64 x = 0, y = 0, z = 0; };
 static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; } static inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; } static inline V3 operator-(V3 a) { return {-a.x, -a.y, -a.z}; } static inline V3 operator*(V3 a, f64 k) { return {a.x * k, a.y * k, a.z * k}; } static inline V3 operator*(f64 k, V3 a) { return a * k; }

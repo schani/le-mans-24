@@ -145,31 +145,26 @@ export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = 
 export function injectSim(e, f32, u32, off) {
   if (e.r32(0x8c26d010) !== 0) return false;
   const nCars = u32[off + 2]; if (!nCars || nCars > SIM_CARS) return false;
-  const U32 = e.u32, F32 = e.f32, U8 = e.u8;
-  const r32 = a => U32[HEAP + (a & 0xffffff) >> 2];
-  const w32 = (a, v) => { U32[HEAP + (a & 0xffffff) >> 2] = v; };
-  const rf = a => F32[HEAP + (a & 0xffffff) >> 2];
-  const wf = (a, v) => { F32[HEAP + (a & 0xffffff) >> 2] = v; };
-  const w8 = (a, v) => { U8[HEAP + (a & 0xffffff)] = v; };
+  const U32 = e.u32, F32 = e.f32, U8 = e.u8, H4 = HEAP >> 2;
 
   // Keep original collision manager empty
-  const cm = r32(0x8c23f438);
-  if (ptr(cm)) { w32(cm + 0x0c, 0); w32(cm + 0x24, 0); }
+  const cm = U32[H4 + ((0x8c23f438 & 0xffffff) >> 2)];
+  if (ptr(cm)) { U32[H4 + (((cm + 0x0c) & 0xffffff) >> 2)] = 0; U32[H4 + (((cm + 0x24) & 0xffffff) >> 2)] = 0; }
 
-  const game = r32(0x8c23dab0), race = ptr(game) ? r32(game + 0x48) : 0;
-  const list = ptr(race) ? r32(race + 0x04) : 0, nList = ptr(race) ? (r32(race + 0x0c) >>> 0) : 0;
+  const game = U32[H4 + ((0x8c23dab0 & 0xffffff) >> 2)], race = ptr(game) ? U32[H4 + (((game + 0x48) & 0xffffff) >> 2)] : 0;
+  const list = ptr(race) ? U32[H4 + (((race + 0x04) & 0xffffff) >> 2)] : 0, nList = ptr(race) ? (U32[H4 + (((race + 0x0c) & 0xffffff) >> 2)] >>> 0) : 0;
 
   let wrote = 0;
   for (let i = 0; i < nCars; i++) {
     const b = off + SIM_HEAD + i * SIM_CAR_WORDS;
     const rIdx = (u32[b + 23] >>> 8) & 0xff;
-    let car = (ptr(list) && rIdx < nList) ? r32(list + rIdx * 4) : u32[b + 24];
+    let car = (ptr(list) && rIdx < nList) ? U32[H4 + (((list + rIdx * 4) & 0xffffff) >> 2)] : u32[b + 24];
     if (!ptr(car)) car = u32[b + 24];
     if (!ptr(car)) continue;
-    const vt = r32(car); if (vt !== VT_PLAYER && vt !== VT_AI) continue;
-    const cp = r32(car + 0x190); if (!ptr(cp)) continue;
-    const pd = r32(cp + 4), pp = r32(cp + 0x24);
-    if (!ptr(pd) || !ptr(pp) || r32(pp) !== VT_PHYS) continue;
+    const vt = U32[H4 + ((car & 0xffffff) >> 2)]; if (vt !== VT_PLAYER && vt !== VT_AI) continue;
+    const cp = U32[H4 + (((car + 0x190) & 0xffffff) >> 2)]; if (!ptr(cp)) continue;
+    const pd = U32[H4 + (((cp + 4) & 0xffffff) >> 2)], pp = U32[H4 + (((cp + 0x24) & 0xffffff) >> 2)];
+    if (!ptr(pd) || !ptr(pp) || U32[H4 + ((pp & 0xffffff) >> 2)] !== VT_PHYS) continue;
 
     const px = f32[b], py = f32[b + 1], pz = f32[b + 2];
     const qw = f32[b + 3], qx = f32[b + 4], qy = f32[b + 5], qz = f32[b + 6];
@@ -182,62 +177,63 @@ export function injectSim(e, f32, u32, off) {
     const r10 = 2 * (xy - wzq),    r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz + wxq);
     const r20 = 2 * (xz + wyq),    r21 = 2 * (yz - wxq),    r22 = 1 - 2 * (xx + yy);
 
-    const midAxleX = 0.5 * (rf(pd + 0x1a0) + rf(pd + 0x1a0 + 2 * 52));
+    const pd4 = H4 + ((pd & 0xffffff) >> 2), pp4 = H4 + ((pp & 0xffffff) >> 2), cp4 = H4 + ((cp & 0xffffff) >> 2);
+    const midAxleX = 0.5 * (F32[pd4 + (0x1a0 >> 2)] + F32[pd4 + ((0x1a0 + 2 * 52) >> 2)]);
     const ox = px - midAxleX * r00, oy = py - midAxleX * r01, oz = pz - midAxleX * r02;
-    const cx = rf(pp + 0x74), cy = rf(pp + 0x78), cz = rf(pp + 0x7c);
+    const cx = F32[pp4 + (0x74 >> 2)], cy = F32[pp4 + (0x78 >> 2)], cz = F32[pp4 + (0x7c >> 2)];
 
-    wf(pp + 0x04, ox + cx * r00 + cy * r10 + cz * r20);
-    wf(pp + 0x08, oy + cx * r01 + cy * r11 + cz * r21);
-    wf(pp + 0x0c, oz + cx * r02 + cy * r12 + cz * r22);
-    wf(pp + 0x10, vx); wf(pp + 0x14, vy); wf(pp + 0x18, vz);
-    wf(pp + 0x2c, qw); wf(pp + 0x30, qx); wf(pp + 0x34, qy); wf(pp + 0x38, qz);
-    wf(pp + 0x3c, wx); wf(pp + 0x40, wy); wf(pp + 0x44, wz);
-    if (spd > 1e-4) { wf(pp + 0x60, vx / spd); wf(pp + 0x64, vy / spd); wf(pp + 0x68, vz / spd); }
-    else { wf(pp + 0x60, r00); wf(pp + 0x64, r01); wf(pp + 0x68, r02); }
-    wf(pp + 0x6c, spd);
-    wf(pp + 0x80, r00); wf(pp + 0x84, r01); wf(pp + 0x88, r02);
-    wf(pp + 0x8c, r10); wf(pp + 0x90, r11); wf(pp + 0x94, r12);
-    wf(pp + 0x98, r20); wf(pp + 0x9c, r21); wf(pp + 0xa0, r22);
-    wf(pp + 0xa4, ox); wf(pp + 0xa8, oy); wf(pp + 0xac, oz);
+    F32[pp4 + 1] = ox + cx * r00 + cy * r10 + cz * r20;
+    F32[pp4 + 2] = oy + cx * r01 + cy * r11 + cz * r21;
+    F32[pp4 + 3] = oz + cx * r02 + cy * r12 + cz * r22;
+    F32[pp4 + 4] = vx; F32[pp4 + 5] = vy; F32[pp4 + 6] = vz;
+    F32[pp4 + 11] = qw; F32[pp4 + 12] = qx; F32[pp4 + 13] = qy; F32[pp4 + 14] = qz;
+    F32[pp4 + 15] = wx; F32[pp4 + 16] = wy; F32[pp4 + 17] = wz;
+    if (spd > 1e-4) { F32[pp4 + 24] = vx / spd; F32[pp4 + 25] = vy / spd; F32[pp4 + 26] = vz / spd; }
+    else { F32[pp4 + 24] = r00; F32[pp4 + 25] = r01; F32[pp4 + 26] = r02; }
+    F32[pp4 + 27] = spd;
+    F32[pp4 + 32] = r00; F32[pp4 + 33] = r01; F32[pp4 + 34] = r02;
+    F32[pp4 + 35] = r10; F32[pp4 + 36] = r11; F32[pp4 + 37] = r12;
+    F32[pp4 + 38] = r20; F32[pp4 + 39] = r21; F32[pp4 + 40] = r22;
+    F32[pp4 + 41] = ox; F32[pp4 + 42] = oy; F32[pp4 + 43] = oz;
 
-    const maxSteer = rf(pd + 0x74);
+    const maxSteer = F32[pd4 + (0x74 >> 2)];
     const w0Steer = f32[b + 26 + 7], w1Steer = f32[b + 26 + 15 + 7];
     // Dreamcast carPhysics+0x08 is + right (fn_8c03b078 negates Z axis via 0x8c1d3f40); sim.h steer is + left
-    wf(cp + 0x08, maxSteer > 1e-4 ? clamp(-(w0Steer + w1Steer) / maxSteer, -1.2, 1.2) : 0);
-    wf(cp + 0x1c, 0);
+    F32[cp4 + 2] = maxSteer > 1e-4 ? clamp(-(w0Steer + w1Steer) / maxSteer, -1.2, 1.2) : 0;
+    F32[cp4 + 7] = 0;
     const thr = f32[b + 19], brk = f32[b + 20];
-    wf(cp + 0x0c, thr); wf(cp + 0x10, brk); wf(cp + 0x470, thr); wf(cp + 0x474, brk);
-    wf(cp + 0x40, f32[b + 13]); wf(cp + 0x44, f32[b + 14]);
+    F32[cp4 + 3] = thr; F32[cp4 + 4] = brk; F32[cp4 + (0x470 >> 2)] = thr; F32[cp4 + (0x474 >> 2)] = brk;
+    F32[cp4 + 16] = f32[b + 13]; F32[cp4 + 17] = f32[b + 14];
 
     const rpm = f32[b + 16], rpmMax = f32[b + 17] || 8000, rpmNorm = clamp(rpm / rpmMax, 0, 1);
-    const visMax = rf(pd + 0x278) || rpmMax, visRpm = rpmNorm * visMax;
-    wf(cp + 0x398, rpm * (Math.PI / 30)); wf(cp + 0x39c, visRpm); wf(cp + 0x3a0, visRpm); wf(cp + 0x3a4, rpmNorm);
-    w32(cp + 0x3b8, Math.round(f32[b + 18]) | 0);
-    wf(cp + 0x3c8, 0);
-    const fuel = f32[b + 21], fuelMax = f32[b + 22] || 75, tank = rf(pd + 0x3e0) || 100;
-    wf(cp + 0x450, clamp(fuel / fuelMax, 0, 1) * tank);
+    const visMax = F32[pd4 + (0x278 >> 2)] || rpmMax, visRpm = rpmNorm * visMax;
+    F32[cp4 + (0x398 >> 2)] = rpm * (Math.PI / 30); F32[cp4 + (0x39c >> 2)] = visRpm; F32[cp4 + (0x3a0 >> 2)] = visRpm; F32[cp4 + (0x3a4 >> 2)] = rpmNorm;
+    U32[cp4 + (0x3b8 >> 2)] = Math.round(f32[b + 18]) | 0;
+    F32[cp4 + (0x3c8 >> 2)] = 0;
+    const fuel = f32[b + 21], fuelMax = f32[b + 22] || 75, tank = F32[pd4 + (0x3e0 >> 2)] || 100;
+    F32[cp4 + (0x450 >> 2)] = clamp(fuel / fuelMax, 0, 1) * tank;
     const flags = u32[b + 23];
-    w8(cp + 0x464, (flags & 4) ? 1 : 0); wf(cp + 0x468, (flags & 4) ? 0.8 : 0);
+    U8[HEAP + ((cp + 0x464) & 0xffffff)] = (flags & 4) ? 1 : 0; F32[cp4 + (0x468 >> 2)] = (flags & 4) ? 0.8 : 0;
 
     for (let k = 0; k < 4; k++) {
-      const q = b + 26 + k * 15, w = cp + 0x58 + k * 172, hd = pd + 0x1a0 + k * 52;
+      const q = b + 26 + k * 15, w = cp + 0x58 + k * 172, w4 = H4 + ((w & 0xffffff) >> 2), hd4 = pd4 + ((0x1a0 + k * 52) >> 2);
       const travel = f32[q + 6], surfPack = u32[q + 13], surf = surfPack & 15, touch = (surfPack & 16) ? 1 : 0;
-      wf(w + 0x00, travel);
-      w8(w + 0x0d, touch);
-      w32(w + 0x14, touch ? (SURF_FLAGS[surf] ?? 8) : 0);
-      wf(w + 0x18, -wrapPi(f32[q + 9]));
+      F32[w4] = travel;
+      U8[HEAP + ((w + 0x0d) & 0xffffff)] = touch;
+      U32[w4 + 5] = touch ? (SURF_FLAGS[surf] ?? 8) : 0;
+      F32[w4 + 6] = -wrapPi(f32[q + 9]);
       // World hub from model rest mount + travel
-      const hx = rf(hd), hy = rf(hd + 4), hz = rf(hd + 8) + travel;
-      wf(w + 0x1c, ox + hx * r00 + hy * r10 + hz * r20);
-      wf(w + 0x20, oy + hx * r01 + hy * r11 + hz * r21);
-      wf(w + 0x24, oz + hx * r02 + hy * r12 + hz * r22);
-      if (touch) { wf(w + 0x2c, f32[q + 3]); wf(w + 0x30, f32[q + 4]); wf(w + 0x34, f32[q + 5]); }
-      else { wf(w + 0x2c, r20); wf(w + 0x30, r21); wf(w + 0x34, r22); }
-      wf(w + 0x38, f32[q]); wf(w + 0x3c, f32[q + 1]); wf(w + 0x40, f32[q + 2]);
-      wf(w + 0x54, f32[q + 12]);
+      const hx = F32[hd4], hy = F32[hd4 + 1], hz = F32[hd4 + 2] + travel;
+      F32[w4 + 7] = ox + hx * r00 + hy * r10 + hz * r20;
+      F32[w4 + 8] = oy + hx * r01 + hy * r11 + hz * r21;
+      F32[w4 + 9] = oz + hx * r02 + hy * r12 + hz * r22;
+      if (touch) { F32[w4 + 11] = f32[q + 3]; F32[w4 + 12] = f32[q + 4]; F32[w4 + 13] = f32[q + 5]; }
+      else { F32[w4 + 11] = r20; F32[w4 + 12] = r21; F32[w4 + 13] = r22; }
+      F32[w4 + 14] = f32[q]; F32[w4 + 15] = f32[q + 1]; F32[w4 + 16] = f32[q + 2];
+      F32[w4 + 21] = f32[q + 12];
       const slip = f32[q + 11];
-      wf(w + 0x58, slip); w8(w + 0x68, slip > 2.0 ? 1 : 0);
-      wf(w + 0x74, f32[q + 10]); wf(w + 0x94, f32[q + 14]);
+      F32[w4 + 22] = slip; U8[HEAP + ((w + 0x68) & 0xffffff)] = slip > 2.0 ? 1 : 0;
+      F32[w4 + 29] = f32[q + 10]; F32[w4 + 37] = f32[q + 14];
     }
     wrote++;
   }
@@ -247,27 +243,29 @@ export function injectSim(e, f32, u32, off) {
   for (let i = 0; i < nCones && i < SIM_CONES; i++) {
     const b = off + SIM_CONES_OFF + i * SIM_CONE_WORDS, rec = u32[b];
     if (!ptr(rec)) continue;
-    const pp = r32(rec);
-    if (!ptr(pp) || r32(pp) !== VT_CONE_PHYS) continue;
+    const pp = U32[H4 + ((rec & 0xffffff) >> 2)];
+    if (!ptr(pp) || U32[H4 + ((pp & 0xffffff) >> 2)] !== VT_CONE_PHYS) continue;
     const px = f32[b + 1], py = f32[b + 2], pz = f32[b + 3];
     const qw = f32[b + 4], qx = f32[b + 5], qy = f32[b + 6], qz = f32[b + 7];
     const xx = qx * qx, yy = qy * qy, zz = qz * qz, xy = qx * qy, xz = qx * qz, yz = qy * qz, wxq = qw * qx, wyq = qw * qy, wzq = qw * qz;
     const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy + wzq),    r02 = 2 * (xz - wyq);
     const r10 = 2 * (xy - wzq),    r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz + wxq);
     const r20 = 2 * (xz + wyq),    r21 = 2 * (yz - wxq),    r22 = 1 - 2 * (xx + yy);
-    const cx = rf(pp + 0x74), cy = rf(pp + 0x78), cz = rf(pp + 0x7c);
-    wf(pp + 0x04, px + cx * r00 + cy * r10 + cz * r20);
-    wf(pp + 0x08, py + cx * r01 + cy * r11 + cz * r21);
-    wf(pp + 0x0c, pz + cx * r02 + cy * r12 + cz * r22);
-    wf(pp + 0x2c, qw); wf(pp + 0x30, qx); wf(pp + 0x34, qy); wf(pp + 0x38, qz);
-    wf(pp + 0x80, r00); wf(pp + 0x84, r01); wf(pp + 0x88, r02);
-    wf(pp + 0x8c, r10); wf(pp + 0x90, r11); wf(pp + 0x94, r12);
-    wf(pp + 0x98, r20); wf(pp + 0x9c, r21); wf(pp + 0xa0, r22);
-    wf(pp + 0xa4, px); wf(pp + 0xa8, py); wf(pp + 0xac, pz);
-    w32(rec + 0x24, 0); wf(rec + 0x28, 0);
+    const pp4 = H4 + ((pp & 0xffffff) >> 2), rec4 = H4 + ((rec & 0xffffff) >> 2);
+    const cx = F32[pp4 + (0x74 >> 2)], cy = F32[pp4 + (0x78 >> 2)], cz = F32[pp4 + (0x7c >> 2)];
+    F32[pp4 + 1] = px + cx * r00 + cy * r10 + cz * r20;
+    F32[pp4 + 2] = py + cx * r01 + cy * r11 + cz * r21;
+    F32[pp4 + 3] = pz + cx * r02 + cy * r12 + cz * r22;
+    F32[pp4 + 11] = qw; F32[pp4 + 12] = qx; F32[pp4 + 13] = qy; F32[pp4 + 14] = qz;
+    F32[pp4 + 32] = r00; F32[pp4 + 33] = r01; F32[pp4 + 34] = r02;
+    F32[pp4 + 35] = r10; F32[pp4 + 36] = r11; F32[pp4 + 37] = r12;
+    F32[pp4 + 38] = r20; F32[pp4 + 39] = r21; F32[pp4 + 40] = r22;
+    F32[pp4 + 41] = px; F32[pp4 + 42] = py; F32[pp4 + 43] = pz;
+    U32[rec4 + 9] = 0; F32[rec4 + 10] = 0;
   }
 
-  e.simView = { f32, u32, off, nCars };
+  const sv = e.simView ?? (e.simView = { f32, u32, off, nCars });
+  sv.f32 = f32; sv.u32 = u32; sv.off = off; sv.nCars = nCars;
   return wrote > 0;
 }
 
@@ -317,7 +315,11 @@ export class Bridge {
     this.attached = false; this.race = 0; this.meta = []; this.conesMeta = []; this.byPtr = new Map();
     this.seq = 0; this.lastSlot = 0; this.tick = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
-    this.log = []; this.pitEvents = new Map(); this.pendingEvents = []; this.t0 = null; this.hands0 = null;
+    this.log = { length: 0, f: new Float64Array(4096 * 4), u: new Uint32Array(4096 * 4) };
+    this._raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, pitMask: 0, finMask: 0, holdMask: 0 };
+    this._stepOut = { slot: 0, seq: 0, tick: 0, paused: false };
+    this._savedFuels = new Float32Array(SIM_CARS);
+    this.pitEvents = new Map(); this.pendingEvents = []; this.t0 = null; this.hands0 = null;
   }
 
   modelOf(e, carPtr) {
@@ -418,7 +420,7 @@ export class Bridge {
       inp.auto_clutch = 1;
     }
 
-    this.race = race; this.meta = meta; this.conesMeta = conesMeta; this.byPtr = new Map(meta.map(m => [m.carPtr, m]));
+    this.race = race; this.meta = meta; this.player = meta.find(m => m.isPlayer) ?? null; this.conesMeta = conesMeta; this.byPtr = new Map(meta.map(m => [m.carPtr, m]));
     this.hands.reset(); this.t0 = sim.save(); this.hands0 = this.hands.save();
     this.attached = true; this.tick = 0; this.seq = 1; this.lastSlot = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
@@ -531,7 +533,7 @@ export class Bridge {
   // Advance simulation by one 1/120 s step and pack into simRing. Returns { slot, seq, tick, paused }.
   step120(e, game, rawInput) {
     if (!this.isLive(e, game)) return null;
-    if (this.isPaused(e, game)) return { slot: this.lastSlot, seq: this.seq, tick: this.tick, paused: true };
+    if (this.isPaused(e, game)) { const o = this._stepOut; o.slot = this.lastSlot; o.seq = this.seq; o.tick = this.tick; o.paused = true; return o; }
     this.syncCarPtrs(e);
 
     const race = this.race, { sim, meta, ini } = this;
@@ -569,10 +571,18 @@ export class Bridge {
     if (!this.inReplay && this.wasStarted && !started && timer < 0.5) this.reset();
     if (started) this.wasStarted = true;
 
-    let raw, effStarted;
+    const raw = this._raw; let effStarted, logIdx = -1;
     if (this.inReplay) {
       const idx = Math.min(this.replayTick++, this.log.length - 1);
-      raw = this.log[idx] ?? { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, pitMask: 0, finMask: 0, holdMask: 0 };
+      if (idx >= 0) {
+        const k = idx * 4, lf = this.log.f, lu = this.log.u, fl = lu[k];
+        raw.steer = lf[k]; raw.throttle = lf[k + 1]; raw.brake = lf[k + 2]; raw.handbrake = lf[k + 3];
+        raw.shiftUp = fl & 1; raw.shiftDown = (fl >>> 1) & 1; raw.rescue = (fl >>> 2) & 1; raw.started = (fl >>> 3) & 1; raw.device = (fl >>> 4) & 15;
+        raw.pitMask = lu[k + 1]; raw.finMask = lu[k + 2]; raw.holdMask = lu[k + 3];
+      } else {
+        raw.steer = raw.throttle = raw.brake = raw.handbrake = raw.shiftUp = raw.shiftDown = raw.rescue = raw.pitMask = raw.finMask = raw.holdMask = 0;
+        raw.device = DEVICE.GAMEPAD; raw.started = 1;
+      }
       effStarted = !!raw.started;
       const pe = this.pitEvents.get(idx);
       if (pe) for (const s of pe) sim.service(s.slot, s.fuelKg, s.cmp);
@@ -582,19 +592,25 @@ export class Bridge {
         if (e.r8(m.carPtr + 0x50) !== 0) pitMask |= 1 << m.slot;
         if (e.r8(m.carPtr + 0x15c) !== 0) finMask |= 1 << m.slot;
       }
-      raw = {
-        steer: rawInput?.steer ?? 0, throttle: rawInput?.throttle ?? 0, brake: rawInput?.brake ?? 0,
-        handbrake: rawInput?.handbrake ?? 0, shiftUp: rawInput?.shiftUp ? 1 : 0, shiftDown: rawInput?.shiftDown ? 1 : 0,
-        rescue: rawInput?.rescue ? 1 : 0, device: rawInput?.device ?? DEVICE.GAMEPAD, started: started ? 1 : 0,
-        pitMask, finMask, holdMask: 0,
-      };
-      this.log.push(raw);
+      raw.steer = rawInput?.steer ?? 0; raw.throttle = rawInput?.throttle ?? 0; raw.brake = rawInput?.brake ?? 0;
+      raw.handbrake = rawInput?.handbrake ?? 0; raw.shiftUp = rawInput?.shiftUp ? 1 : 0; raw.shiftDown = rawInput?.shiftDown ? 1 : 0;
+      raw.rescue = rawInput?.rescue ? 1 : 0; raw.device = rawInput?.device ?? DEVICE.GAMEPAD; raw.started = started ? 1 : 0;
+      raw.pitMask = pitMask; raw.finMask = finMask; raw.holdMask = 0;
+      logIdx = this.log.length++;
+      if (logIdx * 4 >= this.log.f.length) {
+        const nf = new Float64Array(this.log.f.length * 2), nu = new Uint32Array(this.log.u.length * 2);
+        nf.set(this.log.f); nu.set(this.log.u); this.log.f = nf; this.log.u = nu;
+      }
+      const k = logIdx * 4;
+      this.log.f[k] = raw.steer; this.log.f[k + 1] = raw.throttle; this.log.f[k + 2] = raw.brake; this.log.f[k + 3] = raw.handbrake;
+      this.log.u[k] = raw.shiftUp | (raw.shiftDown << 1) | (raw.rescue << 2) | (raw.started << 3) | ((raw.device & 15) << 4);
+      this.log.u[k + 1] = pitMask; this.log.u[k + 2] = finMask; this.log.u[k + 3] = 0;
       effStarted = started;
     }
 
     const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
     if (this.rain) this.rain.update(this.clock / 120);
-    const pMeta = meta.find(o => o.isPlayer), pCar = pMeta ? sim.cars[pMeta.slot] : null;
+    const pMeta = this.player, pCar = pMeta ? sim.cars[pMeta.slot] : null;
     const pFx = pCar ? 1 - 2 * (pCar.q[2] * pCar.q[2] + pCar.q[3] * pCar.q[3]) : 1;
     const pFy = pCar ? 2 * (pCar.q[1] * pCar.q[2] + pCar.q[0] * pCar.q[3]) : 0;
 
@@ -693,7 +709,7 @@ export class Bridge {
           m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
           m.pitMenuIdle = 0; m.pitMenuSig = -1; m.pitServiced = false; m.pitEarlyExit = false;
         }
-        if (pitHold) raw.holdMask |= 1 << m.slot;
+        if (pitHold) { raw.holdMask |= 1 << m.slot; if (logIdx >= 0) this.log.u[logIdx * 4 + 3] = raw.holdMask; }
       }
 
       m.holdTicks = pitHold ? (m.holdTicks | 0) + 1 : 0;
@@ -723,7 +739,7 @@ export class Bridge {
     const slot = ++this.seq % SIM_SLOTS;
     this.lastSlot = slot;
     packSim(sim, meta.length, meta, this.ringF, this.ringU, slot * SIM_SLOT_WORDS, this.seq, this.clock, this.conesMeta);
-    return { slot, seq: this.seq, tick: this.tick, paused: false };
+    const o = this._stepOut; o.slot = slot; o.seq = this.seq; o.tick = this.tick; o.paused = false; return o;
   }
 
   // Apply latest simRing slot and accumulated events into Dreamcast RAM at 30 Hz js_step.
@@ -757,10 +773,16 @@ export class Bridge {
     if (repacked) packSim(sim, meta.length, meta, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS, this.seq, this.tick, conesMeta);
 
     // Preserve Dreamcast's smooth live refuel gauge while fn_8c0444c8 is actively servicing a car
-    const savedFuels = meta.map(m => (m.pitCrewActive && m.pitCrewStarted) ? e.rf(m.cp + 0x450) : -1);
+    const savedFuels = this._savedFuels;
+    let anySaved = false;
+    for (let i = 0; i < meta.length; i++) {
+      const m = meta[i];
+      if (m.pitCrewActive && m.pitCrewStarted) { savedFuels[i] = e.rf(m.cp + 0x450); anySaved = true; }
+      else savedFuels[i] = -1;
+    }
     const ok = injectSim(e, this.ringF, this.ringU, this.lastSlot * SIM_SLOT_WORDS);
     if (!ok) return false;
-    for (let i = 0; i < meta.length; i++) {
+    if (anySaved) for (let i = 0; i < meta.length; i++) {
       if (savedFuels[i] >= 0) e.f32[HEAP + (meta[i].cp + 0x450 & 0xffffff) >> 2] = savedFuels[i];
     }
 

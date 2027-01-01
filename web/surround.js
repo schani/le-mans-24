@@ -54,7 +54,8 @@ export class Surround {
   needLamps() { if (this.light || !this.lamps) return; const { s, area, wide, lamps } = this, { gl } = s, N = CELLS, light = three(gl, N, gl.RGBA8), F = gl.createFramebuffer(), p = this.p.lamp;
     gl.bindFramebuffer(gl.FRAMEBUFFER, F); s.plain(); gl.useProgram(p.p); gl.uniform4fv(p.u.uArea, area); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     for (let l = 0; l < LAYERS; l++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, light, 0, l); gl.viewport(0, 0, N, N); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(p.u.uAt, AT[l]); gl.enable(gl.SCISSOR_TEST); for (const m of lamps) { const r = m.range, a = Math.floor((m.at[0] - r - area[0]) / wide * N), b = Math.floor((m.at[2] - r - area[1]) / wide * N), w = Math.ceil(2 * r / wide * N) + 2; gl.scissor(a, b, w, w); gl.uniform4f(p.u.uLampAt, ...m.at, r); gl.uniform4f(p.u.uLampTo, ...m.to, 0); gl.uniform3f(p.u.uLampColour, ...m.colour); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.disable(gl.SCISSOR_TEST); }
-    gl.disable(gl.BLEND); gl.deleteFramebuffer(F); gl.bindFramebuffer(gl.FRAMEBUFFER, null); s.bind('uLampMap', gl.TEXTURE_3D, light); this.all.push(light); this.light = light; this.lamps = null; }
+    gl.disable(gl.BLEND); gl.deleteFramebuffer(F); gl.bindFramebuffer(gl.FRAMEBUFFER, null); s.bind('uLampMap', gl.TEXTURE_3D, light); this.all.push(light); this.light = light; }
+  releaseLamps() { if (!this.light) return; const { gl } = this.s; gl.deleteTexture(this.light); const i = this.all?.indexOf(this.light) ?? -1; if (i >= 0) this.all.splice(i, 1); this.light = null; this.s.bind('uLampMap', gl.TEXTURE_3D, this.blank); }
   // height of the ground (y) at a place
   ground(x, z) { const [ax, az, k] = this.area, i = Math.max(0, Math.min(CELLS - 1, Math.floor((x - ax) * k * CELLS))), j = Math.max(0, Math.min(CELLS - 1, Math.floor((z - az) * k * CELLS))); return this.h[j * CELLS + i]; }
 }

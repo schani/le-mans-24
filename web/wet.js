@@ -168,7 +168,7 @@ class Water {
     const { gl, track, w, h } = s, T = gl.TEXTURE_2D, a = w + 1 >> 1, b = h + 1 >> 1;
     const width = Math.min(640,a), height = Math.round(b*width/a);
     track.wet ??= track.sets.solid.map(l => l.filter(k => [1, 3, 4].includes(track.classOf[k])));
-    if (a !== this.a || b !== this.b) {
+    if (!this.image || a !== this.a || b !== this.b) {
       this.a = a; this.b = b;
       if (this.image) gl.deleteTexture(this.image);
       this.image = s.make(T, gl.RGBA16F, width, height);
@@ -185,6 +185,7 @@ class Water {
   }
   // the mirror images for the last pass, which the spray covers too (air.js)
   show() { const { gl } = this.s; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.image); gl.activeTexture(gl.TEXTURE0); }
+  idle() { const { gl } = this.s; if (this.image) { gl.deleteTexture(this.image); this.image = null; } this.a = this.b = 0; this.cars.idle(); this.wakes.idle(); }
 }
 
 // Tracks in water last seconds. Keep short wheel paths in world coordinates and
@@ -207,30 +208,34 @@ void main() {
 }`;
 class Wakes {
   constructor(s) {
-    const { gl } = s;
-    this.p = s.program(WAKE, RIDGE); this.map = s.make(gl.TEXTURE_2D, gl.RG8, 512, 512);
+    this.s = s; const { gl } = s;
+    this.p = s.program(WAKE, RIDGE); this.map = null;
     this.data = new Float32Array(COUNT*5); this.live = new Float32Array(COUNT*5); this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer();
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
     for (let i = 0; i < 2; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, i ? 1 : 4, gl.FLOAT, false, 20, i*16); gl.vertexAttribDivisor(i, 1); }
     gl.bindVertexArray(null);
   }
+  idle() { if (this.map) { this.s.gl.deleteTexture(this.map); this.map = null; } this.head = this.n = this.next = 0; this.uploaded = this.uploadedN = -1; this.last = []; this.wheels = null; }
   draw(s) {
-    const { gl, time, marks: { wheels }, eye } = s;
-    if (this.wheels !== wheels || time < this.time || time - this.time > 0.5) { this.wheels = wheels; this.head = this.n = this.next = 0; this.last = []; }
+    this.s = s;
+    const { gl, time, marks: { wheels }, eye } = s, data = this.data;
+    this.map ??= s.make(gl.TEXTURE_2D, gl.RG8, 512, 512);
+    if (this.wheels !== wheels || time < this.time || time - this.time > 0.5) { this.wheels = wheels; this.head = this.n = this.next = 0; this.uploaded = this.uploadedN = -1; this.last = []; }
     this.time = time;
-    while (this.n && time - this.data[this.head*5 + 4] >= 3.0) { this.head = (this.head + 1) % COUNT; this.n--; }
+    while (this.n && time - data[this.head*5 + 4] >= 3.0) { this.head = (this.head + 1) & (COUNT-1); this.n--; }
     let changed = false;
-    for (const { p, id } of wheels.values()) {
-      if (!p) continue;
-      const a = this.last[id]; this.last[id] = p;
-      if (!a || Math.abs(p[0]-eye[0]) > 36 || Math.abs(p[2]-eye[2]) > 36) continue;
-      const d = (p[0]-a[0])**2 + (p[2]-a[2])**2;
+    const ex = eye[0], ez = eye[2];
+    for (const w of wheels.values()) {
+      const p = w.p; if (!p) continue;
+      const id = w.id, a = this.last[id]; this.last[id] = p;
+      if (!a || Math.abs(p[0]-ex) > 36 || Math.abs(p[2]-ez) > 36) continue;
+      const dx = p[0]-a[0], dz = p[2]-a[2], d = dx*dx + dz*dz;
       if (d < 0.36) { this.last[id] = a; continue; }
       if (d > 100) continue;
       const o = this.next * 5;
-      this.data[o] = a[0]; this.data[o+1] = a[2]; this.data[o+2] = p[0]; this.data[o+3] = p[2]; this.data[o+4] = time;
-      this.next = (this.next+1)%COUNT;
+      data[o] = a[0]; data[o+1] = a[2]; data[o+2] = p[0]; data[o+3] = p[2]; data[o+4] = time;
+      this.next = (this.next+1) & (COUNT-1);
       if (this.n === COUNT) this.head = this.next; else this.n++;
       changed = true;
     }
@@ -240,11 +245,11 @@ class Wakes {
     if (changed || this.uploaded !== this.head || this.uploadedN !== this.n) {
       const end = this.head + this.n;
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-      if (end <= COUNT) gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, this.head*5, this.n*5);
+      if (end <= COUNT) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, this.head*5, this.n*5);
       else {
         const first = COUNT - this.head;
-        this.live.set(this.data.subarray(this.head*5, COUNT*5), 0);
-        this.live.set(this.data.subarray(0, (this.n - first)*5), first*5);
+        this.live.set(data.subarray(this.head*5, COUNT*5), 0);
+        this.live.set(data.subarray(0, (this.n - first)*5), first*5);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.live, 0, this.n*5);
       }
       this.uploaded = this.head; this.uploadedN = this.n;
