@@ -134,6 +134,9 @@ static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact
       // but NEVER drop penetrating corners when the car center is on the track side or wedged up to 0.75 m into the wall.
       const f64 dc = dot(bc.center_w, f.n) - plane_front;
       if (dc < -thickness - 0.65 || dc > bc.radius + r_ch) continue;
+      // At Suzuka and Donington some grass triangles also have downward-facing undersides.
+      // A car above one must not be pushed through the ground by its roof.
+      if (f.n.z < -0.5 && dc < 0.0) continue;
       const f64 u_pad = (r_ch + 0.12) * length(f.u_axis);
       const f64 v_pad = (r_ch + 0.12) * length(f.v_axis);
       const bool quad = (f.flags & 0x08000000u) != 0;

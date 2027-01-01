@@ -42,7 +42,7 @@ On the grid, choose a start time in half-hour steps. New and Poster allow this o
 | Menu | Enter | Start | the game's own pause menu; also leaves the replay after the finish |
 | D-pad, A | I J K L, Z | pad, A | choose and confirm in it, and in the pit menu |
 | View | Esc | | pause, restart, quit |
-| Left stick pressed | R | | new simulation only: put the car back on the road |
+| Left stick pressed | R | | new simulation only: put the car back on the road, when it stands, crawls or lies on its side (not while racing: the stick is easily pressed in a bend) |
 | | M | | motor sound: original or simulated |
 | | F2 | | speed display |
 

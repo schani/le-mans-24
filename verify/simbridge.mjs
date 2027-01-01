@@ -229,7 +229,13 @@ check(betweenOk && ramUnchanged, 'between-120hz', `drawn=${betweenOk} avg=${betw
   resA.e.w32(rep + 0xa0, 1);
   const pm = br.meta.find(m => m.isPlayer), pc = br.sim.cars[pm.slot];
   pm.rescueCooldown = 0;
-  const fuelPre = pc.fuel, rescBefore = br.rescues ?? 0;
+  const rescBefore = br.rescues ?? 0;
+  const home = br.sim.line(...pc.pos);
+  br.sim.place(pm.slot, home.x, home.y, home.z, home.heading, 55);
+  br.step120(resA.e, resA.gamePtr, { steer: 1, throttle: 1, brake: 0, rescue: 1, device: DEVICE.GAMEPAD });
+  check((br.rescues ?? 0) === rescBefore && pc.speed > 54, 'stick-click-at-speed', `speed=${pc.speed.toFixed(1)}m/s`);
+  br.sim.place(pm.slot, home.x, home.y, home.z, home.heading, 0);
+  const fuelPre = pc.fuel;
   br.step120(resA.e, resA.gamePtr, { steer: 0, throttle: 0, brake: 0, rescue: 1, device: DEVICE.KEYBOARD });
   const upZ = 1 - 2 * (pc.q[1] * pc.q[1] + pc.q[2] * pc.q[2]);
   const ln = br.sim.line(pc.pos[0], pc.pos[1], pc.pos[2]);
