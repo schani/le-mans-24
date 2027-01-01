@@ -57,7 +57,7 @@ void main() {
   vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
   vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0; if (cl == 2) alb *= turf(t.rgb);
 #ifdef WET
-  float film = uRain.y, stripeWet = 0.0, returnLight = 1.0;
+  float film = uRain.y, stripeWet = 0.0, roadLane = 0.0, roadReturn = 1.0;
 #endif
   if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
     vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
@@ -71,15 +71,13 @@ void main() {
     vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber - box.z * (0.24 + 0.42 * streaks); grey *= 1.0 - 0.18 * laid - 0.39 * strip.x + 0.095 * strip.y; grey *= 1.0 - 0.62 * tar; float dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b); grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, marks * (0.8 + 0.25 * st.z), paint);
     rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
 #ifdef WET
-    float lane = known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
-    film *= 1.0 - uRain.w * (0.35 + 0.65 * lane);
+    roadLane = known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
+    film *= 1.0 - uRain.w * (0.35 + 0.65 * roadLane);
     // The film throws a beam forward. Only the tops of the stones light up
     // towards the driver, and disappear altogether in standing water.
     if (uLamps.x > 0.5) {
-      float depth = poolDepth(vP.xz+uEye.xz, lane), submerged = smoothstep(0.0, 1.35, depth);
       float exposed = smoothstep(0.56,0.78,st.w) * near;
-      returnLight = mix(1.0, 0.14 + exposed*0.24, smoothstep(0.0,0.58,film));
-      returnLight = mix(returnLight,0.014,submerged);
+      roadReturn = mix(1.0, 0.14 + exposed*0.24, smoothstep(0.0,0.58,film));
     }
     stripeWet = paint; a = 1.0 - paint; b *= 1.0 - 0.72 * film;
 #endif
@@ -103,8 +101,10 @@ void main() {
     vec2 p = vec2(vUv.x * 2.0, vUv.y); float run = texture(uDetail, vec3(p * vec2(1.3, 0.12), 4)).b;
     float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
 #ifdef WET
-    float rivulet = texture(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4)).g;
-    alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
+    if (face > 0.0 && uRain.y > 0.0) {
+      float rivulet = texture(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4)).g;
+      alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
+    }
 #endif
     alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
     ao *= 1.0 - face * 0.58 * mould.x; }
@@ -139,7 +139,9 @@ void main() {
     vec3 lamp = alb * beams(vP, n);
 #ifdef WET
     if (cl == 1) {
-      vec3 stone = lamp * returnLight;
+      float rl = roadReturn;
+      if (dot(lamp, lamp) > 1e-10 && uRain.z > 0.0) rl = mix(rl, 0.014, smoothstep(0.0, 1.35, poolDepth(vP.xz + uEye.xz, roadLane)));
+      vec3 stone = lamp * rl;
       stone /= 1.0 + lum(stone) * uMisc.x * 55.0 * film;
       lamp = mix(stone, lamp / (1.0 + lum(lamp)*uMisc.x*0.48*film), stripeWet);
     } else if (cl == 2 || cl == 3 || cl == 4) lamp /= 1.0 + lum(lamp)*uMisc.x*(cl == 4 ? 0.85 : 2.2)*film;
@@ -172,7 +174,9 @@ vec3 beads(vec2 p, float px) {
   vec2 q = p * 35.0, i = floor(q);
   float seed = hash12(i), size = 0.066 + 0.15*seed*seed;
   vec2 xy = (fract(q)-0.5 + 0.48*(vec2(fract(seed*23.0),fract(seed*63.0))-0.5))/size;
-  float a = 1.0-smoothstep(0.45,1.1,length(xy));
+  float r2 = dot(xy, xy);
+  if (r2 >= 1.21) return vec3(0.0);
+  float a = 1.0-smoothstep(0.45,1.1,sqrt(r2));
   return vec3(xy*a, a*(0.4-xy.y)) * (1.0-smoothstep(0.002,0.009,px));
 }
 #endif
@@ -196,10 +200,13 @@ void main() {
   if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
   if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
 #ifdef WET
-    if (uWhole[3].w > 0.5 && length(vP) < 12.0) {
-      vec3 panel = transpose(mat3(uWhole)) * (vP - uWhole[3].xyz);
-      vec3 drop = beads(vec2(panel.z + 0.6*panel.x, panel.y + 0.24*panel.x), length(dFdx(vP))) * uRain.y;
-      c += e * max(0.0,drop.z) * 0.68; a += (1.0-a)*length(drop.xy);
+    if (uWhole[3].w > 0.5 && dot(vP, vP) < 144.0) {
+      float gpx = length(dFdx(vP));
+      if (gpx < 0.009) {
+        vec3 panel = transpose(mat3(uWhole)) * (vP - uWhole[3].xyz);
+        vec3 drop = beads(vec2(panel.z + 0.6*panel.x, panel.y + 0.24*panel.x), gpx) * uRain.y;
+        c += e * max(0.0,drop.z) * 0.68; a += (1.0-a)*length(drop.xy);
+      }
     }
 #endif
     if (abs(vUv.x+12.0)<0.01) c *= vec3(0.67,0.83,0.92);
@@ -235,12 +242,14 @@ ${PANEL_PAINT}
     float water = uRain.y * (0.45 + 0.55 * smoothstep(-0.25,0.6,G.y));
     dirt *= 1.0 - 0.87 * water; level *= 1.0 - 0.7 * water; rough *= 1.0 - 0.33 * water;
     f += (1.0-f) * 0.07 * water;
-    if (px < 0.011) {
+    if (px < 0.009 && water > 0.001) {
       vec2 panel = vec2(L.x + 0.38 * L.y, L.z + 0.52 * L.y);
       float flow = smoothstep(4.0, 48.0, uFlow.x);
       vec3 drop = beads(panel,px) * (1.0 - 0.52 * flow);
-      vec2 way = vec2((panel.x + uFlow.y)*0.14, panel.y + 0.002*sin(panel.x*32.0));
-      drop += beads(way,px) * flow;
+      if (flow > 0.0) {
+        vec2 way = vec2((panel.x + uFlow.y)*0.14, panel.y + 0.002*sin(panel.x*32.0));
+        drop += beads(way,px) * flow;
+      }
       bent += (uCar[0].xyz*drop.x + uCar[2].xyz*drop.y) * water * 0.48;
       f += (1.0-f) * clamp(drop.z*water*0.62,0.0,0.65);
       alb *= 1.0 - 0.44 * length(drop.xy) * water;
