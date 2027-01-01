@@ -10,11 +10,16 @@ static inline f64 min(f64 a, f64 b) { return a < b ? a : b; } static inline f64 
 static inline f64 mix(f64 a, f64 b, f64 t) { return a + (b - a) * t; } static inline f64 smooth(f64 a, f64 b, f64 x) { const f64 t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); } static inline f64 sq(f64 x) { return x * x; }
 // sine and cosine in one go: quarter turn taken off (in two parts), then the series
 struct SinCos { f64 s, c; };
-static inline SinCos sincos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11, q = r * r;
-  const f64 s = r + r * q * (-1.6666666666666667e-1 + q * (8.3333333333333333e-3 + q * (-1.9841269841269841e-4 + q * (2.7557319223985891e-6 + q * (-2.5052108385441719e-8 + q * (1.6059043836821615e-10 - q * 7.6471637318198165e-13))))));
-  const f64 c = 1 + q * (-0.5 + q * (4.1666666666666667e-2 + q * (-1.3888888888888889e-3 + q * (2.4801587301587302e-5 + q * (-2.7557319223985891e-7 + q * (2.0876756987868099e-9 + q * (-1.1470745597729725e-11 + q * 4.7794773323873853e-14)))))));
+static inline f64 sin_poly(f64 r) { const f64 q = r * r; return r + r * q * (-1.6666666666666667e-1 + q * (8.3333333333333333e-3 + q * (-1.9841269841269841e-4 + q * (2.7557319223985891e-6 + q * (-2.5052108385441719e-8 + q * (1.6059043836821615e-10 - q * 7.6471637318198165e-13)))))); }
+static inline f64 cos_poly(f64 r) { const f64 q = r * r; return 1 + q * (-0.5 + q * (4.1666666666666667e-2 + q * (-1.3888888888888889e-3 + q * (2.4801587301587302e-5 + q * (-2.7557319223985891e-7 + q * (2.0876756987868099e-9 + q * (-1.1470745597729725e-11 + q * 4.7794773323873853e-14))))))); }
+static inline SinCos sincos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const f64 s = sin_poly(r), c = cos_poly(r);
   switch ((int64_t)n & 3) { case 0: return {s, c}; case 1: return {c, -s}; case 2: return {-s, -c}; default: return {-c, s}; } }
-static inline f64 sin(f64 x) { return sincos(x).s; } static inline f64 cos(f64 x) { return sincos(x).c; } static inline f64 tan(f64 x) { const SinCos a = sincos(x); return a.s / a.c; }
+static inline f64 sin(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const int q = (int)((int64_t)n & 3); const f64 v = (q & 1) ? cos_poly(r) : sin_poly(r); return (q & 2) ? -v : v; }
+static inline f64 cos(f64 x) { const f64 n = floor(x * (2 / PI) + 0.5), r = x - n * 1.5707963267341256 - n * 6.0771005065061922e-11;
+  const int q = (int)((int64_t)n & 3); const f64 v = (q & 1) ? sin_poly(r) : cos_poly(r); return (q == 1 || q == 2) ? -v : v; }
+static inline f64 tan(f64 x) { const SinCos a = sincos(x); return a.s / a.c; }
 static inline f64 atan(f64 x) { const bool minus = x < 0; if (minus) x = -x; const bool big = x > 1; if (big) x = 1 / x; const bool far = x > 0.2679491924311227; if (far) x = (x * 1.7320508075688773 - 1) / (x + 1.7320508075688773);
   const f64 q = x * x; f64 a = 0; for (int k = 23; k > 0; k -= 2) a = 1.0 / k - q * a; a *= x; if (far) a += PI / 6; if (big) a = PI / 2 - a; return minus ? -a : a; }
 static inline f64 atan2(f64 y, f64 x) { if (x == 0 && y == 0) return 0; if (abs(x) >= abs(y)) { const f64 a = atan(y / x); return x > 0 ? a : y < 0 ? a - PI : a + PI; } const f64 a = atan(x / y); return y > 0 ? PI / 2 - a : -PI / 2 - a; }
