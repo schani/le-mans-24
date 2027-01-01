@@ -76,13 +76,13 @@ void main() {
   vec2 q = vP.xz + mod(uEye.xz, 320.0);
   vec4 stone = texture(uDetail, vec3(q * 0.4, 0));
   float grain = stone.z - 0.5;
-  vec2 wind = texture(uDetail, vec3(q * 0.2 - uWind.xy * (0.015 * uWind.z), 4)).gb - 0.5;
+  vec2 wind = texture(uDetail, vec3(q * 0.2 - uWind.xy * 0.035 - vec2(0.04, 0.07) * uWind.z, 4)).gb - 0.5;
   vec2 wake = textureLod(uWake, (p.xz - floor(uEye.xz*8.0)*0.125)/64.0 + 0.5, 0.0).rg * (1.0-smoothstep(20.0,31.0,d));
   wet *= 1.0 - 0.73*wake.x;
   pool *= 1.0 - wake.x;
   float wave = 0.0;
   if (d < 15.0 && pool * uRain.x > 0.01) {
-    vec2 rain = mat2(2.7,1.4,-1.4,2.7)*q; vec2 cell = floor(rain);
+    vec2 rain = mat2(2.7,1.4,-1.4,2.7)*p.xz; vec2 cell = floor(rain);
     float seed = hash12(cell), age = fract(uWind.z * (1.1 + seed) + seed * 65.0);
     vec2 xy = fract(rain) - 0.5 - (vec2(fract(seed*38.0),fract(seed*91.0))-0.5)*0.33;
     float ring = length(xy) - age*0.34;
@@ -114,11 +114,13 @@ export function surface(s) {
   if (s.weather.dry && !s.water) return;
   const w = s.water ??= new Water(s), { gl } = s;
   Object.assign(s.p, s.weather.dry ? w.dry : w.wet);
+  for (const [part, dry, wet] of w.parts) part.p = s.weather.dry ? dry : wet;
   if (s.track?.panes) { grid(gl, s.p.solid, s.track.E.length); gl.useProgram(s.p.solid.p); gl.uniform4fv(s.p.solid.u.uPane, s.track.panes); }
 }
 class Water {
   constructor(s) {
     const { gl, p } = s, T = gl.TEXTURE_2D;
+    this.parts = [s.grass, s.wheels, s.things].map(part => [part, part.p, part.wet()]);
     this.dry = { solid: p.solid, final: p.final, car: p.car, carHoles: p.carHoles };
     const body = k => s.program(CAR_VS, CAR_FS.replace('in vec3 vP', '#define WET\nconst int PASS = ' + k + ';\nin vec3 vP'));
     this.wet = {
@@ -136,10 +138,7 @@ class Water {
   }
   draw(s, seen) {
     const { gl, track, w, h } = s, T = gl.TEXTURE_2D, a = w + 1 >> 1, b = h + 1 >> 1;
-    if (this.track !== track) {
-      this.track = track;
-      this.list = track.sets.solid.map(l => l.filter(k => [1, 3, 4].includes(track.classOf[k])));
-    }
+    track.wet ??= track.sets.solid.map(l => l.filter(k => [1, 3, 4].includes(track.classOf[k])));
     if (a !== this.a || b !== this.b) {
       this.a = a; this.b = b;
       if (this.image) { gl.deleteTexture(this.image); gl.deleteTexture(this.smear); }
@@ -150,7 +149,7 @@ class Water {
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.smear); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(0, 0, a, b); gl.useProgram(this.trace.p); gl.bindVertexArray(track.vao);
-    for (const l of this.list) s.elements(l, seen);
+    for (const l of track.wet) s.elements(l, seen);
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.image); gl.activeTexture(gl.TEXTURE0);
   }
 }
