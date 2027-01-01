@@ -1,6 +1,6 @@
 // Water carried by the air. Only a wet race needs these programs, or the extra target.
 import { HEAD, FRAME, COMMON, SCREEN } from './glsl.js';
-import { FINAL_FS } from './shaders.js';
+import { FINAL_FS, SKY_FS, BACK_VS, BACK_FS, ENV_FS, MIRROR_SKY_FS } from './shaders.js';
 import { depth } from './weather.js';
 import { curve } from './wear.js';
 const F = HEAD + FRAME + COMMON, QUAD = 'vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; }\n';
@@ -52,13 +52,42 @@ export class Air {
   constructor(s) {
     this.s = s; const { gl } = s;
     this.dry = { final: s.p.final }; this.wet = { final: s.program(SCREEN, FINAL, { uSpray: 0 }) };
+    const units = { uFront: 15 };
+    for (const [name,vs,fs] of [['sky',SCREEN,VEIL], ['back',BACK_VS,STORM], ['env',SCREEN,cloudy(ENV_FS)], ['mirrorSky',SCREEN,cloudy(MIRROR_SKY_FS)]]) {
+      this.dry[name] = s.p[name]; this.wet[name] = s.program(vs,fs,units);
+    }
+    this.arc = s.program(FORK, ARC);
     this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s);
     this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); this.data = new Float32Array(4096 * 12);
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
     gl.bindVertexArray(null);
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.trails = []; this.time = null; }
+  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; }
+  light(light) {
+    const s = this.s, { gl, wx:w } = s, b = w.strike;
+    s.bind('uPicture',gl.TEXTURE_2D,this.noise);
+    const cover = sat((w.cloud-0.48)/0.5), sun = 1-0.982*cover*cover*(3-2*cover);
+    if (this.cover == null || Math.abs(this.cover-cover)>0.025) { this.cover=cover; s.skyAt=null; }
+    // Fold rapid returns down one channel into one pulse with a long decay.
+    w.flash = b ? Math.min(1,b.strokes[0][1]*1500/(b.far+300))*Math.exp(-(w.clock-b.t)/0.16) : 0;
+    for (let i=0;i<3;i++) light[i] = light[i]*sun + w.flash*[0.21,0.28,0.44][i]*(0.25+light[i]);
+    if (w.flash > 0.001) {
+      gl.useProgram(this.wet.back.p); const l = Math.hypot(b.far,730);
+      gl.uniform3f(this.wet.back.u.uBolt,Math.cos(b.turn)*b.far/l,730/l,Math.sin(b.turn)*b.far/l);
+    } else w.flash=0;
+  }
+  bolt() {
+    const {gl,wx}=this.s;
+    if (this.last !== wx.strike) {
+      this.last=wx.strike; const f=lightning(this.last); this.segments=f.length/8;
+      this.fork ??= gl.createVertexArray(); gl.bindVertexArray(this.fork); this.channel ??= gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,this.channel);
+      gl.bufferData(gl.ARRAY_BUFFER,f,gl.DYNAMIC_DRAW);
+      for (let i=0;i<2;i++) { gl.vertexAttribPointer(i,4,gl.FLOAT,false,32,i*16); gl.vertexAttribDivisor(i,1); gl.enableVertexAttribArray(i); }
+    }
+    gl.useProgram(this.arc.p); gl.bindVertexArray(this.fork); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,this.segments); gl.disable(gl.BLEND); gl.bindVertexArray(this.s.none);
+  }
   // The nearest point on the driven line. Search locally after the first sight of a car.
   lane(c, x, z) {
     const L = this.line; if (!L) return 0;
@@ -127,3 +156,71 @@ export class Air {
     gl.bindTexture(T,this.map);
   }
 }
+
+// A lower layer, separate from the rolling towers in clouds.js. The rounded
+// horizon bounds the footprint of the noise even when looking straight along it.
+const FRONT = `
+uniform sampler2D uFront;
+vec3 overcast(vec3 d, vec3 c) {
+  float cover = uWeather.x, dark = uWeather.y, h = max(0.0,d.y), sun = dot(d,uSun.xyz);
+  vec2 p = d.xz * (0.095 / (0.14+h)) - uWind.xy * 0.00012 * min(20.0,uWind.z);
+  p -= vec2(0.0011,0.00037)*uWind.z;
+  float n = textureLod(uFront,p,0.0).r, f = textureLod(uFront,p*2.65+uWind.z*0.00058,0.0).r;
+  float low = n*0.67+f*0.33, edge = smoothstep(0.91,1.14,low+cover*0.89);
+  float bank = mix(edge,1.0,smoothstep(0.65,0.98,cover));
+  float side = max(0.0,sun)*0.5+0.5, rim = 1.0-smoothstep(0.93,1.35,low+cover*0.89);
+  vec3 base = clearSky(vec3(0,1,0));
+  float l = max(0.003,lum(base)) * (1.75 - 1.22*dark);
+  vec3 grey = l * vec3(0.83,0.93,1.04) * (1.28-low*0.91+0.48*side+0.72*rim);
+  grey += base * (0.065+rim*0.58) * side;
+  float shower = textureLod(uFront,normalize(d.xz+0.00001)*0.57+p*0.08,0.0).r;
+  grey *= 1.0 - 0.39*smoothstep(0.48,0.77,shower)*(1.0-smoothstep(0.02,0.23,h))*cover;
+  c = mix(c,grey,bank);
+  // Primary bow, 40 to 42 degrees around the antisolar point.
+  float wetSun = (1.0-uSun.w)*smoothstep(0.0,0.05,uSun.y)*smoothstep(0.0,0.09,uRain.x)*(1.0-smoothstep(0.12,0.44,uRain.x));
+  vec3 band = (vec3(0.743,0.754,0.766)+sun)*107.0;
+  return c + l*wetSun*0.29*exp(-band*band)*smoothstep(0.0,0.055,h);
+}
+`;
+const cloudy = src => src.replace('vec3 look(vec2 uv)', FRONT+'vec3 look(vec2 uv)').replace('return mix(c, uGround.rgb,', 'return mix(overcast(d,c), uGround.rgb,');
+const STORM = BACK_FS.replace('in vec3 vD;', FRONT+`uniform vec3 uBolt; in vec3 vD;`).replace('c = mix(c, uGround.rgb', `
+  c = overcast(d,c);
+  if (uWeather.w > 0.0) {
+    vec3 delta = d-uBolt; float glow = exp(-dot(delta,delta)*13.0);
+    c += vec3(0.54,0.68,1.0) * (0.16+glow*1.35) * uWeather.w / uMisc.x;
+  }
+  c = mix(c, uGround.rgb`);
+const FORK = F + QUAD + `
+layout(location=0) in vec4 aFrom; layout(location=1) in vec4 aTo;
+out vec2 v;
+void main() {
+  vec3 a = mat3(uView)*aFrom.xyz, b = mat3(uView)*aTo.xyz;
+  vec2 q = corner(), d = (b.xy*a.z-a.xy*b.z)*uProj.xy*uSize.xy;
+  vec3 e = mix(a,b,q.y*0.5+0.5);
+  vec2 n = normalize(d+0.00001);
+  gl_Position = vec4(e.xy*uProj.xy + (vec2(-n.y,n.x)*q.x*3.6+n*q.y)*uSize.zw*e.z,0.0,e.z);
+  v = vec2(q.x,aFrom.w);
+}`;
+const ARC = F + `in vec2 v; out vec4 o;
+void main() { o = vec4(0.78,0.86,1.0, max(0.0,1.0-abs(v.x))*v.y*min(1.0,uWeather.w*2.4)); }`;
+// Build the channel once, in a vertical plane through the strike. Each fork
+// has smaller forks of its own. Distances and azimuth also drive the thunder.
+function lightning(b) {
+  let seed = b.seed*4294967296|0; const rnd = () => ((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296;
+  const a = Math.cos(b.turn), z = Math.sin(b.turn), out = [], put = (x,y,k) => out.push(a*b.far-z*x,y,z*b.far+a*x,k);
+  function split(x,y,X,Y,k,n) {
+    if (!n) { put(x,y,k); put(X,Y,k); return; }
+    const u=(x+X)*0.5+(rnd()-0.5)*(y-Y)*0.49, v=y+(Y-y)*(0.38+rnd()*0.24);
+    split(x,y,u,v,k,n-1); split(u,v,X,Y,k,n-1);
+    if (n>2 && k>0.3 && rnd()<0.25) split(u,v,u+(rnd()-0.5)*(y-Y)*1.2,v-(y-Y)*0.47,k*0.45,n-2);
+  }
+  split((rnd()-0.5)*300,910,0,-30,1,8); return new Float32Array(out);
+}
+
+// Fog uses the horizon from the scattering map. Keep the bright clear-sky
+// aureole out of the fog when the sun is behind kilometres of cloud.
+const VEIL = SKY_FS.replace('uniform float uSunY', 'uniform float uCover, uSunY').replace(/}\s*$/, `
+  float white = dot(o.rgb,vec3(0.21,0.72,0.07));
+  float k = mix(0.22,0.89,smoothstep(0.04,0.7,d.y));
+  o.rgb = mix(o.rgb,vec3(0.89,0.95,1.04)*white*k,uCover);
+}`);
