@@ -39,10 +39,11 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   // Blur over the angular footprint of a cone whose tip is at the road.
   // The distant reflected scene spreads over more of the cone than a kerb.
   float blur = (0.13 + 0.87*t) * mix(1.0,0.048,pool);
-  vec2 dy = vec2(0,0.016*blur);
+  // A small spread across the streak softens even a vertical wall edge.
+  const vec4 spread = vec4(0.33,-0.67,1.0,-0.46);
   vec3 soft = textureLod(uSmear,p,0.0).rgb * 5.0;
   for (int i=1; i<=4; i++) {
-    vec2 offset = float(i)*dy;
+    vec2 offset = vec2(0.009*spread[i-1],0.016*float(i))*blur;
     soft += (textureLod(uSmear,p+offset,0.0).rgb + textureLod(uSmear,p-offset,0.0).rgb)*(5.0-float(i));
   }
   vec4 sharp = textureLod(uPicture,p,0.0);
