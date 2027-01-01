@@ -98,6 +98,7 @@ void sim_road_deposit(int car_id, int si, int i0, int wi, f64 dt, f64 p_fric, f6
                       f64 water_base, f64 drain, f64 pickup_take, f64 T_s,
                       int outward_dir, f64 &dirt_pickup_out);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
+bool sim_ground_floor(f64 x, f64 y, f64 pw_z, f64 z_above, int &area, f64 &hz, V3 &normal); // exact floor penetration test (skips patch+unit when well above ground)
 // Living road lattice along the racing line (pointer-free POD inside SimWorld, ~340 KB)
 static constexpr int ROAD_S = 1024, ROAD_W = 16, ROAD_CARS = CARS, ROAD_PEND = 16;
 
