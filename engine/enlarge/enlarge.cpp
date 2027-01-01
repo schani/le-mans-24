@@ -126,26 +126,256 @@ static void piece(const u8 *from, u8 *to, int w, int h, int mu, int mv, int x0, 
   for (int y = 0; y < bh * 4; y++) for (int i = 0; i < bw * 4; i++) { int q = ((y >> 2) + PAD) * W + (i >> 2) + PAD, k = (y & 3) * 4 + (i & 3); u8 *o = to + (((y0 * 4 + y) * w * 4) + x0 * 4 + i) * 4; float v[3]; for (int j = 0; j < 3; j++) { float a = (base[q * 4 + j] + x[q * C + j * 16 + k]) * 255 + 0.5f; v[j] = a < 0 ? 0 : a > 255 ? 255 : a; } if (alpha) o[3] = (u8)((v[0] + v[1] + v[2]) / 3); else for (int j = 0; j < 3; j++) o[j] = (u8)v[j]; }
   release(m); }
 EXPORT("enlarge") void enlarge(const u8 *from, u8 *to, int w, int h, int mu, int mv, int holes) { for (int y = 0; y < h; y += BLOCK) for (int x = 0; x < w; x += BLOCK) { int bw = w - x < BLOCK ? w - x : BLOCK, bh = h - y < BLOCK ? h - y : BLOCK; piece(from, to, w, h, mu, mv, x, y, bw, bh, false); if (holes) piece(from, to, w, h, mu, mv, x, y, bw, bh, true); } if (!holes) for (int i = 0; i < w * h * 16; i++) to[i * 4 + 3] = 255; }
-// the same quickly, without the network: Catmull-Rom, kept between the neighbours
-EXPORT("quick") void quick(const u8 *from, u8 *to, int w, int h, int mu, int mv) { for (int y = 0; y < h * 4; y++) { float fy = (y + 0.5f) / 4 - 0.5f; int iy = (int)(fy + 1) - 1; fy -= iy; float wy[4] = {((-0.5f * fy + 1) * fy - 0.5f) * fy, (1.5f * fy - 2.5f) * fy * fy + 1, ((-1.5f * fy + 2) * fy + 0.5f) * fy, (0.5f * fy - 0.5f) * fy * fy}; const u8 *r[4]; for (int k = 0; k < 4; k++) r[k] = from + at(iy + k - 1, h, mv) * w * 4;
-    for (int x = 0; x < w * 4; x++) { float fx = (x + 0.5f) / 4 - 0.5f; int ix = (int)(fx + 1) - 1; fx -= ix; float wx[4] = {((-0.5f * fx + 1) * fx - 0.5f) * fx, (1.5f * fx - 2.5f) * fx * fx + 1, ((-1.5f * fx + 2) * fx + 0.5f) * fx, (0.5f * fx - 0.5f) * fx * fx}; V s = K1(0), lo = K1(255), hi = K1(0); for (int j = 0; j < 4; j++) { V t = K1(0); for (int i = 0; i < 4; i++) { V p = wasm_f32x4_convert_i32x4(wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(r[j] + at(ix + i - 1, w, mu) * 4)))); t = ADD(t, MUL(p, wasm_f32x4_splat(wx[i]))); if (i > 0 && i < 3 && j > 0 && j < 3) { lo = wasm_f32x4_min(lo, p); hi = wasm_f32x4_max(hi, p); } } s = ADD(s, MUL(t, wasm_f32x4_splat(wy[j]))); } V v = wasm_i32x4_trunc_sat_f32x4(ADD(wasm_f32x4_max(lo, wasm_f32x4_min(hi, s)), K1(0.5f))); u8 *o = to + (y * w * 4 + x) * 4; o[0] = wasm_i32x4_extract_lane(v, 0); o[1] = wasm_i32x4_extract_lane(v, 1); o[2] = wasm_i32x4_extract_lane(v, 2); o[3] = wasm_i32x4_extract_lane(v, 3); } } }
+// the same quickly, without the network: separable 4x Catmull-Rom, kept between the 2x2 inner neighbours
+static inline V loadPx(const u8 *p) { return wasm_f32x4_convert_i32x4(wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(p)))); }
+static inline void storePx(u8 *o, V v) { V i = wasm_i32x4_trunc_sat_f32x4(ADD(v, K1(0.5f))); V p16 = wasm_u16x8_narrow_i32x4(i, i); V p8 = wasm_u8x16_narrow_i16x8(p16, p16); wasm_v128_store32_lane(o, p8, 0); }
+static constexpr float cr(int k, float f) { return k == 0 ? ((-0.5f * f + 1) * f - 0.5f) * f : k == 1 ? (1.5f * f - 2.5f) * f * f + 1 : k == 2 ? ((-1.5f * f + 2) * f + 0.5f) * f : (0.5f * f - 0.5f) * f * f; }
+static constexpr float CW[4][4] = {
+  {cr(0, 0.125f), cr(1, 0.125f), cr(2, 0.125f), cr(3, 0.125f)},
+  {cr(0, 0.375f), cr(1, 0.375f), cr(2, 0.375f), cr(3, 0.375f)},
+  {cr(0, 0.625f), cr(1, 0.625f), cr(2, 0.625f), cr(3, 0.625f)},
+  {cr(0, 0.875f), cr(1, 0.875f), cr(2, 0.875f), cr(3, 0.875f)}
+};
+static void hpass(const u8 *row, V *dst, V *lo, V *hi, int w, int mu) {
+  const V w00 = K1(CW[0][0]), w01 = K1(CW[0][1]), w02 = K1(CW[0][2]), w03 = K1(CW[0][3]);
+  const V w10 = K1(CW[1][0]), w11 = K1(CW[1][1]), w12 = K1(CW[1][2]), w13 = K1(CW[1][3]);
+  const V w20 = K1(CW[2][0]), w21 = K1(CW[2][1]), w22 = K1(CW[2][2]), w23 = K1(CW[2][3]);
+  const V w30 = K1(CW[3][0]), w31 = K1(CW[3][1]), w32 = K1(CW[3][2]), w33 = K1(CW[3][3]);
+  // ix = -1 gives output x = 0, 1 (f = 0.625, 0.875)
+  V p0 = loadPx(row + at(-2, w, mu) * 4), p1 = loadPx(row + at(-1, w, mu) * 4), p2 = loadPx(row), p3 = loadPx(row + at(1, w, mu) * 4);
+  lo[0] = wasm_f32x4_pmin(p1, p2); hi[0] = wasm_f32x4_pmax(p1, p2);
+  dst[0] = mad(p3, w23, mad(p2, w22, mad(p1, w21, MUL(p0, w20))));
+  dst[1] = mad(p3, w33, mad(p2, w32, mad(p1, w31, MUL(p0, w30))));
+  for (int ix = 0; ix < w; ix++) {
+    p0 = p1; p1 = p2; p2 = p3;
+    p3 = loadPx(row + (ix + 2 < w ? ix + 2 : at(ix + 2, w, mu)) * 4);
+    lo[ix + 1] = wasm_f32x4_pmin(p1, p2); hi[ix + 1] = wasm_f32x4_pmax(p1, p2);
+    int x = ix * 4 + 2;
+    dst[x]     = mad(p3, w03, mad(p2, w02, mad(p1, w01, MUL(p0, w00))));
+    dst[x + 1] = mad(p3, w13, mad(p2, w12, mad(p1, w11, MUL(p0, w10))));
+    if (ix + 1 < w) {
+      dst[x + 2] = mad(p3, w23, mad(p2, w22, mad(p1, w21, MUL(p0, w20))));
+      dst[x + 3] = mad(p3, w33, mad(p2, w32, mad(p1, w31, MUL(p0, w30))));
+    }
+  }
+}
+EXPORT("quick") void quick(const u8 *from, u8 *to, int w, int h, int mu, int mv) {
+  u32 m = mark(); int W4 = w * 4, mN = w + 1;
+  V *hr[4], *loR[4], *hiR[4];
+  for (int k = 0; k < 4; k++) { hr[k] = (V *)alloc(W4 * 16); loR[k] = (V *)alloc(mN * 16); hiR[k] = (V *)alloc(mN * 16); }
+  for (int k = 0; k < 4; k++) hpass(from + at(k - 2, h, mv) * w * 4, hr[k], loR[k], hiR[k], w, mu);
+  auto emitRow = [&](int y, int fi, const V *h0, const V *h1, const V *h2, const V *h3, const V *l1, const V *l2, const V *u1, const V *u2) {
+    V w0 = wasm_f32x4_splat(CW[fi][0]), w1 = wasm_f32x4_splat(CW[fi][1]), w2 = wasm_f32x4_splat(CW[fi][2]), w3 = wasm_f32x4_splat(CW[fi][3]);
+    u8 *out = to + y * W4 * 4;
+    { V lo = wasm_f32x4_pmin(l1[0], l2[0]), hi = wasm_f32x4_pmax(u1[0], u2[0]);
+      for (int x = 0; x < 2; x++) { V s = mad(h3[x], w3, mad(h2[x], w2, mad(h1[x], w1, MUL(h0[x], w0)))); storePx(out + x * 4, wasm_f32x4_pmax(lo, wasm_f32x4_pmin(hi, s))); } }
+    for (int ix = 0; ix < w; ix++) {
+      V lo = wasm_f32x4_pmin(l1[ix + 1], l2[ix + 1]), hi = wasm_f32x4_pmax(u1[ix + 1], u2[ix + 1]);
+      int x = ix * 4 + 2, n = ix + 1 < w ? 4 : 2;
+      for (int k = 0; k < n; k++, x++) { V s = mad(h3[x], w3, mad(h2[x], w2, mad(h1[x], w1, MUL(h0[x], w0)))); storePx(out + x * 4, wasm_f32x4_pmax(lo, wasm_f32x4_pmin(hi, s))); }
+    }
+  };
+  emitRow(0, 2, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+  emitRow(1, 3, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+  for (int iy = 0; iy < h; iy++) {
+    V *th = hr[0], *tl = loR[0], *tu = hiR[0];
+    hr[0] = hr[1]; hr[1] = hr[2]; hr[2] = hr[3]; hr[3] = th;
+    loR[0] = loR[1]; loR[1] = loR[2]; loR[2] = loR[3]; loR[3] = tl;
+    hiR[0] = hiR[1]; hiR[1] = hiR[2]; hiR[2] = hiR[3]; hiR[3] = tu;
+    hpass(from + at(iy + 2, h, mv) * w * 4, hr[3], loR[3], hiR[3], w, mu);
+    int y = iy * 4 + 2;
+    emitRow(y,     0, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+    emitRow(y + 1, 1, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+    if (iy + 1 < h) {
+      emitRow(y + 2, 2, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+      emitRow(y + 3, 3, hr[0], hr[1], hr[2], hr[3], loR[1], loR[2], hiR[1], hiR[2]);
+    }
+  }
+  release(m);
+}
 
 // ---- for the graphics card
 // to another size, powers of two in each direction: smaller by averages, larger in straight lines (repeating at the edges)
 EXPORT("resize") void resize(const u8 *a, int w, int h, u8 *b, int W, int H) { int sx = w > W ? w / W : 1, sy = h > H ? h / H : 1; for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { u32 s[4] = {0, 0, 0, 0}, n = 0; if (w >= W && h >= H) { for (int j = 0; j < sy; j++) for (int i = 0; i < sx; i++) { const u8 *p = a + ((y * sy + j) * w + x * sx + i) * 4; for (int k = 0; k < 4; k++) s[k] += p[k]; } n = sx * sy; } else { float fx = (x + 0.5f) * w / W - 0.5f, fy = (y + 0.5f) * h / H - 0.5f; int ix = (int)(fx + 1) - 1, iy = (int)(fy + 1) - 1; fx -= ix; fy -= iy; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { const u8 *p = a + (((iy + j) & (h - 1)) * w + ((ix + i) & (w - 1))) * 4; int q = (int)((i ? fx : 1 - fx) * (j ? fy : 1 - fy) * 256 + 0.5f); for (int k = 0; k < 4; k++) s[k] += p[k] * q; n += q; } } for (int k = 0; k < 4; k++) b[(y * W + x) * 4 + k] = (u8)((s[k] + n / 2) / n); } }
 static inline float root(float x) { return __builtin_sqrtf(x); }
+static inline float hsum4(V v) { V s = ADD(v, wasm_i32x4_shuffle(v, v, 2, 3, 0, 1)); s = ADD(s, wasm_i32x4_shuffle(s, s, 1, 0, 3, 2)); return wasm_f32x4_extract_lane(s, 0); }
+static inline float hmin4(V v) { V s = wasm_f32x4_pmin(v, wasm_i32x4_shuffle(v, v, 2, 3, 0, 1)); s = wasm_f32x4_pmin(s, wasm_i32x4_shuffle(s, s, 1, 0, 3, 2)); return wasm_f32x4_extract_lane(s, 0); }
+static inline float hmax4(V v) { V s = wasm_f32x4_pmax(v, wasm_i32x4_shuffle(v, v, 2, 3, 0, 1)); s = wasm_f32x4_pmax(s, wasm_i32x4_shuffle(s, s, 1, 0, 3, 2)); return wasm_f32x4_extract_lane(s, 0); }
 // half as large; colours added up as light, weighted by how solid the points are
-static void halve(const u8 *a, int w, int h, u8 *b) { int W = w > 1 ? w / 2 : 1, H = h > 1 ? h / 2 : 1; for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { float s[3] = {0, 0, 0}, n = 0, al = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { int q = (y * 2 + j) % h, p = (x * 2 + i) % w; const u8 *c = a + (q * w + p) * 4; float g = c[3] + 1.0f; for (int k = 0; k < 3; k++) s[k] += (float)c[k] * c[k] * g; n += g; al += c[3]; } u8 *o = b + (y * W + x) * 4; for (int k = 0; k < 3; k++) o[k] = (u8)(root(s[k] / n) + 0.5f); o[3] = (u8)(al / 4 + 0.5f); } }
+template <bool OPAQUE>
+static void halve(const u8 *a, int w, int h, u8 *b) {
+  int W = w > 1 ? w / 2 : 1, H = h > 1 ? h / 2 : 1;
+  if (w >= 2 && h >= 2) {
+    int stride = w * 4;
+    for (int y = 0; y < H; y++) {
+      const u8 *r0 = a + (y * 2) * stride, *r1 = r0 + stride;
+      u8 *out = b + y * W * 4;
+      for (int x = 0; x < W; x++, r0 += 8, r1 += 8, out += 4) {
+        V c0 = loadPx(r0), c1 = loadPx(r0 + 4), c2 = loadPx(r1), c3 = loadPx(r1 + 4);
+        if constexpr (OPAQUE) {
+          V s = mad(c3, c3, mad(c2, c2, mad(c1, c1, MUL(c0, c0))));
+          storePx(out, wasm_f32x4_sqrt(MUL(s, K1(0.25f))));
+          out[3] = 255;
+        } else {
+          float g0 = r0[3] + 1.0f, g1 = r0[7] + 1.0f, g2 = r1[3] + 1.0f, g3 = r1[7] + 1.0f;
+          V s = mad(MUL(c3, c3), wasm_f32x4_splat(g3), mad(MUL(c2, c2), wasm_f32x4_splat(g2), mad(MUL(c1, c1), wasm_f32x4_splat(g1), MUL(MUL(c0, c0), wasm_f32x4_splat(g0)))));
+          storePx(out, wasm_f32x4_sqrt(MUL(s, wasm_f32x4_splat(1.0f / (g0 + g1 + g2 + g3)))));
+          out[3] = (u8)(((int)r0[3] + r0[7] + r1[3] + r1[7] + 2) >> 2);
+        }
+      }
+    }
+    return;
+  }
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { float s[3] = {0, 0, 0}, n = 0, al = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { int q = (y * 2 + j) % h, p = (x * 2 + i) % w; const u8 *c = a + (q * w + p) * 4; float g = c[3] + 1.0f; for (int k = 0; k < 3; k++) s[k] += (float)c[k] * c[k] * g; n += g; al += c[3]; } u8 *o = b + (y * W + x) * 4; for (int k = 0; k < 3; k++) o[k] = (u8)(root(s[k] / n) + 0.5f); o[3] = OPAQUE ? 255 : (u8)(al / 4 + 0.5f); }
+}
 static inline u32 to565(const float *c) { int r = (int)(c[0] * 31 / 255 + 0.5f), g = (int)(c[1] * 63 / 255 + 0.5f), b = (int)(c[2] * 31 / 255 + 0.5f); r = r < 0 ? 0 : r > 31 ? 31 : r; g = g < 0 ? 0 : g > 63 ? 63 : g; b = b < 0 ? 0 : b > 31 ? 31 : b; return r << 11 | g << 5 | b; }
 static inline void from565(u32 v, float *c) { int r = v >> 11, g = v >> 5 & 63, b = v & 31; c[0] = (r << 3 | r >> 2); c[1] = (g << 2 | g >> 4); c[2] = (b << 3 | b >> 2); }
-static float choose(const float p[16][3], u32 a, u32 b, u32 *bits) { float c[4][3], e = 0; from565(a, c[0]); from565(b, c[1]); for (int k = 0; k < 3; k++) { c[2][k] = (2 * c[0][k] + c[1][k]) / 3; c[3][k] = (c[0][k] + 2 * c[1][k]) / 3; } u32 o = 0; for (int i = 0; i < 16; i++) { float best = 1e9f; int at = 0; for (int k = 0; k < 4; k++) { float x = p[i][0] - c[k][0], y = p[i][1] - c[k][1], z = p[i][2] - c[k][2], d = x * x * 0.7f + y * y + z * z * 0.4f; if (d < best) { best = d; at = k; } } o |= at << i * 2; e += best; } *bits = o; return e; }
-static void block(const u8 *a, int w, int h, int bx, int by, u8 *o) { float p[16][3], m[3] = {0, 0, 0}, lo = 255, hi = 0; u8 al[16]; for (int i = 0; i < 16; i++) { const u8 *c = a + (((by + (i >> 2)) % h) * w + (bx + (i & 3)) % w) * 4; for (int k = 0; k < 3; k++) { p[i][k] = c[k]; m[k] += c[k] / 16.0f; } al[i] = c[3]; if (al[i] < lo) lo = al[i]; if (al[i] > hi) hi = al[i]; }
-  // solidity: eight steps between the least and the most
-  o[0] = (u8)hi; o[1] = (u8)lo; unsigned long long ab = 0; if (hi > lo) for (int i = 0; i < 16; i++) { int q = (int)((hi - al[i]) * 7 / (hi - lo) + 0.5f); ab |= (unsigned long long)(q == 0 ? 0 : q == 7 ? 1 : q + 1) << i * 3; } for (int k = 0; k < 6; k++) o[2 + k] = (u8)(ab >> k * 8);
-  // colour: a line through the 16 colours, then the two ends that fit best
-  float c[6] = {0, 0, 0, 0, 0, 0}; for (int i = 0; i < 16; i++) { float x = p[i][0] - m[0], y = p[i][1] - m[1], z = p[i][2] - m[2]; c[0] += x * x; c[1] += x * y; c[2] += x * z; c[3] += y * y; c[4] += y * z; c[5] += z * z; } float v[3] = {0.6f, 1, 0.5f}; if (c[1] < 0 && c[0] > c[3]) v[1] = -1; for (int k = 0; k < 5; k++) { float x = v[0] * c[0] + v[1] * c[1] + v[2] * c[2], y = v[0] * c[1] + v[1] * c[3] + v[2] * c[4], z = v[0] * c[2] + v[1] * c[4] + v[2] * c[5], n = absf(x) > absf(y) ? absf(x) : absf(y); if (absf(z) > n) n = absf(z); if (n < 1e-4f) break; v[0] = x / n; v[1] = y / n; v[2] = z / n; }
-  float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], t0 = 1e9f, t1 = -1e9f; for (int i = 0; i < 16; i++) { float t = ((p[i][0] - m[0]) * v[0] + (p[i][1] - m[1]) * v[1] + (p[i][2] - m[2]) * v[2]) / l; if (t < t0) t0 = t; if (t > t1) t1 = t; } float in = (t1 - t0) / 24, A[3], B[3]; for (int k = 0; k < 3; k++) { A[k] = m[k] + v[k] * (t1 - in); B[k] = m[k] + v[k] * (t0 + in); }
-  u32 a5 = to565(A), b5 = to565(B), bits = 0; float e = choose(p, a5, b5, &bits); for (int r = 0; r < 2 && e > 8; r++) { static const float wa[4] = {1, 0, 2 / 3.f, 1 / 3.f}; float aa = 0, ab2 = 0, bb = 0, x[3] = {0, 0, 0}, y[3] = {0, 0, 0}; for (int i = 0; i < 16; i++) { float s = wa[bits >> i * 2 & 3], t = 1 - s; aa += s * s; ab2 += s * t; bb += t * t; for (int k = 0; k < 3; k++) { x[k] += s * p[i][k]; y[k] += t * p[i][k]; } } float d = aa * bb - ab2 * ab2; if (absf(d) < 1e-3f) break; for (int k = 0; k < 3; k++) { A[k] = (x[k] * bb - y[k] * ab2) / d; B[k] = (y[k] * aa - x[k] * ab2) / d; } u32 na = to565(A), nb = to565(B), nbits; float ne = choose(p, na, nb, &nbits); if (ne >= e) break; e = ne; a5 = na; b5 = nb; bits = nbits; }
-  o[8] = a5; o[9] = a5 >> 8; o[10] = b5; o[11] = b5 >> 8; for (int k = 0; k < 4; k++) o[12 + k] = bits >> k * 8; }
+static float choose(const V pr[4], const V pg[4], const V pb[4], u32 a, u32 b, u32 *bits) {
+  float c[4][3]; from565(a, c[0]); from565(b, c[1]);
+  for (int k = 0; k < 3; k++) { c[2][k] = (2 * c[0][k] + c[1][k]) / 3; c[3][k] = (c[0][k] + 2 * c[1][k]) / 3; }
+  V r0 = wasm_f32x4_splat(c[0][0]), g0 = wasm_f32x4_splat(c[0][1]), b0 = wasm_f32x4_splat(c[0][2]);
+  V r1 = wasm_f32x4_splat(c[1][0]), g1 = wasm_f32x4_splat(c[1][1]), b1 = wasm_f32x4_splat(c[1][2]);
+  V r2 = wasm_f32x4_splat(c[2][0]), g2 = wasm_f32x4_splat(c[2][1]), b2 = wasm_f32x4_splat(c[2][2]);
+  V r3 = wasm_f32x4_splat(c[3][0]), g3 = wasm_f32x4_splat(c[3][1]), b3 = wasm_f32x4_splat(c[3][2]);
+  const V wr = K1(0.7f), wb = K1(0.4f);
+  const V i0 = wasm_i32x4_const_splat(0), i1 = wasm_i32x4_const_splat(1), i2 = wasm_i32x4_const_splat(2), i3 = wasm_i32x4_const_splat(3);
+  V err = K1(0); u32 out = 0;
+  for (int g = 0; g < 4; g++) {
+    V R = pr[g], G = pg[g], B = pb[g];
+    auto dist = [&](V cr, V cg, V cb) -> V { V x = SUB(R, cr), y = SUB(G, cg), z = SUB(B, cb); return mad(MUL(z, z), wb, mad(MUL(x, x), wr, MUL(y, y))); };
+    V best = dist(r0, g0, b0), idx = i0;
+    V d = dist(r1, g1, b1), m = wasm_f32x4_lt(d, best); best = wasm_v128_bitselect(d, best, m); idx = wasm_v128_bitselect(i1, idx, m);
+    d = dist(r2, g2, b2); m = wasm_f32x4_lt(d, best); best = wasm_v128_bitselect(d, best, m); idx = wasm_v128_bitselect(i2, idx, m);
+    d = dist(r3, g3, b3); m = wasm_f32x4_lt(d, best); best = wasm_v128_bitselect(d, best, m); idx = wasm_v128_bitselect(i3, idx, m);
+    err = ADD(err, best);
+    u32 b4 = (u32)wasm_i32x4_extract_lane(idx, 0) | ((u32)wasm_i32x4_extract_lane(idx, 1) << 2) | ((u32)wasm_i32x4_extract_lane(idx, 2) << 4) | ((u32)wasm_i32x4_extract_lane(idx, 3) << 6);
+    out |= b4 << (g * 8);
+  }
+  *bits = out;
+  return hsum4(err);
+}
+template <bool BC1, bool OPAQUE, bool FAST>
+static void block(const u8 *a, int w, int h, int bx, int by, u8 *o) {
+  V pr[4], pg[4], pb[4]; u8 al[16]; u8 lo = 255, hi = 0;
+  float p[16][3];
+  if (w >= 4 && h >= 4) {
+    int stride = w * 4;
+    const V mask = wasm_i32x4_const_splat(255);
+    for (int r = 0; r < 4; r++) {
+      const u8 *row = a + (by + r) * stride + bx * 4;
+      V v = LD(row);
+      pr[r] = wasm_f32x4_convert_i32x4(wasm_v128_and(v, mask));
+      pg[r] = wasm_f32x4_convert_i32x4(wasm_v128_and(wasm_u32x4_shr(v, 8), mask));
+      pb[r] = wasm_f32x4_convert_i32x4(wasm_v128_and(wasm_u32x4_shr(v, 16), mask));
+      if constexpr (!FAST) {
+        for (int c = 0; c < 4; c++) { int i = r * 4 + c; p[i][0] = row[c * 4]; p[i][1] = row[c * 4 + 1]; p[i][2] = row[c * 4 + 2]; }
+      }
+      if constexpr (!OPAQUE) {
+        for (int c = 0; c < 4; c++) { u8 av = row[c * 4 + 3]; al[r * 4 + c] = av; if (av < lo) lo = av; if (av > hi) hi = av; }
+      }
+    }
+  } else {
+    for (int i = 0; i < 16; i++) {
+      const u8 *c = a + (((by + (i >> 2)) % h) * w + (bx + (i & 3)) % w) * 4;
+      p[i][0] = c[0]; p[i][1] = c[1]; p[i][2] = c[2];
+      if constexpr (!OPAQUE) { u8 av = c[3]; al[i] = av; if (av < lo) lo = av; if (av > hi) hi = av; }
+    }
+    for (int r = 0; r < 4; r++) {
+      int i = r * 4;
+      pr[r] = wasm_f32x4_make(p[i][0], p[i + 1][0], p[i + 2][0], p[i + 3][0]);
+      pg[r] = wasm_f32x4_make(p[i][1], p[i + 1][1], p[i + 2][1], p[i + 3][1]);
+      pb[r] = wasm_f32x4_make(p[i][2], p[i + 1][2], p[i + 2][2], p[i + 3][2]);
+    }
+  }
+  u8 *co = o;
+  if constexpr (!BC1) {
+    if constexpr (OPAQUE) {
+      o[0] = 255; o[1] = 255; o[2] = o[3] = o[4] = o[5] = o[6] = o[7] = 0;
+    } else {
+      o[0] = hi; o[1] = lo; unsigned long long ab = 0;
+      if (hi > lo) { float inv = 7.0f / (hi - lo); for (int i = 0; i < 16; i++) { int q = (int)((hi - al[i]) * inv + 0.5f); ab |= (unsigned long long)(q == 0 ? 0 : q == 7 ? 1 : q + 1) << i * 3; } }
+      for (int k = 0; k < 6; k++) o[2 + k] = (u8)(ab >> k * 8);
+    }
+    co = o + 8;
+  }
+  float rlo = hmin4(wasm_f32x4_pmin(wasm_f32x4_pmin(pr[0], pr[1]), wasm_f32x4_pmin(pr[2], pr[3])));
+  float rhi = hmax4(wasm_f32x4_pmax(wasm_f32x4_pmax(pr[0], pr[1]), wasm_f32x4_pmax(pr[2], pr[3])));
+  float glo = hmin4(wasm_f32x4_pmin(wasm_f32x4_pmin(pg[0], pg[1]), wasm_f32x4_pmin(pg[2], pg[3])));
+  float ghi = hmax4(wasm_f32x4_pmax(wasm_f32x4_pmax(pg[0], pg[1]), wasm_f32x4_pmax(pg[2], pg[3])));
+  float blo = hmin4(wasm_f32x4_pmin(wasm_f32x4_pmin(pb[0], pb[1]), wasm_f32x4_pmin(pb[2], pb[3])));
+  float bhi = hmax4(wasm_f32x4_pmax(wasm_f32x4_pmax(pb[0], pb[1]), wasm_f32x4_pmax(pb[2], pb[3])));
+  if (rlo == rhi && glo == ghi && blo == bhi) {
+    float c0[3] = { rlo, glo, blo }; u32 a5 = to565(c0);
+    co[0] = a5; co[1] = a5 >> 8; co[2] = a5; co[3] = a5 >> 8; co[4] = co[5] = co[6] = co[7] = 0;
+    return;
+  }
+  u32 a5, b5, bits = 0;
+  if constexpr (FAST) {
+    // bounding-box endpoints with 1/16 inset (fast path for temporary quick placeholders)
+    float ir = (rhi - rlo) * (1.0f / 16.0f), ig = (ghi - glo) * (1.0f / 16.0f), ib = (bhi - blo) * (1.0f / 16.0f);
+    float A[3] = { rhi - ir, ghi - ig, bhi - ib }, B[3] = { rlo + ir, glo + ig, blo + ib };
+    a5 = to565(A); b5 = to565(B);
+    choose(pr, pg, pb, a5, b5, &bits);
+  } else {
+    // colour: a line through the 16 colours, then the two ends that fit best
+    float m[3] = { hsum4(ADD(ADD(pr[0], pr[1]), ADD(pr[2], pr[3]))) * (1.0f / 16.0f),
+                   hsum4(ADD(ADD(pg[0], pg[1]), ADD(pg[2], pg[3]))) * (1.0f / 16.0f),
+                   hsum4(ADD(ADD(pb[0], pb[1]), ADD(pb[2], pb[3]))) * (1.0f / 16.0f) };
+    V mr = wasm_f32x4_splat(m[0]), mg = wasm_f32x4_splat(m[1]), mb = wasm_f32x4_splat(m[2]);
+    V c0 = K1(0), c1 = c0, c2 = c0, c3 = c0, c4 = c0, c5 = c0;
+    V dr[4], dg[4], db[4];
+    for (int g = 0; g < 4; g++) {
+      V x = SUB(pr[g], mr), y = SUB(pg[g], mg), z = SUB(pb[g], mb);
+      dr[g] = x; dg[g] = y; db[g] = z;
+      c0 = mad(x, x, c0); c1 = mad(x, y, c1); c2 = mad(x, z, c2);
+      c3 = mad(y, y, c3); c4 = mad(y, z, c4); c5 = mad(z, z, c5);
+    }
+    float c[6] = { hsum4(c0), hsum4(c1), hsum4(c2), hsum4(c3), hsum4(c4), hsum4(c5) };
+    float v[3] = {0.6f, 1, 0.5f}; if (c[1] < 0 && c[0] > c[3]) v[1] = -1;
+    for (int k = 0; k < 5; k++) { float x = v[0] * c[0] + v[1] * c[1] + v[2] * c[2], y = v[0] * c[1] + v[1] * c[3] + v[2] * c[4], z = v[0] * c[2] + v[1] * c[4] + v[2] * c[5], n = absf(x) > absf(y) ? absf(x) : absf(y); if (absf(z) > n) n = absf(z); if (n < 1e-4f) break; v[0] = x / n; v[1] = y / n; v[2] = z / n; }
+    float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], invl = 1.0f / l;
+    V vx = wasm_f32x4_splat(v[0] * invl), vy = wasm_f32x4_splat(v[1] * invl), vz = wasm_f32x4_splat(v[2] * invl);
+    V tmin = K1(1e9f), tmax = K1(-1e9f);
+    for (int g = 0; g < 4; g++) { V t = mad(db[g], vz, mad(dg[g], vy, MUL(dr[g], vx))); tmin = wasm_f32x4_pmin(tmin, t); tmax = wasm_f32x4_pmax(tmax, t); }
+    float t0 = hmin4(tmin), t1 = hmax4(tmax), in = (t1 - t0) / 24, A[3], B[3];
+    for (int k = 0; k < 3; k++) { A[k] = m[k] + v[k] * (t1 - in); B[k] = m[k] + v[k] * (t0 + in); }
+    a5 = to565(A); b5 = to565(B); float e = choose(pr, pg, pb, a5, b5, &bits);
+    for (int r = 0; r < 2 && e > 8; r++) {
+      static const float wa[4] = {1, 0, 2 / 3.f, 1 / 3.f};
+      float aa = 0, ab2 = 0, bb = 0, x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
+      for (int i = 0; i < 16; i++) { float s = wa[bits >> i * 2 & 3], t = 1 - s; aa += s * s; ab2 += s * t; bb += t * t; x[0] += s * p[i][0]; x[1] += s * p[i][1]; x[2] += s * p[i][2]; y[0] += t * p[i][0]; y[1] += t * p[i][1]; y[2] += t * p[i][2]; }
+      float d = aa * bb - ab2 * ab2; if (absf(d) < 1e-3f) break;
+      float invd = 1.0f / d;
+      for (int k = 0; k < 3; k++) { A[k] = (x[k] * bb - y[k] * ab2) * invd; B[k] = (y[k] * aa - x[k] * ab2) * invd; }
+      u32 na = to565(A), nb = to565(B), nbits; float ne = choose(pr, pg, pb, na, nb, &nbits);
+      if (ne >= e) break; e = ne; a5 = na; b5 = nb; bits = nbits;
+    }
+  }
+  if constexpr (BC1) { if (a5 < b5) { u32 tmp = a5; a5 = b5; b5 = tmp; bits ^= 0x55555555u; } else if (a5 == b5) bits = 0; }
+  co[0] = a5; co[1] = a5 >> 8; co[2] = b5; co[3] = b5 >> 8;
+  co[4] = bits; co[5] = bits >> 8; co[6] = bits >> 16; co[7] = bits >> 24;
+}
+template <bool BC1, bool OPAQUE, bool FAST>
+static int packT(u8 *a, int w, int h, u8 *o) {
+  u8 *from = o; const int step = BC1 ? 8 : 16;
+  for (;;) {
+    for (int y = 0; y < h; y += 4) for (int x = 0; x < w; x += 4, o += step) block<BC1, OPAQUE, FAST>(a, w, h, x, y, o);
+    if (w == 1 && h == 1) break;
+    halve<OPAQUE>(a, w, h, a);
+    w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+  }
+  return (int)(o - from);
+}
 // all sizes of a picture, from w x h down to 1 x 1, one after the other. Returns the number of bytes. The picture is overwritten
-EXPORT("pack") int pack(u8 *a, int w, int h, u8 *o) { u8 *from = o; for (;;) { for (int y = 0; y < h; y += 4) for (int x = 0; x < w; x += 4, o += 16) block(a, w, h, x, y, o); if (w == 1 && h == 1) break; halve(a, w, h, a); w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; } return (int)(o - from); }
+// mode: bit0..1: 0 = BC3 alpha, 1 = BC3 opaque, 2 = BC1 opaque; bit2 (+4): fast bounding-box endpoints for quick placeholders
+EXPORT("packMode") int packMode(u8 *a, int w, int h, u8 *o, int mode) {
+  switch (mode) {
+    case 1: return packT<false, true, false>(a, w, h, o);
+    case 2: return packT<true, true, false>(a, w, h, o);
+    case 4: return packT<false, false, true>(a, w, h, o);
+    case 5: return packT<false, true, true>(a, w, h, o);
+    case 6: return packT<true, true, true>(a, w, h, o);
+    default: return packT<false, false, false>(a, w, h, o);
+  }
+}
+EXPORT("pack") int pack(u8 *a, int w, int h, u8 *o) { return packT<false, false, false>(a, w, h, o); }
