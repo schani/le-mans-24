@@ -59,7 +59,12 @@ export class Controllers {
   // reads everything; to be called once per screen refresh. Returns the parts newly pressed (with repetition for the four directions), for the page's menus
   poll(now) {
     const v = {}; for (const g of this.pads()) { if (g.buttons.some(b => b.pressed)) { this.used.add(g.index); this.last = g.index; } if (!this.active(g)) continue; const l = this.layout(g); for (const [p] of PARTS) v[p] = Math.max(v[p] ?? 0, this.value(g, l[p])); }
-    this.values = v; const hit = new Set(); if (this.assigning) { this.assignStep(now); return hit; }
+    this.values = v; const hit = new Set(); if (this.assigning) {
+      // Back cancels just the capture. Consume the press until it is released.
+      if (this.assigning.phase !== 'release' && v.b > 0.5) { this.down.set('b', now); this.cancel(); }
+      else this.assignStep(now);
+      return hit;
+    }
     const on = p => (v[p] ?? 0) > 0.5; const state = { up: on('up') || on('su'), down: on('down') || on('sd'), left: on('left') || on('dl'), right: on('right') || on('dr') }; for (const p of ['a', 'b', 'x', 'y', 'start', 'menu', 'prev', 'next']) state[p] = on(p);
     for (const p in state) { const t = this.down.get(p); if (!state[p]) this.down.delete(p); else if (t === undefined) { hit.add(p); this.down.set(p, now + REPEAT_AFTER); } else if (now >= t && 'up down left right'.includes(p)) { hit.add(p); this.down.set(p, now + REPEAT); } }
     for (const p of this.blocked) if (!on(p)) this.blocked.delete(p); return hit;

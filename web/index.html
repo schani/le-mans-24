@@ -22,46 +22,15 @@
 </head>
 <body>
 <main id="menu">
-  <header><h1>Le Mans 24</h1></header>
+  <h1>Le Mans 24</h1>
   <section id="disc">
     <h2>Disc image</h2>
-    <p id="discText">Choose the <b>.7z</b> or <b>.zip</b> file with the image of your Test Drive Le Mans (USA) disc. It stays on your computer: the page unpacks it here, and the browser remembers the 60 MB the game needs, so you choose it only once. Unpacked images work too: the .cue with all .bin files.</p>
+    <p id="discText">Choose your Test Drive Le Mans (USA) disc as a <b>.7z</b> or <b>.zip</b> archive, or select the <b>.cue</b> and all <b>.bin</b> files together. The disc stays on your computer. Your browser keeps 60 MB from the archive for next time.</p>
     <progress id="unpacked" max="1" value="0" aria-label="Progress" hidden></progress>
     <label class="button" id="pickLabel">Choose file<input type="file" id="pick" multiple accept=".7z,.zip,.cue,.bin,.gdi,.raw"></label>
   </section>
   <p id="error" role="alert" hidden></p>
 </main>
-<dialog id="sheet" aria-labelledby="sheetTitle">
-  <h2 id="sheetTitle">Settings</h2>
-  <div id="weatherChange" role="status"></div>
-  <div id="lines"></div>
-  <button id="controls">Keys and buttons</button>
-  <p id="missing" hidden>For menu music, choose your disc image once more.</p>
-  <button id="change">Choose another disc</button>
-  <button id="forget" hidden>Remove from browser</button>
-  <button id="done">Back</button>
-</dialog>
-<dialog id="guide" aria-label="Keys and buttons">
-  <h2>Controls</h2>
-  <section id="controller">
-      <p id="padMenu" hidden></p>
-      <p id="padName">No controller found. Connect one and press a button on it.</p>
-      <div id="padView" hidden aria-hidden="true"><div class="bar brake"><i id="padBrake"></i></div><div class="bar steer"><i id="padSteer"></i></div><div class="bar gas"><i id="padGas"></i></div></div>
-      <button id="assignOpen" type="button" class="quiet" hidden>Assign buttons</button>
-      <div id="padKeys" hidden></div>
-  </section>
-  <h3>Keyboard</h3><table class="keys">
-      <tr><td><kbd>↑</kbd> <kbd>↓</kbd><td>accelerate, brake and reverse<td><kbd>X</kbd><td>handbrake (B)
-      <tr><td><kbd>←</kbd> <kbd>→</kbd><td>steer<td><kbd>C</kbd><td>look back (X)
-      <tr><td><kbd>V</kbd><td>change camera (Y)<td><kbd>Enter</kbd><td>the game's own pause menu, leaves the replay (Start)
-      <tr><td><kbd>I</kbd> <kbd>J</kbd> <kbd>L</kbd> <kbd>K</kbd> <kbd>Z</kbd><td>choose and confirm in it (pad, A)<td><kbd>Esc</kbd><td>pause, restart, quit
-      <tr><td><kbd>S</kbd> <kbd>X</kbd><td>manual gears: shift up, down (A, B)<td><kbd>R</kbd><td>rescue car (new simulation)
-      <tr><td><kbd>M</kbd><td>motor sound: original or simulated<td><kbd>F2</kbd><td>speed display
-    </table>
-  <button id="return">Back</button>
-</dialog>
-<dialog id="remove" aria-label="Remove disc"><h2>Remove disc?</h2><p>This deletes the copy in this browser. You’ll need to choose the disc image again.</p><button id="cancel">Keep disc</button><button id="erase">Remove from browser</button></dialog>
-<dialog id="assign" role="dialog" aria-labelledby="assignTitle"><div><h2 id="assignTitle">Assign buttons</h2><p>Choose a line, then press the button or move the stick, trigger or pedal, and let go. Esc cancels.</p><div id="assignList"></div><div class="row"><button id="assignDone" type="button">Done</button><button id="assignReset" type="button" class="quiet">Standard layout</button></div></div></dialog>
 <div id="posters" hidden></div><p id="spoken" class="spoken" aria-live="polite"></p>
 <div id="race" hidden>
   <canvas id="screen" width="1280" height="960" tabindex="0" aria-label="Race"></canvas>
