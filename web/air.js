@@ -112,11 +112,12 @@ export class Air {
     this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER); this.lens = s.program(GLASS,LENS,{uSpray:0});
     this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s); this.sheet = s.program(JET, SHEET, { uNoise: 28 }); this.jets = new Float32Array(600 * 12);
     this.data = new Float32Array(4096 * 12);
-    [this.vao, this.buffer, this.fans, this.thrown] = [0,1].flatMap(() => {
-      const v = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    const makeRing = () => [0,1,2,3].map(() => {
+      const vao = gl.createVertexArray(), buf = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
-      return [v,b];
+      return { vao, buf, cap: 0 };
     });
+    this._sprayRing = makeRing(); this._sheetRing = makeRing(); this._slot = 0;
     gl.bindVertexArray(null);
     // Forecast changes after Scene.prepare(). In particular the sky has no
     // per-draw uniforms until the first strike, but needs its samplers now.
@@ -269,10 +270,16 @@ export class Air {
     if (this.n || this.k) {
       gl.activeTexture(gl.TEXTURE0+28); gl.bindTexture(T,this.noise); gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      for (const [p,vao,buffer,data,n,points] of [[this.spray,this.vao,this.buffer,this.data,this.n,4],[this.sheet,this.fans,this.thrown,this.jets,this.k,14]]) if (n) {
-        gl.useProgram(p.p); gl.uniform2f(p.u.uPixel,1/w,1/h); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-        gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW,0,n); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,points,n/12);
-      }
+      const si = this._slot = (this._slot + 1) & 3;
+      const drawRing = (p, slot, data, n, points) => {
+        if (!n) return;
+        const bytes = n * 4;
+        gl.useProgram(p.p); gl.uniform2f(p.u.uPixel, 1/w, 1/h); gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.buf);
+        if (bytes > slot.cap) { slot.cap = Math.max(4096, 1 << (32 - Math.clz32(bytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.cap, gl.STREAM_DRAW); }
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, points, n/12);
+      };
+      drawRing(this.spray, this._sprayRing[si], this.data, this.n, 4);
+      drawRing(this.sheet, this._sheetRing[si], this.jets, this.k, 14);
       gl.disable(gl.BLEND); gl.bindVertexArray(s.none);
     }
     gl.bindTexture(T,this.map);
