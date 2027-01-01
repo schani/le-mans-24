@@ -71,12 +71,14 @@ void main() {
   float pool = smoothstep(-0.18, 0.85, mm) * smoothstep(0.0, 0.1, uRain.z);
   float open = skyShare(textureLod(uVolumeMap, cell(vP), 0.0), vec3(0,1,0));
   float wet = mix(film * (0.52 + 0.72 * hollow), 1.0, pool) * smoothstep(0.12, 0.68, open);
-  wet *= mix(0.18 + 0.44 * pool, 1.0, road) * (1.0 - smoothstep(38.0, 175.0, d));
+  wet *= mix(0.18 + 0.44 * pool, 1.0, road) * (1.0 - smoothstep(38.0, 175.0 - 62.0 * uWeather.z, d));
   if (wet < 0.002) discard;
   vec2 q = vP.xz + mod(uEye.xz, 320.0);
   vec4 stone = texture(uDetail, vec3(q * 0.4, 0));
   float grain = stone.z - 0.5;
-  vec2 wind = texture(uDetail, vec3(q * 0.2 - uWind.xy * 0.035 - vec2(0.04, 0.07) * uWind.z, 4)).gb - 0.5;
+  // Two travelling wave trains, weighted by the wind along each axis.
+  vec2 waveUV = q * 0.2 - vec2(0.06,0.09) * uWind.z;
+  vec2 wind = (texture(uDetail, vec3(waveUV, 4)).gb - 0.5) * uWind.xy;
   vec2 wake = textureLod(uWake, (p.xz - floor(uEye.xz*8.0)*0.125)/64.0 + 0.5, 0.0).rg * (1.0-smoothstep(20.0,31.0,d));
   wet *= 1.0 - 0.73*wake.x;
   pool *= 1.0 - wake.x;
@@ -89,7 +91,7 @@ void main() {
     wave = sin(ring*64.0) * exp(-ring*ring*140.0) * age*(1.0-age)*2.4 * pool * uRain.x * (1.0-smoothstep(4.0,15.0,d));
   }
   vec3 r = reflect(-v, n); r.y += wave * 0.048 + wake.y * (0.056 + 0.16*grain);
-  r.y += (grain * 0.19 * (1.0 - pool) + wind.x * 0.032 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
+  r.y += (grain * 0.19 * (1.0 - pool) + dot(wind,v.xz) * 0.005 * uRain.x) * (1.0 - smoothstep(6.0, 48.0, d));
   r.xz += (stone.xy - 0.5) * mix(0.026, 0.004, pool);
   float grazing = 1.0 - clamp(dot(n,v), 0.0, 1.0);
   float f = (0.082 + 0.43 * pow(grazing, 4.0)) * mix(0.64, 1.0, pool);

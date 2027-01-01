@@ -174,6 +174,18 @@ ${CLEAR}
     o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
   bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
+#ifdef WET
+  // wing.js encodes the profile of the folded lip in the UVs. Thin streams
+  // gather on that edge, then run down its back face.
+  if (abs(vUv.x + 32.0) < 0.03 && uWhole[3].w > 0.5) {
+    float span = dot(vP - uWhole[3].xyz, uWhole[2].xyz) * 23.0;
+    float seed = hash12(vec2(floor(span), 7.0)), age = fract(uWind.z * (0.8 + seed) + seed);
+    float thread = 1.0-smoothstep(0.025,0.13,abs(fract(span)-0.25-0.5*seed));
+    float drip = thread * (1.0-smoothstep(0.001,0.008,abs(vUv.y-0.014+age*0.028)));
+    float shine = drip * uRain.y * (1.0-smoothstep(4.0,12.0,length(vP)));
+    f += (1.0-f)*shine*0.72; rough *= 1.0-0.65*shine;
+  }
+#endif
   vec3 rearLight = vec3(0.0); float level = part ? 2.0 : 0.35, gleam = 0.0; if (!part && uShape[0].z > 0.0) { // details of the body, by place on the car
     vec3 L = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0))), G = vec3(dot(uCar[0].xyz, g), dot(uCar[1].xyz, g), dot(uCar[2].xyz, g)); float px = 0.5 * (length(dFdx(vP)) + length(dFdy(vP))), near = 1.0 - smoothstep(0.006, 0.02, px), high = uShape[0].w, across = abs(L.z); vec3 bent = vec3(0.0);
     vec4 spots = texture(uDetail, vec3(L.x * 0.22, (L.y - across) * 0.45, 4)), fine = texture(uDetail, vec3(L.x * 0.9, (L.y - across) * 1.3, 4));
