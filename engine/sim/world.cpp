@@ -128,6 +128,7 @@ OUTSIDE(void, sim_step)() {
     c.hit = 0;
     c.scrape = 0;
     c.eng_heat_w = c.eng_heat_o = 0;
+    c.clutch_work = 0;
     for (int w = 0; w < WHEELS; w++) c.brake_work[w] = 0;
     if (mode == 2) {
       Q q = unit(world.poses[i].q);

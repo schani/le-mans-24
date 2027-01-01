@@ -207,6 +207,8 @@ static void init_common_gt(CarSpec &s) {
   s.drive_layout = DRIVE_RWD;
   s.diff_type = DIFF_SALISBURY;
   s.shift_type = SHIFT_H_MANUAL;
+  s.clutch_mat = 0; // sintered/metallic multi-plate
+  s.clutch_cap_j = 1800.0;
   s.final_drive_eff = 0.965;
   s.diff_inertia = 0.12;
   s.clutch_max = 1100.0;
@@ -285,10 +287,12 @@ static void init_common_proto(CarSpec &s, bool carbon_brakes) {
     s.aero_stall_depth = 0.24; // underbody diffuser stall on ground-effect LMP/LMGTP
   }
   s.shift_type = SHIFT_SEQUENTIAL;
+  s.clutch_mat = 1; // carbon-carbon multi-plate on modern LMP/LMGTP
+  s.clutch_cap_j = 2400.0;
   s.shift_cut_time = 0.065;
   s.shift_engage_time = 0.025;
-  s.halfshaft_k = 22000.0;
-  s.halfshaft_c = 100.0;
+  s.halfshaft_k = (sim_weather.style > 0.0) ? 22000.0 : 24000.0;
+  s.halfshaft_c = (sim_weather.style > 0.0) ? 100.0 : 105.0;
   s.diff_power_lock = 0.45;
   s.diff_coast_lock = 0.65;
   s.diff_preload = 80.0;
@@ -449,8 +453,10 @@ static void setup_viper_gtsr(CarSpec &s, f64 trim) {
   s.axle[0].arb_k = 42e3; s.axle[1].arb_k = 28e3;
   s.brake_bias = 0.62;
   if (sim_weather.style == 0.0) {
-    // Viper GTS-R tubular/steel caged frame (~16,000 N m/deg) & front-heavy V10 Penske/Koni damping
+    // Viper GTS-R tubular/steel caged frame (~16,000 N m/deg), Borg-Warner T56 heavy-duty H-pattern & Penske/Koni damping
     s.chassis_kt = 0.92e6;
+    s.shift_cut_time = 0.165; s.shift_engage_time = 0.065;
+    s.halfshaft_k = 18500.0; s.halfshaft_c = 95.0;
     s.axle[0].damp_sb = 12400; s.axle[0].damp_fb = 5000; s.axle[0].damp_sr = 17200; s.axle[0].damp_fr = 6800; s.axle[0].damp_kb = 0.045; s.axle[0].damp_kr = 0.045;
     s.axle[1].damp_sb = 11200; s.axle[1].damp_fb = 4600; s.axle[1].damp_sr = 15800; s.axle[1].damp_fr = 6200; s.axle[1].damp_kb = 0.050; s.axle[1].damp_kr = 0.050;
   }
@@ -548,8 +554,11 @@ static void setup_group_c(CarSpec &s, f64 mass, f64 wb, f64 tf, f64 tr, f64 peak
     s.axle[1].damp_sb = 17500; s.axle[1].damp_fb = 8800; s.axle[1].damp_sr = 23500; s.axle[1].damp_fr = 11800; s.axle[1].damp_kb = 0.055; s.axle[1].damp_kr = 0.055;
   }
   s.shift_type = SHIFT_H_MANUAL;
-  s.shift_cut_time = 0.14;
-  s.shift_engage_time = 0.05;
+  s.clutch_mat = 0; // Group C 1984-90 multi-plate sintered (Peugeot 905 overrides to sequential/carbon)
+  s.clutch_cap_j = 2000.0;
+  s.shift_cut_time = (sim_weather.style > 0.0) ? 0.14 : 0.115; // dog-ring H-pattern throw
+  s.shift_engage_time = (sim_weather.style > 0.0) ? 0.05 : 0.042;
+  if (sim_weather.style == 0.0) { s.halfshaft_k = 21000.0; s.halfshaft_c = 95.0; }
   s.mass_dry = mass;
   s.fuel_cap = 75.0; // 100 L Group C tank
   s.fuel_pos = {-0.15, 0.0, 0.30};
@@ -626,6 +635,7 @@ static void setup_gokart(CarSpec &s) {
   s.shift_type = SHIFT_SEQUENTIAL;
   s.shift_cut_time = 0.05; s.shift_engage_time = 0.02;
   s.clutch_max = 120.0;
+  s.clutch_cap_j = 350.0;
   s.halfshaft_k = 5000.0; s.halfshaft_c = 40.0;
   s.diff_inertia = 0.02;
   s.num_gears = 6;
@@ -784,8 +794,13 @@ bool car_load(CarDef &def, const char *txt, int len, const char *name, int name_
     // 1988-89 Jaguar XJR-9 LM (TWR): 880 kg, 2.78 m WB, 1.50/1.50 m track, 7.0L NA V12 750 bhp (560 kW) / 828 Nm, 5-sp, 394 km/h LM (Mulsanne's Corner)
     setup_group_c(s, 880, 2.780, 1.50, 1.50, 560, 828, 7200, 6800, false, 392.0, 1.45, 2.70, 0.30, 0.65, 5, trim);
   } else if (starts_ci(name, name_len, "peugeot")) {
-    // 1993 Peugeot 905 Evo 1B: 750 kg, 2.80 m WB, 3.5L NA V10 650 bhp (485 kW) @ 12500 rpm / 420 Nm, 6-sp, 346 km/h LM
+    // 1993 Peugeot 905 Evo 1B: 750 kg, 2.80 m WB, 3.5L NA V10 650 bhp (485 kW) @ 12500 rpm / 420 Nm, 6-sp sequential, 346 km/h LM
     setup_group_c(s, 750, 2.800, 1.62, 1.56, 485, 420, 12600, 12000, false, 348.0, 1.95, 3.10, 0.385, 0.62, 6, trim);
+    if (sim_weather.style == 0.0) {
+      s.shift_type = SHIFT_SEQUENTIAL; s.shift_cut_time = 0.070; s.shift_engage_time = 0.025;
+      s.clutch_mat = 1; s.clutch_cap_j = 2200.0;
+      s.brake_mat = BRAKE_CARBON; s.rotor_cap[0] = 2800.0; s.rotor_cap[1] = 2300.0; s.rotor_emissivity = 0.82;
+    }
   } else if (starts_ci(name, name_len, "sauber")) {
     // 1989 Sauber-Mercedes C9: 905 kg, 2.70 m WB, 5.0L TT V8 720 bhp (537 kW) / 810 Nm, 5-sp, 400 km/h LM
     setup_group_c(s, 905, 2.700, 1.58, 1.50, 537, 810, 7000, 6500, true, 402.0, 1.40, 2.60, 0.285, 0.62, 5, trim);

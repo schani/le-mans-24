@@ -197,6 +197,7 @@ static void solve_driven_axle(
   f64 w_diff_new = c.diff_omega[diff_idx];
   f64 dw_diff_new = 0;
   f64 w_eng_new = c.engine_omega;
+  f64 t_clutch_used = 0.0;
 
   // Initial brake direction from current spin (or road+shaft tendency if stationary)
   auto est_brk = [&](f64 w, f64 req, f64 tau, f64 th) {
@@ -285,6 +286,7 @@ static void solve_driven_axle(
       }
       dw_diff_new = (-2.0 * td - Tminus - Kminus * w_diff_new) / max(0.5 * Kplus, 1e-12);
     }
+    t_clutch_used = t_clutch;
 
     f64 w_outL = w_diff_new + 0.5 * dw_diff_new;
     f64 w_outR = w_diff_new - 0.5 * dw_diff_new;
@@ -323,6 +325,9 @@ static void solve_driven_axle(
   c.brake_torque[wR] = abs(t_brkR);
   c.brake_work[wL] += abs(t_brkL * wL_new) * h;
   c.brake_work[wR] += abs(t_brkR * wR_new) * h;
+  if (abs(G) > 1e-6) {
+    c.clutch_work += abs(t_clutch_used * (w_eng_new - G * w_diff_new)) * h;
+  }
 }
 
 void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
@@ -492,6 +497,7 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
 
   // Solve driven and free axles implicitly
   f64 t_clutch_max = s.clutch_max * c.clutch_engage;
+  if (sim_weather.style == 0.0) t_clutch_max *= c.clutch_fade;
   if (s.drive_layout == DRIVE_RWD) {
     solve_free_wheel(s, c, 0, t_brk_req[0], h);
     solve_free_wheel(s, c, 1, t_brk_req[1], h);
@@ -542,4 +548,22 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
   c.water_temp = clamp(c.water_temp + (c.eng_heat_w + q_ow - q_rad) / cap_w, sim_weather.air, 130.0);
   c.oil_temp   = clamp(c.oil_temp   + (c.eng_heat_o - q_ow - q_oil_air) / cap_o, sim_weather.air, 150.0);
   c.eng_heat_w = c.eng_heat_o = 0.0;
+
+  // Clutch pack thermal balance & sintered/carbon friction fade (Tilton / AP Racing)
+  f64 t_lim = (s.clutch_mat == 1) ? 620.0 : 400.0;
+  f64 g_cl = 8.0 + 0.035 * c.engine_omega + 0.22 * max(0.0, c.air_speed) * c.cool_air;
+  c.clutch_temp = clamp(c.clutch_temp + (c.clutch_work - g_cl * (c.clutch_temp - sim_weather.air) * dt) / max(s.clutch_cap_j, 200.0), sim_weather.air, t_lim + 100.0);
+  c.clutch_work = 0.0;
+  c.clutch_heat = clamp((c.clutch_temp - sim_weather.air) / max(t_lim - sim_weather.air, 100.0), 0.0, 1.0);
+  if (sim_weather.style > 0.0) {
+    c.clutch_fade = 1.0;
+  } else if (s.clutch_mat == 1) {
+    // Carbon-carbon multi-plate: slightly gentler bite dead cold, huge fade resistance up to ~550 C
+    f64 cold = mix(0.94, 1.0, smooth(60.0, 140.0, c.clutch_temp));
+    f64 hot = 1.0 - 0.25 * smooth(0.85, 1.0, c.clutch_heat);
+    c.clutch_fade = cold * hot;
+  } else {
+    // Sintered metallic race clutch: crisp cold bite, fades above ~285 C (clutch_heat > 0.70), recovers as it cools
+    c.clutch_fade = 1.0 - 0.45 * smooth(0.70, 1.0, c.clutch_heat);
+  }
 }

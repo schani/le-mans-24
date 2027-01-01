@@ -83,10 +83,10 @@ struct CarSpec {
   f64 turbo_max_boost, turbo_rpm_lo, turbo_rpm_hi, turbo_tau_spool, turbo_tau_bov;
 
   // Driveline
-  int drive_layout, diff_type, shift_type, num_gears;
+  int drive_layout, diff_type, shift_type, num_gears, clutch_mat; // clutch_mat: 0 sintered/steel, 1 carbon-carbon
   f64 gear_ratio[8], gear_eff[8], gear_inertia[8]; // 0 = R (<0), 1..N = forward
   f64 final_drive, final_drive_eff, diff_inertia;
-  f64 clutch_max, shift_cut_time, shift_engage_time;
+  f64 clutch_max, clutch_cap_j, shift_cut_time, shift_engage_time;
   f64 shift_up_rpm, shift_down_rpm;
   f64 halfshaft_k, halfshaft_c;
   f64 diff_power_lock, diff_coast_lock, diff_preload, diff_visc_c;
@@ -121,6 +121,7 @@ struct CarState {
   f64 steer_avg, steer_vel, steer_wheel, steer_torque;
 
   f64 engine_omega, boost, clutch_engage;
+  f64 clutch_temp, clutch_work, clutch_heat, clutch_fade;
   f64 shaft_twist[WHEELS];
   f64 diff_omega[2];     // 0 front diff, 1 rear diff
   int gear, target_gear, shift_phase, shift_dir; // shift_phase: 0 idle, 1 cut/disengage, 2 engage; shift_dir: +1 up, -1 down
