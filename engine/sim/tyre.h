@@ -35,6 +35,7 @@ struct SimTyreState {
   f64 T_zone[3], T_b_zone[3];           // inner, middle, outer surface & bulk temperatures (C)
   f64 pressure;                         // current gauge pressure (bar)
   f64 wear, dirt;                       // 0..1 tread wear, 0..1 surface contamination
+  f64 grain, blister, pickup;           // 0..1 cold-tear graining, permanent core blistering, hot marbles pickup
   f64 flat[FLAT_BINS];                  // circumferential flat-spot depth (m)
   // accumulated over the inner substeps of one 1/120 s step, consumed by sim_tyre_slow() / sim_tyre_show()
   f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_dt, acc_dirt, acc_wear_mult;
