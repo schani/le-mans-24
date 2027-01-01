@@ -1,6 +1,6 @@
 // Water carried by the air. Only a wet race needs these programs, or the extra target.
 import { HEAD, FRAME, COMMON, SCREEN } from './glsl.js';
-import { FINAL_FS, SKY_FS, BACK_VS, BACK_FS, ENV_FS, MIRROR_SKY_FS } from './shaders.js';
+import { TONE, FINAL_FS, SKY_FS, BACK_VS, BACK_FS, ENV_FS, MIRROR_SKY_FS } from './shaders.js';
 import { VOLUME } from './surround.js';
 import { depth } from './weather.js';
 import { curve } from './wear.js';
@@ -57,14 +57,14 @@ export class Air {
     for (const [name,vs,fs] of [['sky',SCREEN,VEIL], ['back',BACK_VS,STORM], ['env',SCREEN,cloudy(ENV_FS)], ['mirrorSky',SCREEN,cloudy(MIRROR_SKY_FS)]]) {
       this.dry[name] = s.p[name]; this.wet[name] = s.program(vs,fs,units);
     }
-    this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER);
+    this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER); this.lens = s.program(GLASS,LENS,{uSpray:0});
     this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s);
     this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); this.data = new Float32Array(4096 * 12);
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     for (let i = 0; i < 3; i++) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i*16); gl.vertexAttribDivisor(i, 1); gl.enableVertexAttribArray(i); }
     gl.bindVertexArray(null);
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; }
+  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wipe=this.wall=0; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);
@@ -110,7 +110,7 @@ export class Air {
       this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?14:26);
       this.motion[i] += ((s.lastEye?.v?.[i] ?? 0)-this.motion[i])*(s.leapt?1:1-Math.exp(-step*23));
     }
-    this.time = t; this.n = this.hit = 0; if (!W) return;
+    this.dt=step; this.time = t; this.n = this.hit = 0; if (!W) return;
     const U = new Uint32Array(W.buffer,W.byteOffset,W.length);
     for (let j = 0, q = 4; j < U[0] && q+24 <= W.length; j++, q+=24) {
       const ax = W[q+18], ay = W[q+20], az = -W[q+19], x = (W[q]+W[q+4]+W[q+8]+W[q+12])*0.25, y = (W[q+2]+W[q+6]+W[q+10]+W[q+14])*0.25, z = -(W[q+1]+W[q+5]+W[q+9]+W[q+13])*0.25;
@@ -154,6 +154,16 @@ export class Air {
       gl.uniform3fv(p.u.uMove,this.motion); gl.uniform3fv(p.u.uTravel,this.travel);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,6900); gl.disable(gl.BLEND);
     }
+    const speed=sat(Math.hypot(...this.motion)/68), rate=0.49+speed*1.15, w=0.55+wx.rain*0.83;
+    this.wall += (this.hit-this.wall)*(1-Math.exp(-this.dt*(this.hit>this.wall?16:2.7)));
+    this.age += this.dt*rate;
+    const load=sat(wx.rain*(cam.inside?1.05:0.54)+this.wall);
+    if (load<0.002) { this.wipe=0; return; }
+    this.wipe=(this.wipe+w*this.dt)%1;
+    const l=this.lens; gl.useProgram(l.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform4f(l.u.uGlass,this.age,load,speed,this.wall);
+    gl.uniform3f(l.u.uWipe,this.wipe,+!!cam.inside,w/rate);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,950); gl.disable(gl.BLEND);
   }
   draw(pic,cam,player) {
     const s=this.s, { gl }=s, T=gl.TEXTURE_2D, {w,h}=s.glow[0];
@@ -295,4 +305,67 @@ void main() {
   vec3 behind = texture(uPicture,uv).rgb;
   float light = 0.7+0.95*lum(behind)+info.w-0.5*uHaze.w;
   o = vec4(mix(vec3(0.79,0.87,0.96),vec3(1.0),info.w), a*info.y*light);
+}`;
+
+// Drops move on glass in units of picture height. Two crossings of the
+// blade per turn: a drop survives only if born after the last crossing.
+const GLASS = F + QUAD + `
+uniform vec4 uGlass; uniform vec3 uWipe;
+out vec2 v; flat out vec4 bead;
+void main() {
+  float id = float(gl_InstanceID), phase = uWipe.x, aspect = uSize.x/uSize.y;
+  vec2 pivot = vec2(0.05,-0.59), at;
+  v = corner(); bead = vec4(0); gl_Position=vec4(2,2,2,1);
+  if (id < 2.0) {
+    if (uWipe.y < 0.5) return;
+    float angle = 1.57 - 1.51*cos(phase*2.0*PI);
+    vec2 axis = vec2(cos(angle),sin(angle)), side = vec2(-axis.y,axis.x);
+    float t = v.y*0.5+0.5;
+    at = pivot + axis*(id==0.0 ? t*0.61 : 0.22+t*0.86) + side*(id==0.0 ? 0.017*t+0.004*v.x : 0.006*v.x);
+    bead.w = -1.0;
+  } else {
+    float a = hash12(vec2(id,2.0)), rate = 0.41+0.64*a;
+    float t = uGlass.x*rate+hash12(vec2(id,11.0)), age = fract(t);
+    vec2 seed = vec2(id,mod(floor(t),997.0));
+    float size = hash12(seed+7.0), run = smoothstep(0.69,1.0,size);
+    float alpha = smoothstep(0.0,0.064,age)*(1.0-smoothstep(0.72,1.0,age))*smoothstep(0.0,0.09,uGlass.y-a);
+    if (alpha < 0.001) return;
+    at = (vec2(hash12(seed+28.0),hash12(seed+53.0))-0.5)*vec2(aspect+0.12,1.14);
+    vec2 flow = vec2(at.x*uGlass.z+0.034*sin(age*17.0+id),mix(-0.24,0.26,uGlass.z));
+    float slip = age*age*(0.054+run);
+    at += flow*slip;
+    vec2 rel = at-pivot;
+    if (uWipe.y>0.5 && length(rel)<1.08 && length(rel)>0.22) {
+      float crossAt = acos(clamp((1.57-atan(rel.y,rel.x))/1.51,-1.0,1.0))/(2.0*PI);
+      float since = min(fract(phase-crossAt),fract(phase+crossAt));
+      if (since < age*uWipe.z/rate) return;
+    }
+    float radius = (0.0014+0.007*size*size*size)*(0.53+age)*(1.0+uGlass.w);
+    float trail = min(6.0, length(flow)*slip*38.0);
+    vec2 along = normalize(flow+0.00001);
+    v.y = v.y*(1.0+trail*0.5)-trail*0.5;
+    at += radius*(along*v.y+vec2(-along.y,along.x)*v.x);
+    bead = vec4(along,alpha,radius);
+  }
+  gl_Position=vec4(at*vec2(2.0/aspect,2.0),0,1);
+}`;
+const LENS = F + TONE + `
+uniform sampler2D uPicture, uSpray, uBloom;
+in vec2 v; flat in vec4 bead; out vec4 o;
+void main() {
+  if (bead.w<0.0) {
+    o = vec4(vec3(0.024+0.11*smoothstep(0.45,0.84,v.x)),1.0-smoothstep(0.67,1.0,abs(v.x))); return;
+  }
+  vec2 p = vec2(v.x,max(-0.52,v.y)); p.x *= 1.0+max(0.0,-v.y-0.45)*1.87;
+  float r = dot(p,p), alpha = (1.0-smoothstep(0.56,1.0,r))*bead.z*0.81;
+  if (alpha<0.001) { o=vec4(0); return; }
+  vec2 n = bead.xy*p.y+vec2(-bead.y,bead.x)*p.x;
+  vec2 u = gl_FragCoord.xy*uSize.zw*uMisc.w - n*vec2(uSize.y/uSize.x,1.0)*(0.014+bead.w*2.5);
+  vec4 s = texture(uSpray,u), bloom = texture(uBloom,u);
+  vec3 c = unsqueeze(texture(uPicture,u).rgb*(1.0-s.a)+s.rgb);
+  c = agx(mix(c,bloom.rgb,0.56)*bloom.a*1.55);
+  float rim = smoothstep(0.19,0.81,r);
+  c *= 1.0-rim*0.43;
+  c += vec3(0.74,0.87,1.0)*(0.61*exp(-dot(n-vec2(-0.23,0.61),n-vec2(-0.23,0.61))*28.0)+0.32*rim*max(0.0,-n.y));
+  o=vec4(c,alpha);
 }`;
