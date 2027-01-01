@@ -1,6 +1,7 @@
 // Bridge between the new 120 Hz simulation (engine/sim, web/sim.js) and the original Dreamcast engine (web/engine.js).
 // Nothing here runs when the original simulation is chosen.
 import { roadWeather } from './weather.js';
+import { Climate } from './climate.js';
 import { HEAP } from './engine.js';
 
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
@@ -369,6 +370,7 @@ export class Bridge {
     this.rain = ini.weather && roadWeather(sim, ini.weather, ini.seconds);
     const wet = this.rain ? sim.weather.wet : readWetness(e);
     sim.weather.wet = wet; sim.weather.style = ini.arcade ? 1 : 0; // (the cars are built accordingly)
+    this.climate = ini.arcade || !ini.trackModel ? null : new Climate(ini.trackModel, ini.seconds, ini.day, this.rain); this.climate?.update(0, sim.weather);
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
 
     // Place trackside cones from lmCollidablesManager (parsed from disc *_WITCHESHATS.VTXT)
@@ -609,7 +611,7 @@ export class Bridge {
     }
 
     const aiSkill = [0.6, 0.8, 1.0][clamp((ini.difficulty || 2) - 1, 0, 2)];
-    if (this.rain) this.rain.update(this.clock / 120);
+    if (this.rain) this.rain.update(this.clock / 120); this.climate?.update(this.clock / 120, sim.weather);
     const pMeta = this.player, pCar = pMeta ? sim.cars[pMeta.slot] : null;
     const pFx = pCar ? 1 - 2 * (pCar.q[2] * pCar.q[2] + pCar.q[3] * pCar.q[3]) : 1;
     const pFy = pCar ? 2 * (pCar.q[1] * pCar.q[2] + pCar.q[0] * pCar.q[3]) : 0;

@@ -16,6 +16,7 @@ const races = {
 };
 const layouts = { 6160: 'lemans', 1849: 'bugatti', 1983: 'brno', 1621: 'donnington', 1614: 'donnington_s', 2589: 'catalunya', 2141: 'catalunya_s', 1561: 'suzuka', 936: 'suzuka_s', 1000: 'suzuka_m' };
 const race = track => races[layouts[track] ?? String(track?.TrackPath ?? track).toLowerCase().split(' ')[0].split('/').pop()] ?? races.lemans;
+export const siteOf = race;
 export const usual = track => race(track)[3] * 3600;
 const rad = Math.PI / 180, { sin, cos, asin, atan2 } = Math, clamp = x => Math.max(0, Math.min(1, x));
 const vector = (a, h) => [cos(a) * cos(h), sin(h), sin(a) * cos(h)];
