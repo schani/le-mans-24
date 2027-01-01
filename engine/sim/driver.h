@@ -29,4 +29,11 @@ struct SimDriverState {
   f64 style_pace;        // deterministic per-slot slight corner-vs-brake style offset
   f64 launch_timer;      // time since placement/start [s]
   f64 look_clear_timer;  // safety hold before rejoining into oncoming traffic [s]
+  // Per-rival character (fixed by slot + seed; active in realistic mode only)
+  f64 trait_pace;        // [-1..1] natural raw pace offset
+  f64 trait_steady;      // [0..1]  consistency & composure under pressure
+  f64 trait_courage;     // [0..1]  overtaking boldness & defensive resolve
+  f64 trait_tyre;        // [0..1]  feeling for tyres & brakes
+  f64 trait_rain;        // [0..1]  feeling for rain & wet lines
+  f64 trait_line;        // [-1..1] personal cornering/apex line preference
 };

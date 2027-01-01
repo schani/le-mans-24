@@ -332,6 +332,10 @@ static inline f64 slot_hash(int slot, int salt) {
   return ((f64)(x & 0xFFFFu) / 32767.5) - 1.0;
 }
 
+static inline f64 trait_hash(int slot, int salt) {
+  return slot_hash(slot + 17, salt ^ 0x51A7);
+}
+
 } // namespace
 
 void sim_driver_track() {
@@ -529,6 +533,12 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.wander_phase = 3.14159 * slot_hash(slot, 1);
   st.style_side = 0.65 * slot_hash(slot, 2);
   st.style_pace = 0.012 * slot_hash(slot, 3);
+  st.trait_pace    = trait_hash(slot, 11);
+  st.trait_steady  = 0.5 * (trait_hash(slot, 12) + 1.0);
+  st.trait_courage = 0.5 * (trait_hash(slot, 13) + 1.0);
+  st.trait_tyre    = 0.5 * (trait_hash(slot, 14) + 1.0);
+  st.trait_rain    = 0.5 * (trait_hash(slot, 15) + 1.0);
+  st.trait_line    = trait_hash(slot, 16);
   st.init = 1;
 }
 
@@ -563,6 +573,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   if (st.look_clear_timer > 0.0) st.look_clear_timer = max(0.0, st.look_clear_timer - dt);
 
   const f64 skill = clamp(inputs[slot].skill, 0.0, 1.0);
+  const bool realistic = (sim_weather.style <= 0.0);
   const f64 v = c.speed;
   const f64 vx = c.speed_own.x;
   const f64 vy = c.speed_own.y;
@@ -723,10 +734,21 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
     st.wander_phase += dt * (0.55 + 0.25 * (1.0 - skill));
     f64 wander = (1.0 - skill) * 0.38 * sin(st.wander_phase);
+    if (realistic) wander *= (1.35 - 0.70 * st.trait_steady);
     f64 tx_sp, ty_sp, k_sp, vp_sp;
     sample_race_line(rs + clamp(v * 2.0, 50.0, 120.0), st.seg, tx_sp, ty_sp, k_sp, vp_sp, cp);
     f64 straight_w = clamp(1.0 - max(abs(kappa_now), abs(k_sp)) * 200.0, 0.0, 1.0);
     f64 race_spread = (n_rivals > 0) ? (st.style_side * 1.9 * straight_w) : (0.0);
+    if (realistic) {
+      // Personal cornering line: some hug the apex kerb, others run a slightly wider arc (~0..0.55 m outside)
+      f64 k_ref_dir = (abs(kappa_now) >= abs(k_sp)) ? kappa_now : k_sp;
+      f64 corner_w = smooth(0.002, 0.012, max(abs(kappa_now), abs(k_sp)));
+      f64 sgn_k = (k_ref_dir >= 0.0) ? 1.0 : -1.0;
+      f64 apex_margin = 0.25 * (st.trait_line + 1.0); // [0..0.50 m] wider than tightest kerb apex
+      f64 line_pref = (-apex_margin * sgn_k) * corner_w + (n_rivals == 0 ? 0.35 * st.trait_line * straight_w : 0.0);
+      f64 safeL = max(0.0, passLimL - 0.25), safeR = max(0.0, passLimR - 0.25);
+      race_spread += clamp(line_pref, -safeR, safeL);
+    }
     if (wet_now > 0) race_spread *= 1 - 0.55 * wet_now;
     if (sim_weather.pools > 0.4 && straight_w > 0 && v > 18) {
       // Look a second down the straight. Traffic and grid orders below
@@ -1057,6 +1079,10 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
   // 6. Longitudinal target speed, GGV feedforward braking & pedal modulation (zero ABS / TC flags)
   f64 pace_skill = (0.82 + 0.18 * skill) * (1.0 + st.style_pace * (1.0 - 0.5 * skill));
+  if (realistic) {
+    f64 rain_trait = (wet_now > 0.10) ? (0.024 * wet_now * (st.trait_rain - 0.5)) : 0.0;
+    pace_skill = (0.82 + 0.18 * skill) * (1.0 + 0.011 * st.trait_pace + rain_trait);
+  }
   f64 grip_speed_fac = sqrt(clamp(st.grip_est, 0.14, 1.06));
   // Extra hydroplaning caution in standing water (especially on slicks / low grip)
   if (wet_now > 0.25) {
@@ -1083,6 +1109,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
   // Additional dense lookahead braking check (for lower-skill earlier braking, wet/cold tyres, brake bias/fade, or overspeed)
   f64 brk_skill = 0.72 + 0.28 * skill;
+  if (realistic) brk_skill *= (1.0 + 0.030 * (st.trait_courage - 0.5));
   f64 k_df_live = cp.k_df * (1.0 - 0.28 * clamp(c.draught, 0.0, 1.0));
   f64 az_now = G_ACC + k_df_live * v * v;
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
