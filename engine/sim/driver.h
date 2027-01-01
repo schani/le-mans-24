@@ -53,4 +53,8 @@ struct SimDriverState {
   f64 mistake_cd;        // cooldown between mistakes [s]
   f64 mistake_mag;       // intensity/offset of current mistake
   f64 pressure;          // [0..1] rival battle pressure
+  // Racecraft defence state (realistic mode: FIA one-move rule, never under braking)
+  int defend_state;      // 0 ready, 1 holding one defensive move, 2 corner cooldown
+  f64 defend_side;       // lateral offset of defensive move [m]
+  f64 defend_timer;      // remaining time in current defence phase [s]
 };

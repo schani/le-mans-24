@@ -560,6 +560,9 @@ void sim_driver_new(int slot, SimDriverState &st) {
   st.mistake_cd    = 3.0;
   st.mistake_mag   = 0.0;
   st.pressure      = 0.0;
+  st.defend_state  = 0;
+  st.defend_side   = 0.0;
+  st.defend_timer  = 0.0;
   st.init = 1;
 }
 
@@ -598,6 +601,13 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     if (st.mistake_timer > 0.0) {
       st.mistake_timer = max(0.0, st.mistake_timer - dt);
       if (st.mistake_timer <= 0.0) st.mistake_kind = 0;
+    }
+    if (st.defend_timer > 0.0) {
+      st.defend_timer = max(0.0, st.defend_timer - dt);
+      if (st.defend_timer <= 0.0) {
+        if (st.defend_state == 1) { st.defend_state = 2; st.defend_timer = 2.5; }
+        else st.defend_state = 0;
+      }
     }
   }
 
@@ -890,16 +900,140 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 ahead_in_lane = 1e9;
   f64 behind_close = 1e9;
   f64 press_inst = 0.0;
+  bool late_brake_duel = false;
+  bool yield_faster_class = false;
 
   if (abs(inputs[slot].side) > 1e-4) {
     // External commanded lateral offset overrides tactical offset (relative to disc line -> convert to racing line)
     desired_side = clamp(inputs[slot].side - d_opt, -passLimR, passLimL);
   } else {
-    // Count active rivals to enable natural straight-line lateral spread (breaks single-file trains in races)
+    // Single pass over active rivals in realistic mode (saves 2 full CARS loops!)
     int n_rivals = 0;
-    for (int j = 0; j < CARS; j++) {
-      if (j != slot && inputs[j].mode != 0 && cars[j].mass >= 10.0) n_rivals++;
+    bool fast_behind_rejoin = false;
+    bool faster_class_behind = false;
+    bool faster_class_alongside = false;
+    bool same_class_attack = false;
+    f64 attacker_n_rel = 0.0;
+    const f64 L_trk = g_trk.length_corridor;
+    const f64 my_n = ey; // offset from racing line (+ left)
+    const f64 my_len = max(4.3, f.length);
+    const f64 my_wid = max(1.85, f.width);
+    const f64 my_pw = f.power / max(100.0, cp.mass_ref);
+
+    if (!realistic) {
+      for (int j = 0; j < CARS; j++) {
+        if (j != slot && inputs[j].mode != 0 && cars[j].mass >= 10.0) n_rivals++;
+      }
     }
+
+    // Precompute relative curvilinear/local coordinates for active cars within [-55, +165] m
+    struct NearCar {
+      int idx;
+      f64 s_loc;
+      f64 n_rel;
+      f64 oc_n;
+      f64 speed;
+      f64 ax;
+      f64 eff_w; // combined lateral clearance half-sum (accounts for sideways/spun cars!)
+      f64 o_len;
+    };
+    NearCar near[CARS];
+    int n_near = 0;
+
+    f64 closest_block_ds = 1e9;
+    int blocker_k = -1;
+    bool overlap_L = false, overlap_R = false;
+    f64 clampL = passLimL, clampR = -passLimR;
+
+    if (realistic) {
+      for (int j = 0; j < CARS; j++) {
+        if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
+        const SimCarState &oc = cars[j];
+        if (oc.mass < 10.0) continue;
+        n_rivals++;
+        if (abs(oc.pos.z - c.pos.z) > 4.8) continue;
+
+        f64 ds = wrap_s(oc.line_s - c.line_s, L_trk);
+        if (ds < -1.0 && ds > -65.0 && oc.speed > v + 9.0) fast_behind_rejoin = true;
+
+        // Multi-class & attacker detection behind us (up to 55 m back)
+        if (ds < -2.0 && ds > -55.0) {
+          f64 o_pw = g_car[j].valid ? (g_car[j].f.power / max(100.0, g_car[j].mass_ref)) : my_pw;
+          bool much_faster = (o_pw > my_pw * 1.18) || (inputs[slot].speed_limit > 0.1 && oc.speed > v + 3.0);
+          if (much_faster && oc.speed > v + 1.5) {
+            faster_class_behind = true;
+          } else if (!much_faster && ds > -26.0 && ds < -5.0 && oc.speed > v + 0.35) {
+            int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+            if (j_seg < 0) j_seg = 0; else if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
+            f64 nr = (oc.line_side - g_trk.p[j_seg].d_opt) - my_n;
+            if (abs(nr) < 4.8) { same_class_attack = true; attacker_n_rel = nr; }
+          }
+        }
+        if (ds < -20.0 || ds > 165.0) continue;
+
+        f64 s_loc, n_rel, oc_n;
+        if (abs(ds) <= 20.0) {
+          f64 dx = oc.pos.x - c.pos.x, dy = oc.pos.y - c.pos.y;
+          s_loc = dx * tx_now + dy * ty_now;
+          n_rel = dx * (-ty_now) + dy * tx_now;
+          oc_n = my_n + n_rel;
+        } else {
+          s_loc = ds;
+          int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+          if (j_seg < 0) j_seg = 0; else if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
+          oc_n = oc.line_side - g_trk.p[j_seg].d_opt;
+          n_rel = oc_n - my_n;
+        }
+
+        f64 o_wid = g_car[j].valid ? max(1.8, g_car[j].f.width) : 2.0;
+        f64 o_len = g_car[j].valid ? max(4.3, g_car[j].f.length) : 4.6;
+        M3 om = axes(oc.q);
+        int o_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+        if (o_seg < 0 || o_seg >= g_trk.n) o_seg = st.seg;
+        f64 cos_o = abs(om.x.x * g_trk.p[o_seg].tx + om.x.y * g_trk.p[o_seg].ty);
+        f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
+        f64 o_proj_w = o_wid * cos_o + o_len * sin_o;
+        f64 eff_w = 0.5 * (my_wid + o_proj_w);
+
+        near[n_near] = { j, s_loc, n_rel, oc_n, oc.speed, oc.accel.x, eff_w, o_len };
+
+        // Faster class pulled out beside us on a straight -> subtle throttle ease so pass finishes cleanly
+        if (s_loc > -14.0 && s_loc < 5.0 && abs(n_rel) > eff_w + 0.35 && abs(n_rel) < eff_w + 4.5) {
+          f64 o_pw = g_car[j].valid ? (g_car[j].f.power / max(100.0, g_car[j].mass_ref)) : my_pw;
+          if (o_pw > my_pw * 1.18 && oc.speed > v + 0.5) faster_class_alongside = true;
+        }
+
+        // Side-by-side overlap etiquette: always leave a full car's width plus safety margin
+        f64 sbs_margin = 0.72 + 0.06 * wet_now;
+        if (abs(s_loc) < 0.5 * (my_len + o_len) + 2.0) {
+          if (n_rel > 0.0 && n_rel < eff_w + 3.2) {
+            overlap_L = true;
+            clampL = min(clampL, oc_n - (eff_w + sbs_margin));
+          } else if (n_rel <= 0.0 && n_rel > -(eff_w + 3.2)) {
+            overlap_R = true;
+            clampR = max(clampR, oc_n + (eff_w + sbs_margin));
+          }
+        }
+
+        if (s_loc > 0.5 * my_len && s_loc < 155.0) {
+          bool slow_obs = (oc.speed < max(8.0, 0.55 * v));
+          f64 lane_tol = slow_obs ? (eff_w + 1.05) : (eff_w + 0.65);
+          if (abs(n_rel) < lane_tol && s_loc < closest_block_ds) {
+            closest_block_ds = s_loc;
+            blocker_k = n_near;
+          }
+          if (abs(n_rel) < eff_w + 0.90) ahead_in_lane = min(ahead_in_lane, s_loc);
+        }
+        if (s_loc < -1.0 && s_loc > -22.0 && abs(n_rel) < 4.5) {
+          behind_close = min(behind_close, -s_loc);
+          press_inst = max(press_inst, smooth(22.0, 5.0, -s_loc));
+        }
+        if (abs(s_loc) < 8.0 && abs(n_rel) < 4.5) press_inst = max(press_inst, 0.85);
+        if (wet_now > 0 && s_loc > -8 && s_loc < 38) crowd = max(crowd, smooth(38, 6, s_loc));
+        n_near++;
+      }
+    }
+
     st.wander_phase += dt * (0.55 + 0.25 * (1.0 - skill));
     f64 wander = (1.0 - skill) * 0.38 * sin(st.wander_phase);
     if (realistic) wander *= (1.35 - 0.70 * st.trait_steady);
@@ -908,20 +1042,25 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     f64 straight_w = clamp(1.0 - max(abs(kappa_now), abs(k_sp)) * 200.0, 0.0, 1.0);
     f64 race_spread = (n_rivals > 0) ? (st.style_side * 1.9 * straight_w) : (0.0);
     if (realistic) {
-      // Personal cornering line: some hug the apex kerb, others run a slightly wider arc (~0..0.55 m outside)
-      f64 k_ref_dir = (abs(kappa_now) >= abs(k_sp)) ? kappa_now : k_sp;
-      f64 corner_w = smooth(0.002, 0.012, max(abs(kappa_now), abs(k_sp)));
-      f64 sgn_k = (k_ref_dir >= 0.0) ? 1.0 : -1.0;
-      f64 apex_margin = 0.25 * (st.trait_line + 1.0); // [0..0.50 m] wider than tightest kerb apex
-      f64 line_pref = (-apex_margin * sgn_k) * corner_w + (n_rivals == 0 ? 0.35 * st.trait_line * straight_w : 0.0);
-      f64 safeL = max(0.0, passLimL - 0.25), safeR = max(0.0, passLimR - 0.25);
-      race_spread += clamp(line_pref, -safeR, safeL);
+      // Slower class letting faster class pass: hold a rock-steady predictable racing line without jumping aside!
+      if (faster_class_behind) {
+        wander *= 0.15;
+        race_spread *= 0.20;
+      } else {
+        // Personal cornering line: some hug the apex kerb, others run a slightly wider arc (~0..0.55 m outside)
+        f64 k_ref_dir = (abs(kappa_now) >= abs(k_sp)) ? kappa_now : k_sp;
+        f64 corner_w = smooth(0.002, 0.012, max(abs(kappa_now), abs(k_sp)));
+        f64 sgn_k = (k_ref_dir >= 0.0) ? 1.0 : -1.0;
+        f64 apex_margin = 0.25 * (st.trait_line + 1.0); // [0..0.50 m] wider than tightest kerb apex
+        f64 line_pref = (-apex_margin * sgn_k) * corner_w + (n_rivals == 0 ? 0.35 * st.trait_line * straight_w : 0.0);
+        f64 safeL = max(0.0, passLimL - 0.25), safeR = max(0.0, passLimR - 0.25);
+        race_spread += clamp(line_pref, -safeR, safeL);
+      }
+      if (faster_class_alongside && straight_w > 0.45 && v > 25.0) yield_faster_class = true;
     }
     if (wet_now > 0) race_spread *= 1 - 0.55 * wet_now;
     if (!realistic) {
       if (sim_weather.pools > 0.4 && straight_w > 0 && v > 18) {
-        // Look a second down the straight. Traffic and grid orders below
-        // always take precedence over this small change of line.
         if ((st.tick & 7) == 0) {
           const int ahead = (st.seg + int(v * g_trk.n / g_trk.length_race)) % g_trk.n;
           const auto &p = g_trk.p[ahead];
@@ -936,8 +1075,6 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
         race_spread += st.water_side * straight_w;
       }
     } else {
-      // Realistic wet-line search: in rain/pools, search off the slick rubbered groove and around puddles
-      // on straights, braking zones, AND corners (amortised every 16 ticks, staggered by slot).
       const f64 wet_search = smooth(0.28, 0.58, max(wet_now, 0.85 * clamp(sim_weather.pools, 0.0, 1.0)));
       if (wet_search > 0.05 && v > 14.0) {
         if (((st.tick + slot) & 15) == 0) {
@@ -967,7 +1104,6 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
             }
             f64 water_pen = 0.024 * w_mm + 0.075 * max(0.0, w_mm - 1.8);
             f64 geo_pen = 0.006 * abs(d);
-            // In corners, slight preference for outside of wet rubbered apex if grip/water is comparable
             if (abs(p.kappa) > 0.005 && d * p.kappa < 0.0) geo_pen *= 0.55;
             f64 sc = -(rub_pen + marb_pen + water_pen + geo_pen);
             if (sc > best_sc) { best_sc = sc; best_d = d; }
@@ -992,99 +1128,100 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       desired_side = mix(desired_side, clamp(ey, -passLimR, passLimL), hold_w);
     }
 
-    const f64 L_trk = g_trk.length_corridor;
-    const f64 my_n = ey; // offset from racing line (+ left)
-    const f64 my_len = max(4.3, f.length);
-    const f64 my_wid = max(1.85, f.width);
+    if (!realistic) {
+      for (int j = 0; j < CARS; j++) {
+        if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
+        const SimCarState &oc = cars[j];
+        if (abs(oc.pos.z - c.pos.z) > 4.8) continue;
 
-    // Precompute relative curvilinear/local coordinates for active cars within [-20, +165] m
-    struct NearCar {
-      int idx;
-      f64 s_loc;
-      f64 n_rel;
-      f64 oc_n;
-      f64 speed;
-      f64 ax;
-      f64 eff_w; // combined lateral clearance half-sum (accounts for sideways/spun cars!)
-      f64 o_len;
-    };
-    NearCar near[CARS];
-    int n_near = 0;
+        f64 ds = wrap_s(oc.line_s - c.line_s, L_trk);
+        if (ds < -20.0 || ds > 165.0) continue;
 
-    f64 closest_block_ds = 1e9;
-    int blocker_k = -1;
-    bool overlap_L = false, overlap_R = false;
-    f64 clampL = passLimL, clampR = -passLimR;
-
-    for (int j = 0; j < CARS; j++) {
-      if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
-      const SimCarState &oc = cars[j];
-      if (abs(oc.pos.z - c.pos.z) > 4.8) continue;
-
-      f64 ds = wrap_s(oc.line_s - c.line_s, L_trk);
-      if (ds < -20.0 || ds > 165.0) continue;
-
-      f64 s_loc, n_rel, oc_n;
-      if (abs(ds) <= 20.0) {
-        // Close range: exact 2D local projection handles side-by-side & sideways cars accurately
-        f64 dx = oc.pos.x - c.pos.x, dy = oc.pos.y - c.pos.y;
-        s_loc = dx * tx_now + dy * ty_now;
-        n_rel = dx * (-ty_now) + dy * tx_now;
-        oc_n = my_n + n_rel;
-      } else {
-        // Medium/long range: curvilinear coordinates follow corners cleanly around the track
-        s_loc = ds;
-        int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
-        if (j_seg < 0) j_seg = 0;
-        if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
-        oc_n = oc.line_side - g_trk.p[j_seg].d_opt;
-        n_rel = oc_n - my_n;
-      }
-
-      // Compute effective lateral footprint of the other car (expands if spun sideways across the road!)
-      f64 o_wid = g_car[j].valid ? max(1.8, g_car[j].f.width) : 2.0;
-      f64 o_len = g_car[j].valid ? max(4.3, g_car[j].f.length) : 4.6;
-      M3 om = axes(oc.q);
-      int o_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
-      if (o_seg < 0 || o_seg >= g_trk.n) o_seg = st.seg;
-      f64 cos_o = abs(om.x.x * g_trk.p[o_seg].tx + om.x.y * g_trk.p[o_seg].ty);
-      f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
-      f64 o_proj_w = o_wid * cos_o + o_len * sin_o;
-      f64 eff_w = 0.5 * (my_wid + o_proj_w);
-
-      near[n_near] = { j, s_loc, n_rel, oc_n, oc.speed, oc.accel.x, eff_w, o_len };
-
-      // Side-by-side overlap etiquette: always leave a full car's width plus safety margin
-      if (abs(s_loc) < 0.5 * (my_len + o_len) + 2.0) {
-        if (n_rel > 0.0 && n_rel < eff_w + 3.2) {
-          overlap_L = true;
-          clampL = min(clampL, oc_n - (eff_w + 0.72));
-        } else if (n_rel <= 0.0 && n_rel > -(eff_w + 3.2)) {
-          overlap_R = true;
-          clampR = max(clampR, oc_n + (eff_w + 0.72));
+        f64 s_loc, n_rel, oc_n;
+        if (abs(ds) <= 20.0) {
+          f64 dx = oc.pos.x - c.pos.x, dy = oc.pos.y - c.pos.y;
+          s_loc = dx * tx_now + dy * ty_now;
+          n_rel = dx * (-ty_now) + dy * tx_now;
+          oc_n = my_n + n_rel;
+        } else {
+          s_loc = ds;
+          int j_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+          if (j_seg < 0) j_seg = 0;
+          if (j_seg >= g_trk.n) j_seg = g_trk.n - 1;
+          oc_n = oc.line_side - g_trk.p[j_seg].d_opt;
+          n_rel = oc_n - my_n;
         }
-      }
 
-      // Closest car actually blocking our lane ahead (never masked by a car safely alongside!)
-      if (s_loc > 0.5 * my_len && s_loc < 155.0) {
-        bool slow_obs = (oc.speed < max(8.0, 0.55 * v));
-        f64 lane_tol = slow_obs ? (eff_w + 1.05) : (eff_w + 0.65);
-        if (abs(n_rel) < lane_tol && s_loc < closest_block_ds) {
-          closest_block_ds = s_loc;
-          blocker_k = n_near;
+        f64 o_wid = g_car[j].valid ? max(1.8, g_car[j].f.width) : 2.0;
+        f64 o_len = g_car[j].valid ? max(4.3, g_car[j].f.length) : 4.6;
+        M3 om = axes(oc.q);
+        int o_seg = (int)(mod_s(oc.line_s, L_trk) / max(1.0, L_trk) * g_trk.n);
+        if (o_seg < 0 || o_seg >= g_trk.n) o_seg = st.seg;
+        f64 cos_o = abs(om.x.x * g_trk.p[o_seg].tx + om.x.y * g_trk.p[o_seg].ty);
+        f64 sin_o = sqrt(max(0.0, 1.0 - min(1.0, cos_o * cos_o)));
+        f64 o_proj_w = o_wid * cos_o + o_len * sin_o;
+        f64 eff_w = 0.5 * (my_wid + o_proj_w);
+
+        near[n_near] = { j, s_loc, n_rel, oc_n, oc.speed, oc.accel.x, eff_w, o_len };
+
+        if (abs(s_loc) < 0.5 * (my_len + o_len) + 2.0) {
+          if (n_rel > 0.0 && n_rel < eff_w + 3.2) {
+            overlap_L = true;
+            clampL = min(clampL, oc_n - (eff_w + 0.72));
+          } else if (n_rel <= 0.0 && n_rel > -(eff_w + 3.2)) {
+            overlap_R = true;
+            clampR = max(clampR, oc_n + (eff_w + 0.72));
+          }
         }
-        if (abs(n_rel) < eff_w + 0.90) ahead_in_lane = min(ahead_in_lane, s_loc);
+
+        if (s_loc > 0.5 * my_len && s_loc < 155.0) {
+          bool slow_obs = (oc.speed < max(8.0, 0.55 * v));
+          f64 lane_tol = slow_obs ? (eff_w + 1.05) : (eff_w + 0.65);
+          if (abs(n_rel) < lane_tol && s_loc < closest_block_ds) {
+            closest_block_ds = s_loc;
+            blocker_k = n_near;
+          }
+        }
+        if (wet_now > 0 && s_loc > -8 && s_loc < 38) crowd = max(crowd, smooth(38, 6, s_loc));
+        n_near++;
       }
-      if (realistic && s_loc < -1.0 && s_loc > -22.0 && abs(n_rel) < 4.5) {
-        behind_close = min(behind_close, -s_loc);
-        press_inst = max(press_inst, smooth(22.0, 5.0, -s_loc));
-      }
-      if (realistic && abs(s_loc) < 8.0 && abs(n_rel) < 4.5) press_inst = max(press_inst, 0.85);
-      if (wet_now > 0 && s_loc > -8 && s_loc < 38) crowd = max(crowd, smooth(38, 6, s_loc));
-      n_near++;
     }
     overlap_any = (overlap_L || overlap_R);
     if (realistic) st.pressure = mix(st.pressure, press_inst, dt * (press_inst > st.pressure ? 1.2 : 0.4));
+
+    // FIA one defensive move (realistic mode: cover inside once on straight when challenged by same-class rival;
+    // NEVER move under braking, NEVER weave, NEVER block a faster class, always leave a car's width!)
+    if (realistic && !faster_class_behind && blocker_k < 0 && st.launch_timer > 8.0 && wet_now < 0.55 && inputs[slot].speed_limit < 0.1) {
+      f64 tx_d, ty_d, k_d_up, vp_d;
+      sample_race_line(rs + clamp(v * 2.4, 65.0, 210.0), st.seg, tx_d, ty_d, k_d_up, vp_d, cp);
+      if (st.defend_state == 0 && same_class_attack && !overlap_any && st.brk_prev < 0.05
+          && v > 25.0 && abs(kappa_now) < 0.006 && abs(k_d_up) > 0.005 && st.trait_courage > 0.22) {
+        f64 in_sgn = (k_d_up > 0.0) ? +1.0 : -1.0;
+        // Leave at least one car's width on the outside of the track for the attacker
+        f64 avail_in = (in_sgn > 0.0) ? max(0.0, passLimL - 0.30) : max(0.0, passLimR - 0.30);
+        f64 avail_out = (in_sgn > 0.0) ? passLimR : passLimL;
+        if (avail_in > 0.80 && (avail_in + avail_out) > my_wid + 1.0) {
+          f64 def_off = in_sgn * min(2.3, avail_in);
+          // Don't move directly across an attacker who already pulled fully alongside/past
+          if ((in_sgn * attacker_n_rel) < 1.2) {
+            st.defend_state = 1;
+            st.defend_side = def_off;
+            st.defend_timer = 4.2;
+          }
+        }
+      } else if (st.defend_state == 1) {
+        // Hold the one defensive line firmly; transition to cooldown once braking or cornering starts
+        if (st.brk_prev > 0.12 || abs(kappa_now) > 0.007 || !same_class_attack) {
+          st.defend_state = 2;
+          st.defend_timer = 2.5;
+        } else {
+          desired_side = clamp(st.defend_side, -passLimR, passLimL);
+        }
+      }
+    } else if (realistic && st.defend_state == 1 && (faster_class_behind || st.brk_prev > 0.12)) {
+      st.defend_state = 2;
+      st.defend_timer = 2.5;
+    }
 
     // Slight corner-speed prudence when running genuinely side-by-side into a high-g bend
     f64 ay_now_est = abs(kappa_now) * v * v;
@@ -1103,20 +1240,22 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
       // unless the car ahead is genuinely stalled or noticeably slower!
       bool in_launch = (st.launch_timer < 4.5 && abs(kappa_now) < 0.004);
       bool stalled_ahead = (st.launch_timer > 1.2 && bl.speed < 2.5 && v > bl.speed + 2.0);
+      f64 tx_up, ty_up, k_up, vp_up;
+      sample_race_line(rs + clamp(v * 1.6, 25.0, 110.0), st.seg, tx_up, ty_up, k_up, vp_up, cp);
       bool slow_obstacle = (!in_launch && (bl.speed < max(8.0, 0.55 * v) || closing > 7.5)) || stalled_ahead;
       bool want_pass = slow_obstacle
         || (in_launch ? (closing > 2.8 && bl.s_loc < 24.0 && v > 14.0)
                       : ((closing > 0.6 && bl.s_loc < 38.0) || (bl.s_loc < 20.0)));
 
-      // Slipstream behind a normal-speed racing car at 18..48 m on a straight
-      f64 tx_up, ty_up, k_up, vp_up;
-      sample_race_line(rs + clamp(v * 1.6, 25.0, 110.0), st.seg, tx_up, ty_up, k_up, vp_up, cp);
       // Do not initiate a new pass in a high-g corner (lateral demand > 48% of grip at current speed)
       f64 ay_demand = max(abs(kappa_now), abs(k_up)) * v * v;
       f64 ay_avail = cp.mu_lat * st.grip_est * (G_ACC + cp.k_df * v * v);
       bool high_g_corner = (!slow_obstacle && (ay_demand > 0.48 * ay_avail || abs(kappa_now) > 0.012 || abs(k_up) > 0.016) && bl.s_loc > 6.0);
       if (wet_now > 0.25 && !slow_obstacle && (closing < 1.8 || ay_demand > 0.27 * ay_avail)) want_pass = false;
-      if (!slow_obstacle && bl.s_loc > 18.0 && bl.s_loc < 48.0 && closing < 3.5 && ay_demand < 0.30 * ay_avail) {
+      f64 pull_dist = (realistic && wet_now < 0.25) ? mix(22.0, 17.0, st.trait_courage) : 18.0;
+      f64 tow_max = (realistic && wet_now < 0.25) ? 54.0 : 48.0;
+      bool can_tow = !realistic || wet_now > 0.25 || (v > 27.0 && bl.speed > 25.0);
+      if (!slow_obstacle && can_tow && bl.s_loc > pull_dist && bl.s_loc < tow_max && closing < 3.5 && ay_demand < 0.30 * ay_avail) {
         if (realistic && eng_hot > 0.15) {
           // Engine running hot in dirty air: pull laterally into clean air to cool radiators!
           f64 cool_L = bl.oc_n + bl.eff_w + 0.95;
@@ -1129,49 +1268,77 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
           desired_side = clamp(bl.oc_n, -passLimR, passLimL);
         }
       } else if (want_pass && !high_g_corner) {
-        if (slow_obstacle && bl.s_loc < 145.0) emergency_evade = true;
-        f64 pass_gap = bl.eff_w + (slow_obstacle ? 1.55 : 1.05);
-        f64 candL = bl.oc_n + pass_gap;
-        f64 candR = bl.oc_n - pass_gap;
-        f64 limL_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimL + kerbL + 0.70) : passLimL;
-        f64 limR_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimR + kerbR + 0.70) : passLimR;
-        bool okL = !overlap_L && (candL <= limL_use);
-        bool okR = !overlap_R && (candR >= -limR_use);
-
-        // Verify no third car blocks candL or candR
-        for (int k = 0; k < n_near; k++) {
-          if (k == blocker_k) continue;
-          const NearCar &nk = near[k];
-          if (nk.s_loc > -8.0 && nk.s_loc < bl.s_loc + 20.0) {
-            if (abs(nk.oc_n - candL) < nk.eff_w + 0.55) okL = false;
-            if (abs(nk.oc_n - candR) < nk.eff_w + 0.55) okR = false;
-          }
+        // Give up cleanly if we reach corner entry/braking without real overlap against a competitive-pace rival
+        bool give_up = false;
+        if (realistic && !slow_obstacle && bl.speed > 24.0) {
+          bool into_corner = (abs(kappa_now) > 0.009 || (st.brk_prev > 0.20 && abs(k_up) > 0.010));
+          if (into_corner && bl.s_loc > 0.5 * (my_len + bl.o_len) + 1.2 && closing < 2.5) give_up = true;
+          if (st.overtake_side != 0 && (st.overtake_side * kappa_now < -0.007) && bl.s_loc > 2.5 && closing < 0.2) give_up = true;
         }
+        if (give_up) {
+          st.overtake_side = 0;
+          st.overtake_timer = 0.0;
+        } else {
+          if (slow_obstacle && bl.s_loc < 145.0) emergency_evade = true;
+          f64 pass_gap = bl.eff_w + (slow_obstacle ? 1.55 : (realistic ? (0.82 + 0.35 * wet_now) : 1.05));
+          f64 candL = bl.oc_n + pass_gap;
+          f64 candR = bl.oc_n - pass_gap;
+          f64 limL_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimL + kerbL + 0.70) : passLimL;
+          f64 limR_use = (slow_obstacle && (!realistic || wet_now <= 0.25)) ? (passLimR + kerbR + 0.70) : passLimR;
+          bool okL = !overlap_L && (candL <= limL_use);
+          bool okR = !overlap_R && (candR >= -limR_use);
 
-        // Choose passing side with hysteresis
-        if (st.overtake_timer <= 0.0 || (st.overtake_side > 0 && !okL) || (st.overtake_side < 0 && !okR)) {
-          if (okL && okR) {
-            if (slow_obstacle) {
-              st.overtake_side = (limL_use - candL > candR + limR_use) ? +1 : -1;
-            } else if (abs(k_up) > 0.004) {
-              st.overtake_side = (k_up > 0.0) ? +1 : -1; // prefer inside of upcoming corner
-            } else {
-              st.overtake_side = (bl.n_rel <= 0.0) ? +1 : -1;
+          for (int k = 0; k < n_near; k++) {
+            if (k == blocker_k) continue;
+            const NearCar &nk = near[k];
+            if (nk.s_loc > -8.0 && nk.s_loc < bl.s_loc + 20.0) {
+              if (abs(nk.oc_n - candL) < nk.eff_w + 0.55) okL = false;
+              if (abs(nk.oc_n - candR) < nk.eff_w + 0.55) okR = false;
             }
-          } else if (okL) {
-            st.overtake_side = +1;
-          } else if (okR) {
-            st.overtake_side = -1;
-          } else {
-            st.overtake_side = 0;
           }
-          if (st.overtake_side != 0) st.overtake_timer = 1.6;
-        }
 
-        if (st.overtake_side > 0 && okL) desired_side = clamp(candL, -limR_use, limL_use);
-        else if (st.overtake_side < 0 && okR) desired_side = clamp(candR, -limR_use, limL_use);
+          if (st.overtake_timer <= 0.0 || (st.overtake_side > 0 && !okL) || (st.overtake_side < 0 && !okR)) {
+            if (okL && okR) {
+              if (slow_obstacle) {
+                st.overtake_side = (limL_use - candL > candR + limR_use) ? +1 : -1;
+              } else if (abs(k_up) > 0.004) {
+                st.overtake_side = (k_up > 0.0) ? +1 : -1; // prefer inside of upcoming corner
+              } else {
+                st.overtake_side = (bl.n_rel <= 0.0) ? +1 : -1;
+              }
+            } else if (okL) {
+              st.overtake_side = +1;
+            } else if (okR) {
+              st.overtake_side = -1;
+            } else {
+              st.overtake_side = 0;
+            }
+            if (st.overtake_side != 0) st.overtake_timer = 1.6;
+          }
+
+          if (st.overtake_side > 0 && okL) desired_side = clamp(candL, -limR_use, limL_use);
+          else if (st.overtake_side < 0 && okR) desired_side = clamp(candR, -limR_use, limL_use);
+
+          // Courageous late braking on the inside when alongside/close into a heavy corner
+          if (realistic && !slow_obstacle && st.overtake_side != 0 && (st.overtake_side * k_up > 0.006)
+              && bl.s_loc < 12.0 && wet_now < 0.35 && st.tyre_manage < 0.40 && st.brk_manage < 0.40) {
+            late_brake_duel = true;
+          }
+        }
       }
     } else {
+      // Hold committed passing lane until we draw alongside or clear the car we pulled out to pass
+      if (realistic && st.overtake_side != 0 && st.overtake_timer > 0.0) {
+        for (int k = 0; k < n_near; k++) {
+          const NearCar &nk = near[k];
+          if (nk.s_loc > -2.0 && nk.s_loc < 24.0 && abs(nk.n_rel) < nk.eff_w + 2.4) {
+            f64 hold_gap = nk.eff_w + 0.85 + 0.30 * wet_now;
+            f64 hold_side = clamp(nk.oc_n + st.overtake_side * hold_gap, -passLimR, passLimL);
+            if (st.overtake_side > 0) desired_side = max(desired_side, hold_side);
+            else                      desired_side = min(desired_side, hold_side);
+          }
+        }
+      }
       if (st.overtake_timer <= 0.0) st.overtake_side = 0;
     }
 
@@ -1196,11 +1363,13 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
 
     // Safe rejoin after off-road excursion or spin: stay near the road edge until fast oncoming traffic passes!
     if ((c.off_road >= 1.0 || (v < 15.0 && st.launch_timer > 6.0 && abs(ey) > 1.8)) && n_rivals > 0) {
-      bool fast_behind = false;
-      for (int j = 0; j < CARS; j++) {
-        if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
-        f64 ds = wrap_s(cars[j].line_s - c.line_s, L_trk);
-        if (ds < -1.0 && ds > -65.0 && cars[j].speed > v + 9.0) { fast_behind = true; break; }
+      bool fast_behind = fast_behind_rejoin;
+      if (!realistic) {
+        for (int j = 0; j < CARS; j++) {
+          if (j == slot || inputs[j].mode == 0 || cars[j].mass < 10.0) continue;
+          f64 ds = wrap_s(cars[j].line_s - c.line_s, L_trk);
+          if (ds < -1.0 && ds > -65.0 && cars[j].speed > v + 9.0) { fast_behind = true; break; }
+        }
       }
       if (fast_behind) {
         if (ey > 0.0) desired_side = max(desired_side, passLimL);
@@ -1406,6 +1575,7 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
   f64 az_now = G_ACC + k_df_live * v * v;
   f64 ls_now = clamp(1.0 - 0.195 * (1.0 - 0.7 * clamp(sim_weather.style, 0.0, 1.0)) * max(0.0, az_now / G_ACC - 1.05), 0.62, 1.0);
   f64 a_brk_eff = max(1.8, cp.mu_brk * ls_now * st.grip_est * st.brk_eff_est * brk_skill * az_now);
+  if (realistic && late_brake_duel) a_brk_eff *= (1.0 + mix(0.015, 0.055, st.trait_courage));
   if (realistic && st.gust_feel > 0.02) a_brk_eff *= (1.0 - 0.08 * st.gust_feel * smooth(35.0, 62.0, v));
   if (wet_now > 0) a_brk_eff *= 1 - 0.07 * smooth(0.0, 0.3, wet_now) - 0.08 * wet_now - (realistic ? 0.09 * wet_now * crowd : 0.0);
   f64 a_drag = cp.k_d * (1.0 - 0.35 * clamp(c.draught, 0.0, 1.0)) * aero_use * v * v + 0.017 * az_now + G_ACC * g_trk.p[st.seg].slope;
@@ -1473,6 +1643,10 @@ void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDr
     }
     if (eng_hot > 0.18 && (c.draught > 0.12 || eng_hot > 0.45)) {
       u_thr = min(u_thr, 1.0 - 0.38 * eng_hot);
+    }
+    if (yield_faster_class && u_thr > 0.5) {
+      // Polite slight throttle ease on a straight once a faster class pulls alongside
+      u_thr *= 0.93;
     }
   }
 
