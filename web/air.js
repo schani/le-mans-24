@@ -73,6 +73,7 @@ export class Air {
     for (const [name,vs,fs] of [['sky',SCREEN,VEIL], ['back',BACK_VS,STORM], ['env',SCREEN,cloudy(ENV_FS)], ['mirrorSky',SCREEN,cloudy(MIRROR_SKY_FS)]]) {
       this.dry[name] = s.p[name]; this.wet[name] = s.program(vs,fs,units);
     }
+    if (s.crowd) this.crowd = [s.crowd.p, s.crowd.wet()];
     this.arc = s.program(FORK, ARC); this.fall = s.program(FALL,WATER); this.lens = s.program(GLASS,LENS,{uSpray:0});
     this.spray = s.program(SPRAY, CLOUD, { uNoise: 28 }); this.noise = turbulence(s);
     this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); this.data = new Float32Array(4096 * 12);
@@ -83,7 +84,7 @@ export class Air {
     // per-draw uniforms until the first strike, but needs its samplers now.
     s.finishPrograms();
   }
-  start(wet) { Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
+  start(wet) { if (this.crowd) this.s.crowd.p=this.crowd[+wet]; Object.assign(this.s.p, wet ? this.wet : this.dry); this.s.skyAt = null; this.track = this.line = this.nearest = null; this.trails = []; this.time = null; this.travel=[0,0,0]; this.motion=[0,0,0]; this.age=this.wall=0; }
   light(light) {
     const s = this.s, { gl, wx:w } = s, b = w.strike;
     s.bind('uPicture',gl.TEXTURE_2D,this.noise);

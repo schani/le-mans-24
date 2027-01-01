@@ -60,10 +60,33 @@ const FS = F + `in vec2 vC; in vec3 vSun, vUp, vSide; flat in vec4 vHaze, vZ, vS
 void main() { vec3 at = vec3(vC, vZ.z); vec4 w = texture(uWhat, at, -0.6), f = texture(uFace, at, -0.3); float a = clamp((w.a - 0.5) / max(fwidth(w.a), 0.12) + 0.5, 0.0, 1.0), y = fract(vC.y * ${SIDES}.0); vec3 what = w.rgb / max(w.a, 0.02), m = f.xyz * 2.0 - 1.0; m = normalize(m); float hair = clamp(1.0 - what.x - what.y - what.z, 0.0, 1.0); vec3 n = vec3(vZ.y * m.x + vZ.x * m.z, m.y, -vZ.x * m.x + vZ.y * m.z);
   vec3 alb = vSkin.rgb * what.x + mix(vTop.rgb, vTop2.rgb, vTop2.w < 0.0 ? step(abs(abs(y - 0.535) - 0.03), 0.010) : step(0.5, fract(y * vTop2.w))) * what.y + vLow * what.z + (y < 0.12 ? vec3(0.05 + 0.45 * vZ.w) : vDark) * hair; float low = smoothstep(-0.05, 0.42, y) * 0.55 + 0.45, ao = f.a * low; alb *= vSkin.w;
   vec3 c = alb * (vSun * clamp(dot(n, uSun.xyz) * 0.85 + 0.15, 0.0, 1.0) * mix(1.0, low, 0.6) + mix(vSide, vUp, clamp(m.y * 0.7 + 0.2, 0.0, 1.0)) * ao); o = vec4(squeeze((c * vHaze.a + vHaze.rgb) * uMisc.x), a); }`;
+// The existing spectator quads have room above the head. Open a canopy
+// there, with the same lighting and haze as its owner, without another draw.
+const COATS = VS.replace('out vec2 vC;', 'out vec2 vC, vCanopy; flat out vec4 vCoat;').replace('vDark = build', `
+  float wet = smoothstep(0.10,0.21,uRain.x), pick = h1(s*87.2), hue = h1(s*148.3);
+  vec3 coat = hue<0.24 ? vec3(0.82,0.035,0.015) : hue<0.48 ? vec3(0.012,0.12,0.57) :
+    hue<0.68 ? vec3(0.95,0.63,0.018) : hue<0.82 ? vec3(0.62,0.66,0.72) : vec3(0.019,0.031,0.062);
+  if (!duty && pick<0.46) { vTop.rgb=mix(vTop.rgb,coat,wet); vTop2.rgb=mix(vTop2.rgb,coat,wet); }
+  vCoat=vec4(coat,duty ? 0.0 : wet*smoothstep(0.65,0.70,pick)*(1.0-smoothstep(95.0,170.0,length(base))));
+  vCanopy=vec2(float(gl_VertexID&1)*2.0-1.0,(p.y-base.y)*1.78/iA.w-(iB.z==1.0 ? 1.37 : 1.85));
+  vCanopy.y+=vCanopy.x*(own-0.5)*0.16;
+  vDark = build`);
+const RAIN = FS.replace('in vec2 vC;', 'in vec2 vC, vCanopy; flat in vec4 vCoat;').replace('o = vec4(squeeze', `
+  if (vCoat.w>0.0) {
+    vec2 q=vCanopy; float x=abs(q.x), rib=abs(fract(q.x*2.8+0.5)-0.5);
+    float top=0.33-0.15*x-0.14*x*x-0.034*rib;
+    float d=min(min(top-q.y,q.y+0.047*rib),0.96-x);
+    float stem=min(0.013-abs(q.x-0.15),min(q.y+0.54,0.0-q.y));
+    float aa=max(0.002,fwidth(q.y)), cover=smoothstep(-aa,aa,max(d,stem))*vCoat.w;
+    vec3 fabric=stem>d ? vec3(0.038) : vCoat.rgb*(0.76+0.55*q.y-0.26*rib)+0.024*(1.0-smoothstep(0.0,0.06,rib));
+    c=mix(c,fabric*(vUp+vSun*0.58)*vSkin.w,cover); a=max(a,cover);
+  }
+  o = vec4(squeeze`);
 const CAST_VS = F + INSIDE + `uniform mat4 uLight; uniform vec3 uTo; out vec3 vC; void main() { float own; vec2 c; float build; vec4 q = uLight * vec4(person(normalize(uTo.xz + 1e-4), iA.xyz - uEye.xyz, c, build, own), 1.0); vC = vec3(c, build); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`, CAST_FS = F + `in vec3 vC; uniform sampler2DArray uWhat; void main() { if (texture(uWhat, vC).a < 0.5) discard; }`; // (for shadows they are seen from the sun)
 const norm = Math.hypot, clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
 export class Crowd {
   constructor(s) { this.s = s; const { gl } = s, Y = s.style, U = { ...Y?.units, uWhat: 28, uFace: 29 }; this.p = s.program(Y?.person.vs ?? VS, Y?.person.fs ?? FS, U); this.shade = s.program(CAST_VS, CAST_FS, U); this.takeP = s.program(SCREEN, TAKE, {}); this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer(); gl.bindVertexArray(this.vao); for (let k = 0; k < 2; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.squares = []; }
+  wet() { return this.s.program(COATS, RAIN, { uWhat: 28, uFace: 29 }); }
   take() { const { s } = this, { gl } = s, T = gl.TEXTURE_2D_ARRAY, w = CW * POSES, h = CH * SIDES, p = this.takeP, make = (W, H, f, l) => { const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, l, f, W, H, BUILDS); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(T, k, v); return t; };
     // what holds a 1-hot material mask + alpha (RGBA4 suffices); face holds smooth capsule normals + AO (half size suffices)
     this.what = make(w, h, gl.RGBA4, 6); this.face = make(w >> 1, h >> 1, gl.RGBA8, 5); const big = gl.createFramebuffer(), mid = gl.createFramebuffer(), small = gl.createFramebuffer(), rb = (W, H) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, W, H); return r; }, parts = [rb(w * 2, h * 2), rb(w * 2, h * 2), rb(w, h)];
