@@ -68,6 +68,7 @@ struct SimTyreState {
 };
 
 void sim_tyre_fit(const SimTyre &, SimTyreState &, f64 temperature, int compound); // fit compound 1..4
+void sim_tyre_pair(const SimTyre &t, SimTyreState &st0, SimTyreState &st1, const SimWheelIn &in0, const SimWheelIn &in1, f64 h, SimWheelOut &out0, SimWheelOut &out1);
 
 // Internal barrier primitives exposed by ground.cpp to contact.cpp (read-only after sim_track)
 struct TrackFace {

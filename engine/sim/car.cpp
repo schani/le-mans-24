@@ -361,8 +361,9 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   f64 sin_steer[WHEELS];
   f64 mr_w[WHEELS], h_rc[WHEELS];
   f64 h_ground_rel[WHEELS];
+  SimWheelIn win_all[WHEELS];
 
-  // 2. Wheel poses -> sim_tyre()
+  // 2. Wheel poses -> sim_tyre_pair()
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     const AxleSpec &ax = s.axle[a];
@@ -409,16 +410,16 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     V3 left_local = {-sd_s * sg_c, sd_c * sg_c, sg_s};
     wheel_axis_local[i] = left_local;
 
-    SimWheelIn win;
-    win.hub = c.pos + r_hub_w;
-    win.vel = c.vel + cross(c.omega, r_hub_w) + out(m, v_susp_b);
-    win.axis = (sim_weather.style > 0.0) ? unit(out(m, left_local)) : out(m, left_local);
-    win.spin = c.spin[i];
-    win.turned = c.turned[i];
-    win.yaw_rate = om_b.z + (a == 0 ? c.steer_vel : 0.0);
-
-    sim_tyre(def.tyre[a], c.tyre[i], win, h, c.wout[i]);
-
+    win_all[i].hub = c.pos + r_hub_w;
+    win_all[i].vel = c.vel + cross(c.omega, r_hub_w) + out(m, v_susp_b);
+    win_all[i].axis = (sim_weather.style > 0.0) ? unit(out(m, left_local)) : out(m, left_local);
+    win_all[i].spin = c.spin[i];
+    win_all[i].turned = c.turned[i];
+    win_all[i].yaw_rate = om_b.z + (a == 0 ? c.steer_vel : 0.0);
+  }
+  sim_tyre_pair(def.tyre[0], c.tyre[0], c.tyre[1], win_all[0], win_all[1], h, c.wout[0], c.wout[1]);
+  sim_tyre_pair(def.tyre[1], c.tyre[2], c.tyre[3], win_all[2], win_all[3], h, c.wout[2], c.wout[3]);
+  for (int i = 0; i < WHEELS; i++) {
     // Ground height under wheel relative to car's zero (for aero ride heights)
     if (c.wout[i].touching) {
       V3 at_b = in(m, c.wout[i].at - c.pos) + c.cm;
