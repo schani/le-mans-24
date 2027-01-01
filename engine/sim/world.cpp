@@ -17,6 +17,7 @@ extern f64 sim_line_length() __attribute__((weak));
 extern void sim_driver_car(int slot) __attribute__((weak));
 extern void sim_driver_new(int slot, SimDriverState &) __attribute__((weak));
 extern void sim_driver(int slot, const SimCarState *, const SimInput *, SimDriverState &, SimInput &) __attribute__((weak));
+extern void sim_road_step(f64 dt) __attribute__((weak));
 
 const CarDef *car_def_at(int slot) {
   return (slot >= 0 && slot < CARS && defs[slot].loaded) ? &defs[slot] : nullptr;
@@ -26,6 +27,8 @@ SimCone *sim_world_cones(int *&count_ptr) {
   count_ptr = &world.cone_n;
   return world.cones;
 }
+
+SimRoadState *sim_world_road() { return &world.road; }
 
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
   if (world.event_n >= MAX_EVENTS) return;
@@ -92,6 +95,7 @@ OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres) {
   const CarDef &def = defs[slot];
   if (fuel >= 0.0) {
     c.fuel = clamp(fuel, 0.0, def.spec.fuel_cap);
+    c.slosh_x = c.slosh_y = c.slosh_vx = c.slosh_vy = 0.0;
     car_mass_update(def.spec, c, true);
   }
   if (tyres > 0) {
@@ -126,6 +130,8 @@ OUTSIDE(void, sim_step)() {
     if (mode == 0) continue;
     c.hit = 0;
     c.scrape = 0;
+    c.eng_heat_w = c.eng_heat_o = 0;
+    c.clutch_work = 0;
     for (int w = 0; w < WHEELS; w++) c.brake_work[w] = 0;
     if (mode == 2) {
       Q q = unit(world.poses[i].q);
@@ -161,7 +167,7 @@ OUTSIDE(void, sim_step)() {
     drive_controls(defs[i].spec, c, world.inputs[i], STEP);
   }
 
-  car_wake(defs, world.car, world.inputs);
+  car_wake(defs, world.car, world.inputs, world.step_count);
 
   // 2. Inner steps (default 8 -> 960 Hz)
   SimBody bodies[CARS];
@@ -216,6 +222,7 @@ OUTSIDE(void, sim_step)() {
       for (int w = 0; w < WHEELS; w++) {
         sim_tyre_slow(defs[i].tyre[w >> 1], c.tyre[w], spd, c.brake_temp[w]);
       }
+      car_slow(defs[i].spec, c, STEP);
       drive_slow(defs[i].spec, c, STEP);
     }
 
@@ -237,5 +244,6 @@ OUTSIDE(void, sim_step)() {
 
     car_export(defs[i], c, world.inputs[i], world.out_cars[i]);
   }
+  if (sim_road_step) sim_road_step(STEP);
   world.step_count++;
 }

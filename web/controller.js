@@ -100,5 +100,7 @@ export class Controllers {
     const ms = Math.min(5000, (stop + 1) * 250), o = { startDelay: 0, duration: ms, strongMagnitude: power * (1 - f / 2), weakMagnitude: power * (0.35 + 0.65 * f) }; this.shaking = true; // the heavy motor is the slow one
     if (m?.playEffect) m.playEffect('dual-rumble', o).catch(() => {}); else g?.hapticActuators?.[0]?.pulse?.(power, ms);
   }
+  // both motors by themselves, 0 to 1, for the next moment (touch.js sends the next order before this one ends)
+  feel(strong, weak) { const g = this.current(), m = g?.vibrationActuator; if (!strong && !weak) return this.still(); this.shaking = true; if (m?.playEffect) m.playEffect('dual-rumble', { startDelay: 0, duration: 160, strongMagnitude: strong, weakMagnitude: weak }).catch(() => {}); else g?.hapticActuators?.[0]?.pulse?.(Math.max(strong, weak), 160); }
   still() { if (!this.shaking) return; this.shaking = false; for (const g of this.pads()) { const m = g.vibrationActuator; if (m?.reset) m.reset().catch?.(() => {}); else m?.playEffect?.('dual-rumble', { duration: 1, strongMagnitude: 0, weakMagnitude: 0 }).catch(() => {}); } }
 }

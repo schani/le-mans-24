@@ -526,6 +526,228 @@ async function measureSkidpad(vKmh, withAero) {
     `1 car=${ms1.toFixed(4)} ms/step (<0.10), 24 cars=${ms24.toFixed(3)} ms/step (<1.50)`);
 }
 
+// 17. Moving air: crosswind gusts, leeward drift and air_speed / air_side telemetry
+{
+  const sim = await fresh(8);
+  sim.weather.wind_y = -7.0;
+  sim.weather.gust = 0.8;
+  sim.car(0, porscheTxt, 'porsche64', { trim: 0.0, fuel: 25 });
+  sim.place(0, 0, 0, 0, 0, 250 / 3.6);
+  const inp = sim.inputs[0];
+  inp.auto_gear = 1; inp.auto_clutch = 1; inp.throttle = 0.85;
+  let minSide = 1e9, maxSide = -1e9;
+  for (let i = 0; i < 360; i++) {
+    sim.step();
+    const s = sim.cars[0].air_side;
+    if (s < minSide) minSide = s;
+    if (s > maxSide) maxSide = s;
+  }
+  const c = sim.cars[0];
+  check('17. Wind, gusts & air telemetry', maxSide - minSide > 1.5 && c.pos[1] < -0.8 && c.air_speed > 55,
+    `air_side=${minSide.toFixed(2)}..${maxSide.toFixed(2)} m/s, driftY=${c.pos[1].toFixed(2)} m, air_speed=${c.air_speed.toFixed(1)} m/s`);
+}
+
+// 18. Passing wave at 300 km/h (Noger bow wave outward + Venturi suction inward)
+{
+  const toyotaTxt = await loadText('CARS/VEHICLEPHYSICS/TOYOTA3.TXT');
+  const sim = await fresh(8);
+  sim.car(0, toyotaTxt, 'toyota3', { trim: 0.0, fuel: 25 });
+  sim.car(1, toyotaTxt, 'toyota3', { trim: 0.0, fuel: 25 });
+  sim.place(0, -10.0, 2.5, 0, 0, 305 / 3.6);
+  sim.place(1, 0.0, 0.0, 0, 0, 285 / 3.6);
+  sim.inputs[0].mode = 1; sim.inputs[0].auto_gear = 1; sim.inputs[0].auto_clutch = 1; sim.inputs[0].throttle = 0.9;
+  sim.inputs[1].mode = 2;
+  let ayMin = 1e9, ayMax = -1e9;
+  for (let i = 0; i < 240; i++) {
+    const t = i / 120;
+    sim.poses[1].pos.set([(285 / 3.6) * t, 0, 0]);
+    sim.poses[1].q.set([1, 0, 0, 0]);
+    sim.poses[1].vel.set([285 / 3.6, 0, 0]);
+    sim.poses[1].omega.set([0, 0, 0]);
+    sim.step();
+    if (i > 12) {
+      const ay = sim.cars[0].accel[1];
+      if (ay < ayMin) ayMin = ay;
+      if (ay > ayMax) ayMax = ay;
+    }
+  }
+  check('18. Passing bow-wave & suction', ayMax > 0.30 && ayMin < -0.35 && finiteCar(sim.cars[0]),
+    `ay_out=+${ayMax.toFixed(2)} m/s2, ay_in=${ayMin.toFixed(2)} m/s2`);
+}
+
+// 19. Prototype ground-effect floor stall & mild bounded porpoising (Peugeot 905 @ 300 km/h)
+{
+  const p905Txt = await loadText('CARS/VEHICLEPHYSICS/PEUGEOT.TXT');
+  const sim = await fresh(8);
+  sim.car(0, p905Txt, 'peugeot905', { trim: 1.0, fuel: 25 });
+  sim.place(0, 0, 0, 0, 0, 300 / 3.6);
+  const inp = sim.inputs[0];
+  inp.auto_gear = 1; inp.auto_clutch = 1; inp.throttle = 1.0;
+  let hfMin = 1e9, hfMax = -1e9, dfMin = 1e9, dfMax = -1e9;
+  for (let i = 0; i < 420; i++) {
+    sim.step();
+    if (i >= 180) {
+      const c = sim.cars[0];
+      hfMin = Math.min(hfMin, c.height_front * 1000);
+      hfMax = Math.max(hfMax, c.height_front * 1000);
+      const df = (c.downforce_front + c.downforce_rear) / 1000;
+      dfMin = Math.min(dfMin, df);
+      dfMax = Math.max(dfMax, df);
+    }
+  }
+  check('19. Prototype floor stall', finiteCar(sim.cars[0]) && (hfMax - hfMin) > 2.0 && hfMin > 8.0 && (dfMax - dfMin) > 1.5,
+    `hf=${hfMin.toFixed(1)}..${hfMax.toFixed(1)} mm, DF=${dfMin.toFixed(2)}..${dfMax.toFixed(2)} kN`);
+}
+
+// 20. Baffled fuel slosh (half tank swings CG laterally in chicane; empty tank stays zero)
+{
+  const runSlosh = async fuel => {
+    const sim = await fresh(8);
+    sim.weather.fuel_use = 0;
+    sim.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel });
+    sim.place(0, 0, 0, 0, 0, 120 / 3.6);
+    const inp = sim.inputs[0];
+    inp.auto_gear = 1; inp.auto_clutch = 1; inp.throttle = 0.5;
+    let yMin = 1e9, yMax = -1e9;
+    for (let i = 0; i < 360; i++) {
+      inp.steer = 0.22 * Math.sin(2 * Math.PI * 0.85 * (i / 120));
+      sim.step();
+      const cy = sim.cars[0].mass_centre[1] * 1000;
+      if (cy < yMin) yMin = cy;
+      if (cy > yMax) yMax = cy;
+    }
+    return { yMin, yMax };
+  };
+  const half = await runSlosh(37.5);
+  const empty = await runSlosh(0);
+  check('20. Baffled fuel-cell slosh', (half.yMax - half.yMin) > 1.5 && Math.abs(empty.yMax - empty.yMin) < 0.01,
+    `half cm.y=${half.yMin.toFixed(2)}..+${half.yMax.toFixed(2)} mm, empty=${(empty.yMax - empty.yMin).toFixed(3)} mm`);
+}
+
+// 21. Engine water/oil thermals in wake + air density/temp (NA Viper vs choked turbo Porsche)
+{
+  const viperTxt = await loadText('CARS/VEHICLEPHYSICS/VIPER.TXT');
+  const draftTemp = async (draft, air) => {
+    const sim = await fresh(8);
+    sim.weather.air = air;
+    sim.car(0, porscheTxt, 'porsche64', { trim: 0.0, fuel: 40 });
+    sim.place(0, 0, 0, 0, 0, 260 / 3.6);
+    sim.inputs[0].auto_gear = 1; sim.inputs[0].auto_clutch = 1; sim.inputs[0].throttle = 1;
+    if (draft) {
+      sim.car(1, porscheTxt, 'porsche64', { trim: 0.0, fuel: 40 });
+      sim.place(1, 10, 0, 0, 0, 260 / 3.6);
+      sim.inputs[1].mode = 2;
+    }
+    for (let i = 0; i < 35 * 120; i++) {
+      if (draft) {
+        const c0 = sim.cars[0];
+        sim.poses[1].pos.set([c0.pos[0] + 10, c0.pos[1], 0]);
+        sim.poses[1].q.set([1, 0, 0, 0]);
+        sim.poses[1].vel.set([c0.vel[0], c0.vel[1], 0]);
+        sim.poses[1].omega.set([0, 0, 0]);
+      }
+      sim.step();
+    }
+    return { w: sim.cars[0].water, o: sim.cars[0].oil };
+  };
+  const clean = await draftTemp(false, 22);
+  const hot = await draftTemp(true, 30);
+
+  const peakKw = async (txt, name, air, dens) => {
+    const sim = await fresh(8);
+    sim.weather.air = air; sim.weather.density = dens;
+    sim.car(0, txt, name, { trim: 0.0, fuel: 25 });
+    sim.place(0, 0, 0, 0, 0, 140 / 3.6);
+    sim.inputs[0].auto_gear = 1; sim.inputs[0].auto_clutch = 1; sim.inputs[0].throttle = 1;
+    let kw = 0;
+    for (let i = 0; i < 8 * 120; i++) {
+      sim.step();
+      const c = sim.cars[0];
+      const p = c.torque * c.rpm * Math.PI / 30000;
+      if (p > kw) kw = p;
+    }
+    return kw;
+  };
+  const pCold = await peakKw(porscheTxt, 'porsche64', 8, 1.25);
+  const pHot  = await peakKw(porscheTxt, 'porsche64', 32, 1.14);
+  const vCold = await peakKw(viperTxt, 'viper51', 8, 1.25);
+  const vHot  = await peakKw(viperTxt, 'viper51', 32, 1.14);
+  const pDrop = (pCold - pHot) / pCold * 100;
+  const vDrop = (vCold - vHot) / vCold * 100;
+  check('21. Engine heat & air density', clean.w < 96 && hot.w > clean.w + 10 && hot.o > 118 && vDrop > pDrop + 1.5 && pDrop > 5,
+    `clean=${clean.w.toFixed(1)}/${clean.o.toFixed(1)}C, draft30=${hot.w.toFixed(1)}/${hot.o.toFixed(1)}C; airSwing NA=-${vDrop.toFixed(1)}% vs TT=-${pDrop.toFixed(1)}%`);
+}
+
+// 22. Clutch heat & 3-node brake fade, balance migration and recovery
+{
+  const sim = await fresh(8);
+  sim.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+  sim.place(0, 0, 0, 0, 0, 0);
+  const inp = sim.inputs[0];
+  inp.auto_gear = 0; inp.auto_clutch = 0; inp.gear = 1;
+  // Rev engine then slip clutch against brakes for 2 s, then cool
+  for (let i = 0; i < 60; i++) { inp.throttle = 1; inp.clutch = 1; inp.brake = 1; sim.step(); }
+  for (let i = 0; i < 240; i++) { inp.throttle = 1; inp.clutch = 0.55; inp.brake = 1; sim.step(); }
+  const clPeak = sim.cars[0].clutch_heat;
+  for (let i = 0; i < 240; i++) { inp.throttle = 0; inp.clutch = 1; inp.brake = 1; sim.step(); }
+  const clCool = sim.cars[0].clutch_heat;
+
+  // Repeated 260->70 km/h hard stops in warm ambient -> front fades faster at braking end, balance shifts rearward, then recovers
+  const simB = await fresh(8);
+  simB.weather.air = 30;
+  simB.car(0, porscheTxt, 'porsche64', { trim: 1.0, fuel: 25 });
+  simB.place(0, 0, 0, 0, 0, 260 / 3.6);
+  const inB = simB.inputs[0];
+  inB.auto_gear = 1; inB.auto_clutch = 1; inB.abs = 0; inB.tc = 1;
+  let trqWarm = 0, balWarm = 0, trqHot = 0, balHot = 0;
+  for (let s = 1; s <= 7; s++) {
+    inB.throttle = 0; inB.brake = 0.90; inB.abs = 0.8;
+    for (let i = 0; i < 420 && simB.cars[0].speed > 70 / 3.6; i++) simB.step();
+    // Sample un-ABS'd 30% brake torque right at end of braking zone (warm baseline on stop 1, faded on stop 7)
+    inB.brake = 0.30; inB.abs = 0;
+    for (let i = 0; i < 12; i++) simB.step();
+    const tf = simB.cars[0].wheel[0].brake_torque, tr = simB.cars[0].wheel[2].brake_torque;
+    if (s === 1) { trqWarm = tf; balWarm = tf / (tf + tr) * 100; }
+    if (s === 7) { trqHot = tf; balHot = tf / (tf + tr) * 100; }
+    if (s < 7) {
+      inB.brake = 0; inB.throttle = 1.0;
+      for (let i = 0; i < 1800 && simB.cars[0].speed < 260 / 3.6; i++) simB.step();
+    }
+  }
+  // Cool at ~180 km/h for 30 s
+  inB.brake = 0; inB.abs = 0;
+  for (let i = 0; i < 30 * 120; i++) {
+    inB.throttle = simB.cars[0].speed < 180 / 3.6 ? 0.65 : 0.30;
+    simB.step();
+  }
+  inB.throttle = 0; inB.brake = 0.30;
+  for (let i = 0; i < 12; i++) simB.step();
+  const trqRec = simB.cars[0].wheel[0].brake_torque;
+  const fadePct = (trqWarm - trqHot) / trqWarm * 100;
+  check('22. Clutch heat & brake fade', clPeak > 0.35 && clCool < clPeak && fadePct > 6 && (balWarm - balHot) > 1.5 && trqRec > trqWarm * 0.95,
+    `clutch=${clPeak.toFixed(2)}->${clCool.toFixed(2)}, brkFade=-${fadePct.toFixed(1)}%, bal=${balWarm.toFixed(1)}%->${balHot.toFixed(1)}%, rec=${(trqRec / trqWarm * 100).toFixed(0)}%`);
+}
+
+// 23. Published 46-car calibration spot checks (R8C, Sauber C9, Peugeot 905, GT-One 98 vs 99)
+{
+  const vmaxLm = async (physPath, model) => {
+    const sim = await fresh(8);
+    sim.car(0, await loadText(physPath), model, { trim: 0.0, fuel: 25 });
+    sim.place(0, 0, 0, 0, 0, 60);
+    const inp = sim.inputs[0];
+    inp.auto_gear = 1; inp.auto_clutch = 1; inp.tc = 1; inp.throttle = 1;
+    for (let i = 0; i < 32 * 120; i++) sim.step();
+    return sim.cars[0].speed * 3.6;
+  };
+  const r8c = await vmaxLm('CARS/VEHICLEPHYSICS/AUDICP.TXT', 'audi9');
+  const c9  = await vmaxLm('CARS/VEHICLEPHYSICS/SAUBER.TXT', 'sauberc9');
+  const p905 = await vmaxLm('CARS/VEHICLEPHYSICS/PEUGEOT.TXT', 'peugeot905');
+  const gt98 = await vmaxLm('CARS/VEHICLEPHYSICS/TOYOTA.TXT', 'toyota28');
+  const gt99 = await vmaxLm('CARS/VEHICLEPHYSICS/TOYOTA3.TXT', 'toyota3');
+  check('23. 46-car LM speed calibration', r8c >= 344 && r8c <= 355 && c9 >= 394 && c9 <= 405 && p905 >= 344 && p905 <= 355 && gt99 - gt98 > 12,
+    `R8C=${r8c.toFixed(1)}, C9=${c9.toFixed(1)}, 905=${p905.toFixed(1)}, GT-One 98/99=${gt98.toFixed(1)}/${gt99.toFixed(1)} km/h`);
+}
+
 if (fails > 0) {
   console.log(`\n${fails} check(s) FAILED.`);
   process.exit(1);

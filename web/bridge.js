@@ -2,6 +2,7 @@
 // Nothing here runs when the original simulation is chosen.
 import { roadWeather } from './weather.js';
 import { Climate } from './climate.js';
+import { Touch } from './touch.js';
 import { HEAP } from './engine.js';
 
 export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
@@ -371,6 +372,7 @@ export class Bridge {
     const wet = this.rain ? sim.weather.wet : readWetness(e);
     sim.weather.wet = wet; sim.weather.style = ini.arcade ? 1 : 0; // (the cars are built accordingly)
     this.climate = ini.arcade || !ini.trackModel ? null : new Climate(ini.trackModel, ini.seconds, ini.day, this.rain); this.climate?.update(0, sim.weather);
+    this.touch = ini.arcade ? null : new Touch(); // (arcade: the original's own orders to the pad)
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
 
     // Place trackside cones from lmCollidablesManager (parsed from disc *_WITCHESHATS.VTXT)
@@ -730,6 +732,7 @@ export class Bridge {
 
     sim.step();
     this.tick++;
+    if (this.touch && pCar) if (this.inReplay) this.touch.still(); else this.touch.step(pCar);
 
     // Collect collision events for rumble, damage & crash audio on next 30 Hz engine step
     const nEv = sim.eventCount();

@@ -59,6 +59,10 @@ struct LineCell {
   int start, count;
 };
 
+struct RoadMeta {
+  float left, right, curve, bank, lx, ly;
+};
+
 struct Track {
   bool loaded;
   int n_edges, n_faces, n_areas, n_surfaces, n_normals, n_patches;
@@ -79,11 +83,18 @@ struct Track {
   f64 lmin_x, lmin_y, linv;
   LineCell *line_grid;
   int *line_indices;
+  RoadMeta *road_meta;                  // ROAD_S stations of precomputed widths/curvature/bank/left-vec
 };
 
 static Track g_track;
 static SimGround g_ask_ground;
+static SimRoad g_ask_road;
 static SimLine g_ask_line;
+static SimRoadState g_road_fallback;
+
+static inline SimRoadState *road_buf() {
+  return sim_world_road ? sim_world_road() : &g_road_fallback;
+}
 
 // Surface physics properties (indexed by SimSurface enum)
 // wet_drop is the macro-texture wet-asphalt baseline drop (for well-drained rubber);
@@ -707,7 +718,111 @@ static bool load_raceline(Track &t, const char *buf, int len) {
     LineCell &c = t.line_grid[cy * t.lgx + cx];
     t.line_indices[c.start + c.count++] = i;
   }
+
+  // Precompute ROAD_S station metadata for O(1) living-road lattice indexing
+  t.road_meta = (RoadMeta *)sim_take((size_t)ROAD_S * sizeof(RoadMeta));
+  int cur = 0;
+  for (int is = 0; is < ROAD_S; is++) {
+    const f64 s = ((f64)is + 0.5) * (t.lap_length / ROAD_S);
+    while (cur + 1 < total && t.line[cur + 1].s <= s) cur++;
+    const LineSample &a = t.line[cur];
+    const LineSample &b = t.line[(cur + 1) % total];
+    const f64 u = clamp((s - a.s) / a.seg_len, 0.0, 1.0);
+    f64 tx = mix(a.tx, b.tx, u), ty = mix(a.ty, b.ty, u);
+    const f64 tl = max(1e-9, sqrt(tx * tx + ty * ty));
+    tx /= tl; ty /= tl;
+    RoadMeta &rm = t.road_meta[is];
+    rm.left  = (float)clamp(mix(a.left,  b.left,  u), 4.5, 12.0);
+    rm.right = (float)clamp(mix(a.right, b.right, u), 4.5, 12.0);
+    rm.curve = (float)mix(a.curve, b.curve, u);
+    rm.bank  = (float)mix(a.bank,  b.bank,  u);
+    rm.lx    = (float)(-ty);
+    rm.ly    = (float)(tx);
+  }
   return true;
+}
+
+static bool road_ensure_init(const Track &t, SimRoadState &rs) {
+  if (!t.n_line || !t.road_meta || t.lap_length <= 0.0) return false;
+  const f64 r0_cfg = clamp(sim_weather.rubber, 0.0, 1.0);
+  if (rs.init_done && (rs.steps > 0 || (rs.init_rubber == r0_cfg && rs.lap_length == t.lap_length))) return true;
+  const int keep_id = rs.next_car_id, keep_fw = rs.fit_wheel;
+  __builtin_memset(&rs, 0, sizeof(rs));
+  rs.next_car_id = keep_id;
+  rs.fit_wheel = keep_fw;
+  rs.init_done = 1;
+  rs.init_rubber = r0_cfg;
+  rs.lap_length = t.lap_length;
+  for (int is = 0; is < ROAD_S; is++) {
+    const RoadMeta &rm = t.road_meta[is];
+    const f64 rspan = rm.right, lspan = rm.left, span = rspan + lspan;
+    for (int iw = 0; iw < ROAD_W; iw++) {
+      const f64 side = ((f64)iw + 0.5) / ROAD_W * span - rspan;
+      const f64 d = abs(side);
+      // At rubber=0.5, r0 = 0.5*exp(-(d/1.6)^2) matches the baseline fixed groove exactly
+      const f64 rb = clamp(r0_cfg * exp(-sq(d / 1.6)), 0.0, 1.0);
+      f64 mb = 0.0;
+      if (d > 2.6) {
+        const f64 outside = (side * rm.curve < 0.0 && abs(rm.curve) > 0.004) ? 1.8 : 0.7;
+        mb = clamp(r0_cfg * 0.42 * min(1.0, (d - 2.6) / 3.5) * outside, 0.0, 0.85);
+      }
+      f64 dt = 0.0;
+      if (d > 3.0) dt = clamp((1.0 - 0.6 * r0_cfg) * 0.14 * min(1.0, (d - 3.0) / 3.5), 0.0, 0.35);
+      rs.rubber[is][iw] = (float)rb;
+      rs.marbles[is][iw] = (float)mb;
+      rs.dirt[is][iw] = (float)dt;
+    }
+  }
+  return true;
+}
+
+static f64 road_grip_from_state(f64 rb, f64 mb, f64 dt, f64 td) {
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+  // At rb=0.5, mb=0, dt=0, road=32 C -> mult = 1 + 0.035 - 0.090*wet (identical to baseline groove)
+  const f64 r_eff = (0.070 - 0.180 * wet) * rb;
+  const f64 m_eff = -0.24 * mb;
+  const f64 d_eff = -0.22 * dt;
+  // Direct asphalt bitumen temperature factor (neutral 16..42 C so wet feel tests at 18..32 C stay untouched)
+  const f64 T_loc = sim_weather.road + td;
+  const f64 t_cold = T_loc < 16.0 ? -0.025 * smooth(16.0, 6.0, T_loc) : 0.0;
+  const f64 t_hot  = T_loc > 42.0 ? -0.035 * smooth(42.0, 56.0, T_loc) : 0.0;
+  return clamp(1.0 + r_eff + m_eff + d_eff + t_cold + t_hot, 0.52, 1.12);
+}
+
+static void road_sample(const Track &t, const SimRoadState &rs, f64 s, f64 side, RoadSample &out) {
+  const f64 fs = s * (ROAD_S / t.lap_length) - 0.5;
+  const f64 fls = floor(fs);
+  const int i0 = ((int)fls) & (ROAD_S - 1);
+  const int i1 = (i0 + 1) & (ROAD_S - 1);
+  const f64 ts = fs - fls;
+  const RoadMeta &rm = t.road_meta[i0];
+  const f64 fw = (side + rm.right) / (rm.left + rm.right) * ROAD_W - 0.5;
+  const int j0 = clamp((int)floor(fw), 0, ROAD_W - 1);
+  const int j1 = min(j0 + 1, ROAD_W - 1);
+  const f64 tw = clamp(fw - floor(fw), 0.0, 1.0);
+  auto bilerp = [&](const float arr[ROAD_S][ROAD_W]) {
+    const f64 a = mix((f64)arr[i0][j0], (f64)arr[i0][j1], tw);
+    const f64 b = mix((f64)arr[i1][j0], (f64)arr[i1][j1], tw);
+    return mix(a, b, ts);
+  };
+  const f64 rb = bilerp(rs.rubber);
+  const f64 mb = bilerp(rs.marbles);
+  const f64 dt = bilerp(rs.dirt);
+  const f64 wc = bilerp(rs.water_clear);
+  const f64 td = bilerp(rs.temp_delta);
+  out.valid = 1;
+  out.si = ((int)floor(s * (ROAD_S / t.lap_length))) & (ROAD_S - 1);
+  out.i0 = i0;
+  out.wi = clamp((int)floor((side + rm.right) / (rm.left + rm.right) * ROAD_W), 0, ROAD_W - 1);
+  out.rubber = rb;
+  out.marbles = mb;
+  out.dirt = dt;
+  out.water_clear = wc;
+  out.temp_delta = td;
+  out.off = abs(side);
+  out.lx = rm.lx;
+  out.ly = rm.ly;
+  out.grip_mult = road_grip_from_state(rb, mb, dt, td);
 }
 
 } // namespace
@@ -718,6 +833,13 @@ OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int
   init_iso_waves();
   g_track = {};
   sim_cones_reset();
+  {
+    SimRoadState *rs = road_buf();
+    const int keep_id = rs->next_car_id, keep_fw = rs->fit_wheel;
+    __builtin_memset(rs, 0, sizeof(SimRoadState));
+    rs->next_car_id = keep_id;
+    rs->fit_wheel = keep_fw;
+  }
   if (!collision || length <= 0) { if (sim_driver_track) sim_driver_track(); return 1; } // clean flat-ground mode
 
   Reader r{(const uint8_t *)collision, length, 0};
@@ -932,21 +1054,29 @@ bool sim_ground(f64 x, f64 y, f64 z, int &area, bool fine, SimGround &out) {
   f64 u, v;
   if (!query_hm_raw(g_track, x, y, z, area, fine, out, u, v)) return false;
 
-  // Rubbered-in racing groove (+3.5% on line) and off-line dust/marbles (-4% to -9%) on dry asphalt
+  // Rubbered-in racing groove and off-line marbles/dirt on road asphalt
   if ((int)out.surface == ROAD && g_track.n_line > 0) {
     int seg = -1;
     SimLine sl;
     if (sim_line(x, y, out.z, seg, sl)) {
-      const f64 d = abs(sl.side);
-      const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-      // In wet conditions the rubbered groove loses its advantage and becomes slicker than off-line
-      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
-      f64 dust = 0;
-      if (d > 3.2) {
-        const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
-        dust = -min(0.09, 0.015 * (d - 3.2) * outside);
+      if (sim_weather.style == 0.0) {
+        SimRoadState *rs = road_buf();
+        if (road_ensure_init(g_track, *rs)) {
+          RoadSample smp;
+          road_sample(g_track, *rs, sl.s, sl.side, smp);
+          out.grip *= smp.grip_mult;
+        }
+      } else {
+        const f64 d = abs(sl.side);
+        const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+        const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
+        f64 dust = 0;
+        if (d > 3.2) {
+          const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
+          dust = -min(0.09, 0.015 * (d - 3.2) * outside);
+        }
+        out.grip *= (1.0 + groove + dust);
       }
-      out.grip *= (1.0 + groove + dust);
     }
   }
   return true;
@@ -968,7 +1098,7 @@ bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal) {
 
 // Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams,
 // and takes a single-triangle fast path when all 4 cams lie cleanly inside one smooth road triangle.
-int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off) {
+int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off, RoadSample *road_io, bool refresh_road) {
   init_iso_waves();
   const f64 ox[4] = { a_s,  a_s, -a_s, -a_s};
   const f64 oy[4] = { b_s, -b_s,  b_s, -b_s};
@@ -981,6 +1111,7 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
       area[i] = 0;
       out[i] = {1.0, 0.0, {0.0, 0.0, 1.0}, grip, 0.0, (f64)ROAD};
     }
+    if (road_io && refresh_road) *road_io = {0, 0, 0, 0, 1.0, 0, 0, 0, 0, 0, 4.0, 0, 1};
     return 4;
   }
 
@@ -1059,25 +1190,293 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
     }
   }
 
-  // Apply racing-line groove / marbles once per wheel using remembered line_seg
+  // Apply living-road lattice (style=0, refreshed once per 1/120 s step) or fixed Arcade groove (style>0)
   if (has_road && g_track.n_line > 0) {
-    f64 lu = 0, side = 0;
-    if (sim_line_proj(hub.x, hub.y, z_ref, line_seg, lu, side)) {
-      const f64 d = off = abs(side);
-      const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
-      f64 dust = 0;
-      if (d > 3.2) {
-        const f64 curve = mix(g_track.line[line_seg].curve, g_track.line[(line_seg + 1) % g_track.n_line].curve, lu);
-        const f64 outside = (side * curve < 0.0 && abs(curve) > 0.004) ? 1.8 : 1.0;
-        dust = -min(0.09, 0.015 * (d - 3.2) * outside);
+    if (sim_weather.style == 0.0 && road_io) {
+      if (refresh_road) {
+        f64 lu = 0, side = 0;
+        SimRoadState *rs = road_buf();
+        if (sim_line_proj(hub.x, hub.y, z_ref, line_seg, lu, side) && road_ensure_init(g_track, *rs)) {
+          const f64 s = g_track.line[line_seg].s + g_track.line[line_seg].seg_len * lu;
+          road_sample(g_track, *rs, s, side, *road_io);
+          off = road_io->off;
+        } else {
+          *road_io = {0, 0, 0, 0, 1.0, 0, 0, 0, 0, 0, 4.0, 0, 1};
+        }
+      } else {
+        off = road_io->off;
       }
-      const f64 mult = 1.0 + groove + dust;
-      for (int i = 0; i < 4; i++) {
-        if (out[i].found > 0.5 && (int)out[i].surface == ROAD) out[i].grip *= mult;
+      if (road_io->valid) {
+        const f64 mult = road_io->grip_mult;
+        for (int i = 0; i < 4; i++) {
+          if (out[i].found > 0.5 && (int)out[i].surface == ROAD) out[i].grip *= mult;
+        }
+      }
+    } else {
+      f64 lu = 0, side = 0;
+      if (sim_line_proj(hub.x, hub.y, z_ref, line_seg, lu, side)) {
+        const f64 d = off = abs(side);
+        const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
+        f64 dust = 0;
+        if (d > 3.2) {
+          const f64 curve = mix(g_track.line[line_seg].curve, g_track.line[(line_seg + 1) % g_track.n_line].curve, lu);
+          const f64 outside = (side * curve < 0.0 && abs(curve) > 0.004) ? 1.8 : 1.0;
+          dust = -min(0.09, 0.015 * (d - 3.2) * outside);
+        }
+        const f64 mult = 1.0 + groove + dust;
+        for (int i = 0; i < 4; i++) {
+          if (out[i].found > 0.5 && (int)out[i].surface == ROAD) out[i].grip *= mult;
+        }
+      }
+    }
+  } else if (road_io && refresh_road) {
+    // Still track road cell when briefly on paint/kerb so water/temp stay coherent
+    road_io->valid = 0;
+    road_io->grip_mult = 1.0;
+    road_io->marbles = 0.0;
+    road_io->dirt = 0.0;
+    road_io->water_clear = 0.0;
+    road_io->temp_delta = 0.0;
+  }
+  return n_hit;
+}
+
+int sim_road_alloc_car_id() {
+  SimRoadState *rs = road_buf();
+  if (rs->fit_wheel == 0) rs->next_car_id++;
+  const int id = rs->next_car_id;
+  rs->fit_wheel = (rs->fit_wheel + 1) & 3;
+  return id;
+}
+
+static void road_commit_cell(SimRoadState &rs, const RoadPendCell &p) {
+  const int si = p.si, wi = p.wi;
+  if ((unsigned)si >= ROAD_S || (unsigned)wi >= ROAD_W) return;
+
+  if (p.d_rub > 0.0f) {
+    rs.rubber[si][wi] = (float)min(1.0, (f64)rs.rubber[si][wi] + 0.70 * p.d_rub);
+    if (wi > 0) rs.rubber[si][wi - 1] = (float)min(1.0, (f64)rs.rubber[si][wi - 1] + 0.15 * p.d_rub);
+    if (wi + 1 < ROAD_W) rs.rubber[si][wi + 1] = (float)min(1.0, (f64)rs.rubber[si][wi + 1] + 0.15 * p.d_rub);
+  }
+  if (p.d_marb > 0.0f) {
+    if (p.w1 >= 0 && p.w1 < ROAD_W && p.w1 != wi)
+      rs.marbles[si][p.w1] = (float)min(1.0, (f64)rs.marbles[si][p.w1] + 0.55 * p.d_marb);
+    if (p.w2 >= 0 && p.w2 < ROAD_W && p.w2 != wi)
+      rs.marbles[si][p.w2] = (float)min(1.0, (f64)rs.marbles[si][p.w2] + 0.45 * p.d_marb);
+  }
+  if (p.d_marb_sweep > 0.0f) {
+    const f64 m_here = (f64)rs.marbles[si][wi];
+    const f64 swept = min(m_here, (f64)p.d_marb_sweep);
+    rs.marbles[si][wi] = (float)max(0.0, m_here - swept);
+    if (p.out_dir != 0) {
+      const int wn = clamp(wi + (int)p.out_dir, 0, ROAD_W - 1);
+      if (wn != wi) rs.marbles[si][wn] = (float)min(1.0, (f64)rs.marbles[si][wn] + 0.45 * swept);
+    }
+  }
+  if (p.d_dirt_add > 0.0f) {
+    rs.dirt[si][wi] = (float)min(1.0, (f64)rs.dirt[si][wi] + 0.70 * p.d_dirt_add);
+    if (wi > 0) rs.dirt[si][wi - 1] = (float)min(1.0, (f64)rs.dirt[si][wi - 1] + 0.15 * p.d_dirt_add);
+    if (wi + 1 < ROAD_W) rs.dirt[si][wi + 1] = (float)min(1.0, (f64)rs.dirt[si][wi + 1] + 0.15 * p.d_dirt_add);
+  }
+  if (p.d_dirt_sweep > 0.0f) {
+    rs.dirt[si][wi] = (float)max(0.0, (f64)rs.dirt[si][wi] - p.d_dirt_sweep);
+    if (wi > 0) rs.dirt[si][wi - 1] = (float)max(0.0, (f64)rs.dirt[si][wi - 1] - 0.30 * p.d_dirt_sweep);
+    if (wi + 1 < ROAD_W) rs.dirt[si][wi + 1] = (float)max(0.0, (f64)rs.dirt[si][wi + 1] - 0.30 * p.d_dirt_sweep);
+  }
+  if (p.d_water_clear > 0.0f) {
+    rs.water_clear[si][wi] = (float)min(0.85 * p.water_base, (f64)rs.water_clear[si][wi] + p.d_water_clear);
+  }
+  if (p.d_temp != 0.0f) {
+    rs.temp_delta[si][wi] = (float)clamp((f64)rs.temp_delta[si][wi] + p.d_temp, -4.0, 14.0);
+  }
+}
+
+void sim_road_deposit(int car_id, int si, int i0, int wi, f64 dt, f64 p_fric, f64 q_to_road, f64 fz, f64 fy_abs,
+                      f64 v_spd, f64 wear_fac, f64 dirt_drop, f64 dirt_tyre,
+                      f64 water_base, f64 drain, f64 pickup_take, f64 T_s,
+                      int outward_dir, f64 &dirt_pickup_out) {
+  dirt_pickup_out = 0.0;
+  if (sim_weather.style > 0.0 || sim_weather.evolve <= 0.0) return;
+  if (!g_track.n_line || !g_track.road_meta || g_track.lap_length <= 0.0) return;
+  if ((unsigned)si >= ROAD_S || (unsigned)wi >= ROAD_W) return;
+  SimRoadState *rs = road_buf();
+  if (!road_ensure_init(g_track, *rs)) return;
+
+  // Stage every deposit in this car's own pending trail so neither this wheel nor the other wheels
+  // of the same car (nor bilinear interpolation onto the cell) can ever read what this car just wrote.
+  // Entries commit into the live lattice in sim_road_step() as soon as all 4 wheels leave station si.
+  const int cid = car_id > 0 ? car_id : 1;
+  RoadCarTrail &tr = rs->trails[(cid - 1) % ROAD_CARS];
+  if (tr.car_id != cid) {
+    for (int k = 0; k < tr.n_pend; k++) road_commit_cell(*rs, tr.cell[k]);
+    tr = {};
+    tr.car_id = cid;
+  }
+  const int i0w = i0 & (ROAD_S - 1);
+  if (tr.step_stamp != rs->steps) {
+    tr.step_stamp = rs->steps;
+    tr.min_i0 = i0w;
+  } else {
+    const int d = ((i0w - tr.min_i0 + ROAD_S / 2) & (ROAD_S - 1)) - ROAD_S / 2;
+    if (d < 0) tr.min_i0 = i0w;
+  }
+
+  int idx = -1;
+  for (int k = 0; k < tr.n_pend; k++) {
+    if (tr.cell[k].si == si && tr.cell[k].wi == wi) { idx = k; break; }
+  }
+  if (idx < 0) {
+    if (tr.n_pend >= ROAD_PEND) {
+      road_commit_cell(*rs, tr.cell[0]);
+      for (int k = 1; k < tr.n_pend; k++) tr.cell[k - 1] = tr.cell[k];
+      tr.n_pend--;
+    }
+    idx = tr.n_pend++;
+    tr.cell[idx] = {};
+    tr.cell[idx].si = (int16_t)si;
+    tr.cell[idx].wi = (int16_t)wi;
+    tr.cell[idx].w1 = tr.cell[idx].w2 = -1;
+  }
+  RoadPendCell &pc = tr.cell[idx];
+  pc.age = 0;
+
+  const f64 ev = clamp(sim_weather.evolve, 0.0, 5.0);
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+  const RoadMeta &rm = g_track.road_meta[si];
+  const f64 cell_len = g_track.lap_length / ROAD_S;
+  const f64 cell_w = (rm.left + rm.right) / ROAD_W;
+  const f64 len_scale = 6.0 / max(1.0, cell_len);
+  const f64 pass_frac = min(0.6, (v_spd * dt) / max(1.0, cell_len));
+
+  // 1. Rubber laydown from warm sliding tyres on dry/damp asphalt
+  const f64 dry_f = clamp(1.0 - wet * 1.6, 0.0, 1.0);
+  if (dry_f > 0.0 && p_fric > 50.0 && T_s > 40.0) {
+    const f64 warm_f = smooth(40.0, 75.0, T_s);
+    const f64 r_eff = min(1.0, (f64)rs->rubber[si][wi] + 0.70 * pc.d_rub);
+    const f64 d_rub = ev * len_scale * 1.8e-6 * p_fric * dt * warm_f * dry_f * wear_fac * max(0.0, 1.0 - r_eff);
+    if (d_rub > 0.0) pc.d_rub += (float)d_rub;
+  }
+
+  // 2. Marbles flung radially outward during loaded cornering, plus sweeping/pickup on the driven cell
+  if (outward_dir != 0 && fy_abs > 0.25 * max(500.0, fz) && p_fric > 1500.0 && sim_weather.tyre_wear > 0.0) {
+    const f64 d_marb = ev * len_scale * 2.2e-6 * p_fric * dt * wear_fac * (1.0 - 0.7 * wet);
+    pc.w1 = (int16_t)clamp(wi + outward_dir * 2, 0, ROAD_W - 1);
+    pc.w2 = (int16_t)clamp(wi + outward_dir * 3, 0, ROAD_W - 1);
+    pc.d_marb += (float)d_marb;
+  }
+  const f64 m_here = max(0.0, (f64)rs->marbles[si][wi] - pc.d_marb_sweep);
+  if (m_here > 1e-4) {
+    const f64 swept = min(m_here, ev * (0.08 * pass_frac * m_here + 0.25 * pickup_take));
+    pc.d_marb_sweep += (float)swept;
+    if (outward_dir != 0) pc.out_dir = (int16_t)outward_dir;
+  }
+
+  // 3. Dirt & gravel carry-back along concentration gradient, and sweeping by cleaner traffic & car wake
+  const f64 d_cell = clamp((f64)rs->dirt[si][wi] + 0.70 * pc.d_dirt_add - pc.d_dirt_sweep, 0.0, 1.0);
+  if (dirt_drop > 0.0 && dirt_tyre > d_cell) {
+    pc.d_dirt_add += (float)(ev * len_scale * 1.6 * dirt_drop);
+  } else if (d_cell > dirt_tyre + 0.01 && pass_frac > 0.0) {
+    const f64 sweep = ev * 0.35 * pass_frac * (d_cell - dirt_tyre);
+    pc.d_dirt_sweep += (float)sweep;
+    dirt_pickup_out = 0.20 * sweep;
+  }
+
+  // 4. Water pressed away from the wheel track (base depth stays in sim_depth())
+  if (water_base > 0.02 && v_spd > 2.0) {
+    const f64 wc_live = (f64)rs->water_clear[si][wi];
+    const f64 wc_eff = wc_live + pc.d_water_clear;
+    const f64 rem = max(0.0, water_base - wc_eff);
+    const f64 clr = ev * rem * min(0.55, pass_frac * (0.55 + 1.45 * drain));
+    pc.water_base = (float)max((f64)pc.water_base, water_base);
+    pc.d_water_clear = (float)min(max(0.0, 0.85 * water_base - wc_live), (f64)pc.d_water_clear + clr);
+  }
+
+  // 5. Two-way road skin heating from tyre friction & contact conduction (top 2 mm asphalt ~4700 J/(m^2 K))
+  const f64 c_cell = 4700.0 * max(2.0, cell_len * cell_w);
+  pc.d_temp += (float)(ev * (q_to_road * dt) / c_cell);
+}
+
+void sim_road_step(f64 dt) {
+  if (sim_weather.style > 0.0) return;
+  if (!g_track.n_line || !g_track.road_meta || g_track.lap_length <= 0.0) return;
+  SimRoadState *rs = road_buf();
+  if (!road_ensure_init(g_track, *rs)) return;
+  const int cur_step = rs->steps;
+  rs->steps++;
+  if (sim_weather.evolve <= 0.0) return;
+
+  // Commit staged per-car deposits once all 4 wheels of that car have strictly left station si's bilinear support
+  for (int c = 0; c < ROAD_CARS; c++) {
+    RoadCarTrail &tr = rs->trails[c];
+    if (tr.n_pend <= 0) continue;
+    const bool active = (tr.step_stamp == cur_step);
+    int keep = 0;
+    for (int k = 0; k < tr.n_pend; k++) {
+      RoadPendCell &p = tr.cell[k];
+      bool commit = false;
+      if (!active) {
+        if (++p.age >= 90) commit = true;
+      } else {
+        const int fwd = (tr.min_i0 - (int)p.si) & (ROAD_S - 1);
+        // fwd in [1, ROAD_S/2): rear-most wheel strictly past station si (zero bilinear overlap)
+        // fwd in [ROAD_S/2, ROAD_S-16): car was placed/teleported elsewhere on the track
+        if ((fwd >= 1 && fwd < ROAD_S / 2) || (fwd >= ROAD_S / 2 && fwd < ROAD_S - 16)) commit = true;
+      }
+      if (commit) road_commit_cell(*rs, p);
+      else tr.cell[keep++] = p;
+    }
+    tr.n_pend = keep;
+  }
+
+  static constexpr int STRIDE = 32; // 32 stations / step -> full 1024-station lap every 0.267 s
+  const int s0 = rs->sweep_idx & (ROAD_S - 1);
+  rs->sweep_idx = (s0 + STRIDE) & (ROAD_S - 1);
+
+  const f64 ev = clamp(sim_weather.evolve, 0.0, 5.0);
+  const f64 dt_sw = dt * (ROAD_S / STRIDE);
+  const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
+  const f64 sun = clamp(sim_weather.sun, 0.0, 1.0);
+  const f64 film = clamp(sim_weather.film, 0.0, 1.0);
+  const bool has_water = (wet > 0.0 || film > 0.0);
+  const float dec_t = (float)exp(-dt_sw / 45.0);
+  // Dark rubber absorbs slightly more sun when dry; wet road cooling is already in weather.js (-2*film)
+  const float sun_rub_k = (float)(2.5 * sun * (1.0 - wet));
+  const f64 wind_spd = sqrt(sim_weather.wind_x * sim_weather.wind_x + sim_weather.wind_y * sim_weather.wind_y);
+  const float dec_dirt = (float)exp(-dt_sw * ev / max(40.0, 180.0 - 8.0 * wind_spd));
+  // Heavy rain washes vulcanized rubber out over hours (~6 h downpour), loose marbles faster (~30 min)
+  const float dec_wash_r = wet > 0.35 ? (float)exp(-dt_sw * ev * wet / 21600.0) : 1.0f;
+  const float dec_wash_m = wet > 0.35 ? (float)exp(-dt_sw * ev * wet / 1800.0) : 1.0f;
+
+  for (int k = 0; k < STRIDE; k++) {
+    const int si = (s0 + k) & (ROAD_S - 1);
+    const RoadMeta &rm = g_track.road_meta[si];
+    float *rb = rs->rubber[si], *mb = rs->marbles[si], *dr = rs->dirt[si], *td = rs->temp_delta[si];
+
+    if (has_water) {
+      float *wc = rs->water_clear[si];
+      // Runback time constant: ~2.5-3.5 s in heavy storm, ~14-20 s in damp/sunny drying conditions
+      const f64 tau_w = (2.5 + 14.0 * sq(1.0 - wet) * (0.4 + 0.6 * sun)) / (1.0 + 4.0 * abs(rm.bank));
+      const float dec_w = (float)exp(-dt_sw * ev / max(1.0, tau_w));
+      float prev = wc[0];
+      for (int iw = 0; iw < ROAD_W; iw++) {
+        const float cur = wc[iw];
+        const float nxt = iw + 1 < ROAD_W ? wc[iw + 1] : cur;
+        // Lateral sheet-flow runback from wetter neighboring bins + rain refill decay
+        wc[iw] = (cur * 0.86f + (prev + nxt) * 0.07f) * dec_w;
+        prev = cur;
+      }
+    }
+
+    for (int iw = 0; iw < ROAD_W; iw++) {
+      const float tgt_t = sun_rub_k * rb[iw];
+      td[iw] = tgt_t + (td[iw] - tgt_t) * dec_t;
+      dr[iw] *= dec_dirt;
+      if (dec_wash_r < 1.0f) {
+        rb[iw] *= dec_wash_r;
+        mb[iw] *= dec_wash_m;
       }
     }
   }
-  return n_hit;
 }
 
 // 2D DDA raycast against wall Faces (extruded by face_thickness) through face_grid
@@ -1202,10 +1601,30 @@ int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out) {
 f64 sim_track_smooth_max_dev() { return g_track.smooth_max_dev; }
 
 OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z) {
+  sim_weather = *sim_weathers();
   int a = -1; sim_ground(x, y, z, a, true, g_ask_ground); return &g_ask_ground;
 }
 
-OUTSIDE(SimRoad *, sim_ask_road)(f64, f64, f64) { static SimRoad r; return &r; } // (the tyre area fills it in)
+OUTSIDE(SimRoad *, sim_ask_road)(f64 x, f64 y, f64 z) {
+  sim_weather = *sim_weathers();
+  g_ask_road = {};
+  if (!g_track.loaded || !g_track.n_line) return &g_ask_road;
+  int seg = -1; f64 lu = 0, side = 0;
+  if (!sim_line_proj(x, y, z, seg, lu, side)) return &g_ask_road;
+  SimRoadState *rs = road_buf();
+  if (!road_ensure_init(g_track, *rs)) return &g_ask_road;
+  const f64 s = g_track.line[seg].s + g_track.line[seg].seg_len * lu;
+  RoadSample smp;
+  road_sample(g_track, *rs, s, side, smp);
+  const f64 base_mm = sim_weather.film > 0 ? sim_depth(x, -y, abs(side)) : (sim_weather.wet > 0 ? sim_weather.wet : 0.0);
+  g_ask_road.found   = 1.0;
+  g_ask_road.rubber  = smp.rubber;
+  g_ask_road.marbles = smp.marbles;
+  g_ask_road.dirt    = smp.dirt;
+  g_ask_road.water   = max(0.0, base_mm - smp.water_clear);
+  g_ask_road.temp    = sim_weather.road + smp.temp_delta;
+  return &g_ask_road;
+}
 OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z) {
   int s = -1; sim_line(x, y, z, s, g_ask_line); return &g_ask_line;
 }
