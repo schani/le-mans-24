@@ -75,7 +75,7 @@ float soft(vec3 c, float layer) { const float S = 2048.0; vec2 uv = c.xy * S, b 
   float s = 0.0; for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) s += w0[i] * w1[j] * texture(uShadowMap, vec4(b + vec2(u[i], v[j]), layer, c.z)); return s / 144.0; }
 // p: relative to the camera, n: surface normal, both in the world. Towards its rim each map gives way to the next one little by little: the edge of the sharp one moves along with the car, and must not be seen
 float bySun(vec3 p, vec3 n) { float slope = clamp(1.0 - dot(n, uSun.xyz), 0.0, 1.0), sum = 0.0, left = 1.0;
-  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.38 : k < 3 ? 0.43 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }
+  for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.24 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }
   return sum + left; }
 float sunlight(vec3 p, vec3 n) { float s = bySun(p, n); if (s > 0.0) s *= mix(1.0, textureLod(uCloudShade, (p.xz + uEye.xz + uDome.yz) / 9000.0 + 0.5, 0.0).r, uSunCol.w); return s; }
 `;
