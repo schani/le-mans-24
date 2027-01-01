@@ -332,26 +332,37 @@ vec3 overcast(vec3 d, vec3 c) {
   float low = n*0.66+f*0.34, edge = smoothstep(0.91,1.14,low+cover*0.89);
   float bank = mix(edge,1.0,smoothstep(0.65,0.98,cover));
   float side = max(0.0,sun)*0.5+0.5, rim = 1.0-smoothstep(0.93,1.35,low+cover*0.89);
-  vec3 base = clearSky(vec3(0,1,0));
+  vec3 base = textureLod(uSkyMap, vec2(0.5, 1.0), 0.0).rgb;
   float l = max(0.003,lum(base)) * (1.75 - 1.22*dark);
   vec3 grey = l * vec3(0.83,0.93,1.04) * (1.36-low*1.15+0.39*side+0.72*rim);
   grey += base * (0.065+rim*0.58) * side;
-  float shower = textureLod(uFront,normalize(d.xz+0.00001)*0.57+p*0.08,0.0).r;
   float rag = textureLod(uFront,p*5.1+f*0.036-uWind.z*0.00042,0.0).r;
   float scud = smoothstep(0.31,0.68,0.64*low+0.25*f+0.11*rag);
   float gap = (1.0-smoothstep(0.0,0.15,h))*0.76 + rim*side;
   grey *= mix(vec3(1),mix(vec3(0.94,1.0,1.06),vec3(0.26,0.34,0.43),scud),dark*1.27);
   grey += l*gap*vec3(0.95,0.94,0.92)*(0.55+side);
-  grey *= 1.0 - 0.62*smoothstep(0.48,0.77,shower)*(1.0-smoothstep(0.02,0.23,h))*cover;
+  if (h < 0.23) {
+    float shower = textureLod(uFront,normalize(d.xz+0.00001)*0.57+p*0.08,0.0).r;
+    grey *= 1.0 - 0.62*smoothstep(0.48,0.77,shower)*(1.0-smoothstep(0.02,0.23,h))*cover;
+  }
   c = mix(c,grey,bank);
   // Primary bow, 40 to 42 degrees around the antisolar point.
   float wetSun = (1.0-uSun.w)*smoothstep(0.0,0.05,uSun.y)*smoothstep(0.0,0.09,uRain.x)*(1.0-smoothstep(0.12,0.44,uRain.x));
-  vec3 band = (vec3(0.743,0.754,0.766)+sun)*107.0;
-  return c + l*wetSun*0.62*exp(-band*band)*smoothstep(0.0,0.055,h);
+  if (wetSun > 0.0 && h > 0.0) {
+    vec3 band = (vec3(0.743,0.754,0.766)+sun)*107.0;
+    c += l*wetSun*0.62*exp(-band*band)*smoothstep(0.0,0.055,h);
+  }
+  return c;
 }
 `;
 const cloudy = src => src.replace('vec3 look(vec2 uv)', FRONT+'vec3 look(vec2 uv)').replace('return mix(c, uGround.rgb,', 'return mix(overcast(d,c), uGround.rgb,');
-const STORM = BACK_FS.replace('in vec3 vD;', FRONT+`uniform vec3 uBolt; in vec3 vD;`).replace('c = mix(c, uGround.rgb', `
+const STORM = BACK_FS.replace('in vec3 vD;', FRONT+`uniform vec3 uBolt; in vec3 vD;`)
+  .replace('void main() { vec3 d = normalize(vD), c = clearSky(d);', `void main() {
+  vec3 d = normalize(vD);
+  if (d.y <= -0.1) { o = vec4(squeeze(uGround.rgb * 0.8 * uMisc.x), 1.0); return; }
+  vec3 c = vec3(0.0);
+  if (uWeather.x < 0.98) { c = clearSky(d);`)
+  .replace('c = mix(c, uGround.rgb', `}
   c = overcast(d,c);
   if (uWeather.w > 0.0) {
     vec3 delta = d-uBolt; float glow = exp(-dot(delta,delta)*18.0)*(0.62+0.75*textureLod(uFront,d.xz*0.81,0.0).r);
