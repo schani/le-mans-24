@@ -28,7 +28,7 @@ Circuit, car and race are chosen on three racing posters, drawn live from the mo
 
 Press a key or click to hear the menu music and button sounds from the disc. M switches the music on or off in the selector. In a race M still switches motor sounds. If the browser kept the disc before menu music was added, open Settings and choose the image again once.
 
-On the grid, choose a start time in half-hour steps. New and Poster allow this on every circuit, Original only at Le Mans. In New, choose dry weather, a damp track, showers, rain or a thunderstorm. Each start rolls a new weather seed.
+On the grid, choose a start time in half-hour steps. New and Poster allow this on every circuit, Original only at Le Mans. Choose a damp track, showers, rain or a thunderstorm to switch to New graphics. If the simulation was Original it switches to New, arcade. Returning to Dry on the Weather line restores both previous choices. Choosing Original simulation or either of the other graphics modes makes the track dry. Each wet start rolls a new weather seed.
 
 | Controller | Key | Dreamcast | In the race |
 |---|---|---|---|

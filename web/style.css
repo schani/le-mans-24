@@ -31,3 +31,4 @@ dialog button { background: var(--ink); color: var(--paper); }
 #lines span { color: var(--b); }
 dialog button:is(:focus,:hover), #assignList button:focus { background: var(--a); color: var(--type); outline-color: var(--ink); }
 #lines button:focus span, #lines button:hover span { color: var(--type); }
+#weatherChange { min-height: 34px; } #weatherChange:not(:empty) { padding: 6px 14px; font-weight: 850; color: var(--type); background: var(--a); }

@@ -35,9 +35,9 @@ const posters = new Selection($('posters'), $('still'), $('spoken'), {
 });
 const choice = {
   names() { const g = document.body.classList.contains('pad') && pads.current(); if (!g) return KEYBOARD; const l = pads.layout(g), n = p => sourceName(g, l[p]).replace(/^(D-pad|Button|Axis) /, ''); return { ...KEYBOARD, a: n('a'), b: n('b'), prev: n('prev'), next: n('next'), start: n('start') }; },
-  begin(screen) { if (!Selection.able()) return posters.on.failed('No OffscreenCanvas'); music.show(true); posters.screen = screen; $('menu').hidden = true; posters.show({ source, tables: { tracks: info.tracks, cars: info.cars }, chosen: { ...saved, inks: inks() }, fields: fields(saved), names: this.names() }); }
+  begin(screen) { if (!Selection.able()) return posters.on.failed('No OffscreenCanvas'); music.show(true); posters.screen = screen; $('menu').hidden = true; posters.show({ source, tables: { tracks: info.tracks, cars: info.cars }, chosen: saved, fields: fields(saved), names: this.names() }); }
 };
-function openSheet() { if (!dialog()) { lines(); $('sheet').showModal(); } }
+function openSheet() { if (!dialog()) { $('weatherChange').textContent = ''; lines(); $('sheet').showModal(); } }
 function lines(focus) {
   const [paper, ink, a, b, , hot] = lettersOf(setOf(saved.track.split(' ')[0], inks()));
   for (const [name, colour] of Object.entries({ paper, ink, a, b, hot, type: reads(ink, paper, a) })) document.body.style.setProperty('--' + name, css(colour));
@@ -49,7 +49,11 @@ function lines(focus) {
   }));
   if (focus) $('lines').querySelector('[data-id=' + focus + ']').focus();
 }
-function change(b, d) { const id = b.dataset.id; if (!id) return; turn(saved, id, d); music.level(); store(); lines(id); posters.send({ cmd: 'settings', saved, inks: inks() }); }
+function change(b, d) { const id = b.dataset.id; if (!id) return; const changed = turn(saved, id, d); music.level(); store(); lines(id);
+  if (changed.includes('weather')) {
+    const note = $('weatherChange'); note.textContent = 'Weather changed to Dry'; clearTimeout(change.end); change.end = setTimeout(() => { note.textContent = ''; }, 1800);
+  }
+  posters.send({ cmd: 'settings', saved, inks: inks(), changed }); }
 $('controls').onclick = () => { showPad(true); $('guide').showModal(); };
 $('sheet').onclose = () => posters.send({ cmd: 'closed' });
 $('done').onclick = () => $('sheet').close(); $('return').onclick = () => $('guide').close();

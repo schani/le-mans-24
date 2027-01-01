@@ -7,14 +7,15 @@ const race = {
   mode: ['Type of race', '2', [['2','Race'], ['6','Practice with traffic'], ['1','Time trial']]],
   time: ['Start time', '41400', hours],
   weather: ['Weather', 'dry', Object.entries(KINDS).map(([kind, k]) => [kind, k.text])],
+  graphics: ['Graphics', 'new', [['new', 'New'], ['poster', 'Poster'], ['original', 'Original']]],
+  sim: ['Simulation', 'original', [['original', 'Original'], ['new', 'New, realistic'], ['arcade', 'New, arcade']]],
   laps: ['Laps', 3, 1, 99], ai: ['Opponents', 11, 0, 23], grid: ['Grid position', 12, 1, 24],
   level: ['Difficulty', '2', [['1', 'Normal'], ['2', 'Intermediate'], ['3', 'Hard']]],
   gears: ['Gears', 'auto', [['auto', 'Automatic'], ['manual', 'Manual']]],
-  sim: ['Simulation', 'original', [['original', 'Original'], ['new', 'New, realistic'], ['arcade', 'New, arcade']]],
   aids: ['Driving aids', 'auto', [['auto', 'Auto'], ['mild', 'Mild'], ['off', 'Off'], ['strong', 'Strong']]],
 };
 const sheet = {
-  graphics: ['Graphics', 'new', [['new', 'New'], ['poster', 'Poster'], ['original', 'Original']]],
+  graphics: race.graphics,
   inks: ['Colours', 'track', [['track', 'By circuit'], ...CHOICE.map(c => [c.value, c.text])]],
   shape: ['Shape', 'wide', [['wide', 'Fills the window'], ['4:3', '4:3, as the original']]],
   res: ['Sharpness', 'max', [['max', 'As sharp as the screen'], ['1', '640 × 480'], ['2', '1280 × 960'], ['3', '1920 × 1440']]],
@@ -35,18 +36,31 @@ export function settings(info, s) {
   if (!info.tracks.some(t => tracks(t) === s.track)) s.track = tracks(info.tracks[0]);
   s.car ??= 'cars/porsche70 porsche70';
   if (!info.cars.some(c => cars(c) === s.car)) s.car = cars(info.cars[0]);
+  if (s.graphics !== 'new' || s.sim === 'original') s.weather = 'dry';
+  if (s.weather === 'dry') delete s.beforeRain;
   return s;
 }
 export function turn(s, id, d) {
-  const values = all[id][2];
+  const values = all[id][2], { weather, graphics, sim } = s;
   if (id === 'time') s.time = String((+s.time + 86400 + d * 1800) % 86400);
   else if (Array.isArray(values)) s[id] = values[values.findIndex(([v]) => v === s[id]) + d]?.[0] ?? s[id];
   else if (id === 'volume') s.volume = String(Math.min(100, Math.max(0, Math.round(100 * s.volume) + d * 5)) / 100);
   else s[id] = Math.min(max(s, id), Math.max(values, s[id] + d));
   s.grid = Math.min(s.grid, s.ai + 1);
+  // Only returning to Dry on the weather line undoes the automatic choice.
+  if (id === 'weather' && s.weather !== 'dry') {
+    if (weather === 'dry') s.beforeRain = { graphics, sim };
+    s.graphics = 'new';
+    if (sim === 'original') s.sim = 'arcade';
+  } else if (id === 'weather' && s.beforeRain) {
+    s.graphics = s.beforeRain.graphics; s.sim = s.beforeRain.sim;
+  } else if (s.graphics !== 'new' || s.sim === 'original') s.weather = 'dry';
+  if (s.weather === 'dry') delete s.beforeRain;
+  const before = { weather, graphics, sim };
+  return Object.keys(before).filter(k => k !== id && s[k] !== before[k]);
 }
 export function fields(s, more = false) {
-  const trial = s.mode === '1', modern = s.graphics !== 'original', show = { ai: !trial, grid: !trial, level: !trial, aids: s.sim !== 'original', weather: s.graphics === 'new', time: modern || /lemans /.test(s.track), inks: s.graphics === 'poster', shape: modern, res: modern, rate: modern };
+  const trial = s.mode === '1', modern = s.graphics !== 'original', show = { ai: !trial, grid: !trial, level: !trial, aids: s.sim !== 'original', time: modern || /lemans /.test(s.track), inks: s.graphics === 'poster', shape: modern, res: modern, rate: modern };
   const rows = [];
   for (const [id, [label, , values]] of Object.entries(more ? sheet : race)) {
     if (show[id] === false) continue;
@@ -59,5 +73,5 @@ export function fields(s, more = false) {
 }
 export function options(saved) {
   const { mode } = saved, [tp, tm] = saved.track.split(' '), [cp, cm] = saved.car.split(' ');
-  const ini = ['[LeMans24 - RC1]', 'm_skipUI 1', `m_raceType ${mode}`, `m_raceLaps ${saved.laps}`, `m_aiCars ${mode === '1' ? 0 : saved.ai}`, `m_gridPosition ${mode === '1' ? 1 : saved.grid}`, `m_difficultyLevel ${saved.level}`, `m_secondsIntoDay ${saved.time}`, `m_track1Path ${tp}`, `m_track1ModelName ${tm}`, `m_carPath ${cp}`, `m_carModelName ${cm}`, ...saved.graphics === 'new' ? ['# weather ' + saved.weather + ' ' + crypto.getRandomValues(new Uint32Array(1))[0]] : [], ...saved.gears === 'manual' ? ['# gears manual'] : [], ...saved.sim !== 'original' ? ['# sim new', ...saved.sim === 'arcade' ? ['# feel arcade'] : [], `# aids ${saved.aids}`] : [], ''].join('\n');
+  const ini = ['[LeMans24 - RC1]', 'm_skipUI 1', `m_raceType ${mode}`, `m_raceLaps ${saved.laps}`, `m_aiCars ${mode === '1' ? 0 : saved.ai}`, `m_gridPosition ${mode === '1' ? 1 : saved.grid}`, `m_difficultyLevel ${saved.level}`, `m_secondsIntoDay ${saved.time}`, `m_track1Path ${tp}`, `m_track1ModelName ${tm}`, `m_carPath ${cp}`, `m_carModelName ${cm}`, ...saved.weather !== 'dry' && saved.graphics === 'new' && saved.sim !== 'original' ? ['# weather ' + saved.weather + ' ' + crypto.getRandomValues(new Uint32Array(1))[0]] : [], ...saved.gears === 'manual' ? ['# gears manual'] : [], ...saved.sim !== 'original' ? ['# sim new', ...saved.sim === 'arcade' ? ['# feel arcade'] : [], `# aids ${saved.aids}`] : [], ''].join('\n');
   const exact = saved.graphics === 'original'; return { ini, graphics: saved.graphics, options: { inks: saved.inks, exact }, exact, motors: saved.motors, wide: !exact && saved.shape !== '4:3', lines: saved.res === 'max' ? 0 : 480 * saved.res, pack: saved.vibration, ...(exact || saved.rate === '30') && { smooth: 1 } }; }
