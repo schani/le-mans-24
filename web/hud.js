@@ -76,7 +76,7 @@ export const hash = px => { let h = 0x811c9dc5; for (let i = 0; i < px.length; i
 // the picture drawn with k pixels for one of the game's
 export function sheet(key, k) { const { size, draw, multiplied } = SHEETS[key], n = Math.round(size * k), g = new OffscreenCanvas(n, n).getContext('2d', { willReadFrequently: true }); g.scale(n / size, n / size); draw(g); const { data } = g.getImageData(0, 0, n, n); if (multiplied) for (let i = 0; i < data.length; i += 4) for (let c = i; c < i + 3; c++) data[c] = data[c] * data[i + 3] / 255; return { n, px: data }; }
 // The drawings as textures, sized to the resolution actually sampled for the current canvas height (regenerated on resize).
-const FINE = 8, RACE = ['62f199d8', 'c38f617d', 'ef24dffd', 'd99cc6f9']; // drawn throughout a race; start lights and pause menu are made on demand
+const FINE = 8, RACE = ['62f199d8', 'c38f617d', 'ef24dffd', 'd99cc6f9', '387aa82e']; // drawn at start and throughout a race; pause menu is made on demand
 const wantFine = (key, height) => { const s = SHEETS[key], base = s.solid || s.rough ? FINE / 2 : FINE; if (s.solid) return base; const level = Math.max(0, Math.min(3, Math.floor(Math.log2(base * 480 / Math.max(1, height)) + 0.02))); return Math.max(1, base >> level); };
 export class Displays { constructor(gl, racing = true, height = 1080) { this.gl = gl; this.made = {}; this.names = new Set(Object.keys(SHEETS)); if (racing) for (const k of RACE) this.make(k, height); }
   // which of the pictures this is, if any
