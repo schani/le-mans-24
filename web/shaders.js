@@ -147,10 +147,12 @@ void main() {
     c += lamp;
   } c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
 // depth only, for the shadow maps. uLight: from the world to the map
+export const EMPTY_FS = HEAD + `void main() {}`;
+export const CAST_SOLID_VS = F + `layout(location = 0) in vec3 aPos; uniform mat4 uLight; uniform vec3 uFrom; void main() { vec4 q = uLight * vec4(aPos - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAST_VS = F + `
 layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform mat4 uLight; uniform vec3 uFrom; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS;
 void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; vec4 q = uLight * vec4(aPos - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
-export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; uniform bool uHoles; void main() { if (uHoles) { int f = int(vE.w); vec2 uv = wrap(vUv, f, vS.xy); if ((f & 1) == 0 && layer(vE.x, uv, dFdx(vUv), dFdy(vUv)).a < 0.4) discard; } }`;
+export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; void main() { int f = int(vE.w); if ((f & 1) == 0 && layer(vE.x, (f & 30) != 0 ? wrap(vUv, f, vS.xy) : vUv, dFdx(vUv), dFdy(vUv)).a < 0.4) discard; }`;
 // ---- what comes from the game's own polygon stream: cars, people, smoke. Corners: x and y in 640 x 480, z = 1 / w; normal seen from the camera
 const STREAM = `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aCol; layout(location = 3) in vec4 aOfs; layout(location = 4) in vec4 aNormal; uniform vec4 uGame; uniform mat4 uWhole; // inverse scales of the game's projection; for bodies from shape.js, whose corners are given in the car's own frame: where the car is
@@ -159,8 +161,9 @@ vec3 place() { if (uWhole[3][3] > 0.5) { vec3 p = aPos;
     if (aUv.x < -31.9 && aUv.x > -32.1) p.xy -= vec2(aUv.x + 32.0, aUv.y) * smoothstep(8.0, 27.0, length(uWhole[3].xyz)); if (aUv.x < -39.5 && aUv.x > -40.5) p.xy -= vec2(aUv.x + 40.0, aUv.y) * smoothstep(8.0, 28.0, length(uWhole[3].xyz)); if (aUv.x == -36.0 || aUv.x == -35.0) p.x += aUv.y * (float(aUv.x == -36.0) - smoothstep(8.0, 28.0, length(uWhole[3].xyz))); return (uWhole * vec4(p, 1.0)).xyz; } float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
 `;
 export const CAR_VS = F + PLACE + STREAM + `out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; if (aUv.x == -35.0) vCol.rgb *= 1.0 - smoothstep(10.0, 26.0, length(uWhole[3].xyz)); vUv = aUv; gl_Position = clip(vP); }`;
+export const CAR_CAST_SOLID_VS = F + STREAM + `uniform mat4 uLight; void main() { vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAR_CAST_VS = F + STREAM + `uniform mat4 uLight; out vec2 vUv; void main() { vUv = aUv; vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
-export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; uniform bool uHoles; void main() { if (uHoles && texture(uTex, vUv).a < 0.4) discard; }`;
+export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; void main() { if (texture(uTex, vUv).a < 0.4) discard; }`;
 // uKind: 0 painted body, 1 textured body, 2 wheels, driver and other parts, 3 glass, 4 thing without normals that stands beside the track, 5 smoke and dust, 6 lights, 7 marks on the ground, 8 hills on the horizon, 9 flames
 export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
 in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
@@ -312,7 +315,9 @@ vec3 enlarged(vec2 u) { vec2 n = vec2(textureSize(uPicture, 0)), x = u * n, c = 
 void main() { vec4 g = texture(uBloom, uv); vec3 c = unsqueeze(enlarged(uv)); c = mix(c, g.rgb, uGlow) * g.a; vec2 q = uv - 0.5; c *= 1.0 - dot(q, q) * 0.45; c = agx(c * 1.7); c += (dither(gl_FragCoord.xy + 17.0) - 0.5) / 128.0; o = vec4(c, 1.0); }`;
 
 // ---- things near and far at half size, for the shade in corners and for soft smoke
+export const NEAR_SOLID_VS = F + PLACE + `layout(location = 0) in vec3 aPos; void main() { gl_Position = clip(aPos - uEye.xyz); }`;
 export const NEAR_VS = F + PLACE + `layout(location = 0) in vec3 aPos; layout(location = 3) in vec2 aUv; layout(location = 4) in uint aElement; uniform sampler2D uElements; out vec2 vUv; flat out vec4 vE, vS; void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE = texelFetch(uElements, at, 0); vS = texelFetch(uElements, at + ivec2(2, 0), 0); vUv = aUv; gl_Position = clip(aPos - uEye.xyz); }`;
+export const CAR_NEAR_SOLID_VS = F + PLACE + STREAM + `void main() { gl_Position = clip(place()); }`;
 export const CAR_NEAR_VS = F + PLACE + STREAM + `out vec2 vUv; void main() { vUv = aUv; gl_Position = clip(place()); }`;
 // after Jimenez et al., "Practical Realtime Strategies for Accurate Indirect Occlusion": how far the sky is covered by what is near, along two lines through each point
 export const CORNER_FS = F + `in vec2 uv; out vec4 o; uniform sampler2D uNear; vec3 at(vec2 u) { ivec2 m = textureSize(uNear, 0), t = clamp(ivec2(floor(u * vec2(m))), ivec2(0), m - 1); float z = uProj.z / max(NEAR(texelFetch(uNear, t, 0)).r, 1e-7); return vec3(((vec2(t) + 0.5) / vec2(m) * 2.0 - 1.0) / uProj.xy, 1.0) * z; } // (the place of the very point whose distance is read: that of another row, near the horizon, would put dark rows on flat ground)
