@@ -131,7 +131,8 @@ struct CarState {
   f64 eng_air_mult, eng_therm_mult, eng_fric_mult;
   f64 abs_act, tc_act;
 
-  f64 brake_temp[WHEELS], brake_torque[WHEELS], brake_work[WHEELS];
+  f64 brake_temp[WHEELS], brake_pad[WHEELS], brake_fluid[WHEELS], brake_eff[WHEELS];
+  f64 brake_torque[WHEELS], brake_work[WHEELS];
   f64 draught, wake_drag, wake_df_f, wake_df_r;
   V3  wind_w;            // local wind + spatial/temporal gusts in world frame [m/s]
   f64 wake_fy, wake_fz, wake_mz; // extra body-frame wake side-push, buffeting & passing wave
@@ -189,5 +190,6 @@ void car_export(const CarDef &def, CarState &c, const SimInput &in, SimCarState 
 void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt);
 void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h);
 void drive_slow(const CarSpec &s, CarState &c, f64 dt);
+f64  drive_brake_eff(int mat, f64 t_disc, f64 t_pad, f64 t_fluid);
 f64  drive_gear_ratio(const CarSpec &s, int gear);
 f64  drive_torque_wot(const CarSpec &s, f64 rpm, f64 boost);

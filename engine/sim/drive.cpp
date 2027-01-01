@@ -48,6 +48,23 @@ static inline f64 brake_mu_factor(int mat, f64 temp_c) {
   return max(0.40, 1.00 - (temp_c - 620.0) * (0.55 / 330.0));
 }
 
+f64 drive_brake_eff(int mat, f64 t_disc, f64 t_pad, f64 t_fluid) {
+  // Interface pad friction driven by disc + pad face temp; caliper fluid vapour lock above ~255 C (DOT 4 / SRF)
+  f64 t_if = 0.50 * t_disc + 0.50 * t_pad;
+  f64 mu_pad;
+  if (mat == BRAKE_CARBON) {
+    if (t_if < 380.0) mu_pad = mix(0.58, 1.00, clamp((t_if - 80.0) / 300.0, 0.0, 1.0));
+    else if (t_if <= 880.0) mu_pad = 1.00;
+    else mu_pad = max(0.48, 1.00 - (t_if - 880.0) * (0.52 / 300.0));
+  } else {
+    if (t_if < 200.0) mu_pad = mix(0.82, 1.00, clamp((t_if - 20.0) / 180.0, 0.0, 1.0));
+    else if (t_if <= 590.0) mu_pad = 1.00;
+    else mu_pad = max(0.44, 1.00 - (t_if - 590.0) * (0.56 / 280.0));
+  }
+  f64 mu_fluid = 1.0 - 0.50 * smooth(250.0, 320.0, t_fluid);
+  return mu_pad * mu_fluid;
+}
+
 void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
   if (sim_weather.style > 0.0) {
     c.eng_air_mult = c.eng_therm_mult = c.eng_fric_mult = 1.0;
@@ -481,7 +498,9 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     f64 bias = (a == 0) ? s.brake_bias : (1.0 - s.brake_bias);
-    f64 mu_f = mix(brake_mu_factor(s.brake_mat, c.brake_temp[i]), 1.0, clamp(sim_weather.style, 0.0, 1.0)); // (arcade: brakes are always warm enough)
+    f64 mu_f = (sim_weather.style > 0.0)
+      ? mix(brake_mu_factor(s.brake_mat, c.brake_temp[i]), 1.0, clamp(sim_weather.style, 0.0, 1.0)) // (arcade: brakes are always warm enough)
+      : c.brake_eff[i];
     f64 req = (brk * 0.5 * bias * s.brake_max_torque + esp_brk[i]) * mu_f;
     if (a == 1) req += hb * 0.5 * s.handbrake_torque * mu_f;
     if (in.abs > 0.05 && brk > 0.1 && c.wout[i].touching && length(c.vel) > 3.0) {
@@ -522,16 +541,55 @@ void drive_slow(const CarSpec &s, CarState &c, f64 dt) {
   f64 v = length(c.vel);
   f64 t_amb_k = sim_weather.air + 273.15;
   f64 t_amb_k4 = sq(sq(t_amb_k));
-  for (int i = 0; i < WHEELS; i++) {
-    int a = i >> 1;
-    f64 tk = c.brake_temp[i] + 273.15;
-    f64 tk4 = sq(sq(tk));
-    f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * pow(max(v, 0.0), 0.8) + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
-    f64 q_conv = h_conv * s.rotor_area[a] * (c.brake_temp[i] - sim_weather.air) * dt;
-    f64 q_rad  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_amb_k4) * dt;
-    f64 q_in   = 0.90 * c.brake_work[i];
-    c.brake_work[i] = 0.0;
-    c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+  if (sim_weather.style > 0.0) {
+    for (int i = 0; i < WHEELS; i++) {
+      int a = i >> 1;
+      f64 tk = c.brake_temp[i] + 273.15;
+      f64 tk4 = sq(sq(tk));
+      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * pow(max(v, 0.0), 0.8) + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
+      f64 q_conv = h_conv * s.rotor_area[a] * (c.brake_temp[i] - sim_weather.air) * dt;
+      f64 q_rad  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_amb_k4) * dt;
+      f64 q_in   = 0.90 * c.brake_work[i];
+      c.brake_work[i] = 0.0;
+      c.brake_temp[i] = clamp(c.brake_temp[i] + (q_in - q_conv - q_rad) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+    }
+  } else {
+    // 3-node thermal brakes per corner (Limpert 2011): disc, pad friction face, caliper fluid; cooling cut by dirty-air wake
+    f64 t_cool_b = sim_weather.air + 6.0 * c.draught;
+    f64 t_cool_k4 = sq(sq(t_cool_b + 273.15));
+    f64 v_cool_b = max(0.0, c.air_speed) * c.cool_air;
+    f64 v_pow = pow(v_cool_b, 0.8);
+    f64 eta_d = (s.brake_mat == BRAKE_CARBON) ? 0.85 : 0.86;
+    f64 eta_p = (s.brake_mat == BRAKE_CARBON) ? 0.15 : 0.14;
+    f64 g_pf = (s.brake_mat == BRAKE_CARBON) ? 1.15 : 2.60; // titanium pistons on carbon setups insulate fluid better
+    f64 g_pa = 2.4 + 0.12 * v_cool_b;
+    f64 g_fa = 1.6 + 0.085 * v_cool_b;
+    for (int i = 0; i < WHEELS; i++) {
+      int a = i >> 1;
+      f64 w_brk = c.brake_work[i];
+      c.brake_work[i] = 0.0;
+      f64 td = c.brake_temp[i], tp = c.brake_pad[i], tf = c.brake_fluid[i];
+      f64 tk4 = sq(sq(td + 273.15));
+      f64 h_conv = s.rotor_h0[a] + s.rotor_hv[a] * v_pow + s.rotor_hw[a] * pow(abs(c.spin[i]), 0.7);
+      f64 q_conv_d = h_conv * s.rotor_area[a] * (td - t_cool_b) * dt;
+      f64 q_rad_d  = s.rotor_emissivity * SIGMA_SB * s.rotor_area[a] * (tk4 - t_cool_k4) * dt;
+      f64 g_dp = (w_brk > 1.0) ? 11.0 : 4.2;
+      f64 q_dp = g_dp * (tp - td) * dt;
+      f64 q_pa = g_pa * (tp - t_cool_b) * dt;
+      f64 q_pf = g_pf * (tp - tf) * dt;
+      f64 q_df = 0.55 * (td - tf) * dt;
+      f64 q_fa = g_fa * (tf - t_cool_b) * dt;
+      f64 c_pad = (s.brake_mat == BRAKE_CARBON) ? (a == 0 ? 150.0 : 130.0) : (a == 0 ? 160.0 : 140.0);
+
+      td = clamp(td + (eta_d * w_brk + q_dp - q_conv_d - q_rad_d) / max(s.rotor_cap[a], 500.0), sim_weather.air, 1300.0);
+      tp = clamp(tp + (eta_p * w_brk - q_dp - q_pa - q_pf) / c_pad, sim_weather.air, 1250.0);
+      tf = clamp(tf + (q_pf + q_df - q_fa) / 200.0, sim_weather.air, 360.0);
+
+      c.brake_temp[i] = td;
+      c.brake_pad[i] = tp;
+      c.brake_fluid[i] = tf;
+      c.brake_eff[i] = drive_brake_eff(s.brake_mat, td, tp, tf);
+    }
   }
 
   // Engine coolant & oil thermal balance (radiator + thermostat + oil-water exchanger + oil cooler, cooled by onset air_speed * cool_air)

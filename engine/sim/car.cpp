@@ -116,6 +116,9 @@ void car_place(const CarDef &def, CarState &c, f64 x, f64 y, f64 z, f64 heading,
     c.steer[i] = 0;
     c.camber[i] = s.axle[a].camber0;
     c.brake_temp[i] = sim_weather.air + 30.0;
+    c.brake_pad[i] = sim_weather.air + 30.0;
+    c.brake_fluid[i] = sim_weather.air + 25.0;
+    c.brake_eff[i] = drive_brake_eff(s.brake_mat, c.brake_temp[i], c.brake_pad[i], c.brake_fluid[i]);
     sim_tyre_new(def.tyre[a], c.tyre[i], sim_weather.tyre_start);
   }
 
