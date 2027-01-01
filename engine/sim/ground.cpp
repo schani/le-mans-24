@@ -34,6 +34,7 @@ struct Grid2D {
 
 struct Area {
   f64 ux, uy, u0, vx, vy, v0;
+  f64 g_u, g_v, g_w;                    // precomputed |grad(u)|, |grad(v)|, |grad(w)| for edge_paint
   uint32_t flags;
   uint16_t surf_idx, norm_idx;
   int32_t  patch_idx;                   // >= 0: index into cubic road patches
@@ -103,8 +104,8 @@ static constexpr SurfProps SURF[SURFACES] = {
 
 // 12-wave deterministic ISO 8608 Class A spectrum: n in [0.05, 4.0] cycles/m, Gd(0.1) = 2.5e-6 m^3/cycle, w = 2.0
 // Precomputed log-spaced frequencies, golden-angle azimuths, fixed phases; total RMS ~ 1.8 mm on road.
-struct IsoWave { f64 kx, ky, amp, phase, slope_w; };
-static IsoWave g_iso[12];
+struct IsoWaves { alignas(16) f64 kx[12], ky[12], amp[12], phase[12], slope_w[12]; };
+static IsoWaves g_iso;
 static bool g_iso_ready = false;
 
 static void init_iso_waves() {
@@ -123,21 +124,31 @@ static void init_iso_waves() {
     const f64 k = 2.0 * PI * nc;
     // taper normal slope contribution above 2 cycles/m because the 4-cam footprint already envelopes short wavelengths
     const f64 sw = 1.0 / (1.0 + sq(nc / 1.5));
-    g_iso[i] = {k * sc.c, k * sc.s, amp, (i * 1.6180339887 + 0.37) * 2.0 * PI, sw};
+    g_iso.kx[i] = k * sc.c; g_iso.ky[i] = k * sc.s; g_iso.amp[i] = amp;
+    g_iso.phase[i] = (i * 1.6180339887 + 0.37) * 2.0 * PI; g_iso.slope_w[i] = sw;
     n_lo = n_hi;
   }
   g_iso_ready = true;
 }
 
 static void eval_iso(f64 x, f64 y, f64 scale, f64 &dz, f64 &gx, f64 &gy) {
+  const v128_t vx = wasm_f64x2_splat(x), vy = wasm_f64x2_splat(y);
   f64 z = 0, dx = 0, dy = 0;
-  for (int i = 0; i < 12; i++) {
-    const IsoWave &w = g_iso[i];
-    const SinCos sc = sincos(w.kx * x + w.ky * y + w.phase);
-    z += w.amp * sc.c;
-    const f64 d = -w.amp * sc.s * w.slope_w;
-    dx += d * w.kx;
-    dy += d * w.ky;
+  for (int i = 0; i < 12; i += 2) {
+    const v128_t kx = wasm_v128_load(&g_iso.kx[i]);
+    const v128_t ky = wasm_v128_load(&g_iso.ky[i]);
+    const v128_t amp = wasm_v128_load(&g_iso.amp[i]);
+    const v128_t ph = wasm_v128_load(&g_iso.phase[i]);
+    const v128_t sw = wasm_v128_load(&g_iso.slope_w[i]);
+    const v128_t arg = wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_mul(kx, vx), wasm_f64x2_mul(ky, vy)), ph);
+    const SinCos2 sc = sincos2(arg);
+    const v128_t zv = wasm_f64x2_mul(amp, sc.c);
+    const v128_t d = wasm_f64x2_mul(wasm_f64x2_mul(wasm_f64x2_neg(amp), sc.s), sw);
+    const v128_t dxv = wasm_f64x2_mul(d, kx);
+    const v128_t dyv = wasm_f64x2_mul(d, ky);
+    z = (z + wasm_f64x2_extract_lane(zv, 0)) + wasm_f64x2_extract_lane(zv, 1);
+    dx = (dx + wasm_f64x2_extract_lane(dxv, 0)) + wasm_f64x2_extract_lane(dxv, 1);
+    dy = (dy + wasm_f64x2_extract_lane(dyv, 0)) + wasm_f64x2_extract_lane(dyv, 1);
   }
   dz += z * scale;
   gx += dx * scale;
@@ -514,13 +525,9 @@ static bool query_hm_raw(const Track &t, f64 x, f64 y, f64 z, int &area_io, bool
   // Detect painted white track-edge lines within 0.25 m of road-to-non-road boundary edges
   if (surf == ROAD && a.edge_paint) {
     const f64 w = max(0.0, 1.0 - u_hit - v_hit);
-    // distance to edge e in metres ~ barycentric_coord / |grad(coord)|
-    const f64 g_u = sqrt(a.ux * a.ux + a.uy * a.uy);
-    const f64 g_v = sqrt(a.vx * a.vx + a.vy * a.vy);
-    const f64 g_w = sqrt(sq(a.ux + a.vx) + sq(a.uy + a.vy));
-    if (((a.edge_paint & 1u) && g_v > 1e-9 && v_hit / g_v < 0.25) ||
-        ((a.edge_paint & 2u) && g_w > 1e-9 && w / g_w < 0.25) ||
-        ((a.edge_paint & 4u) && g_u > 1e-9 && u_hit / g_u < 0.25)) {
+    if (((a.edge_paint & 1u) && a.g_v > 1e-9 && v_hit / a.g_v < 0.25) ||
+        ((a.edge_paint & 2u) && a.g_w > 1e-9 && w / a.g_w < 0.25) ||
+        ((a.edge_paint & 4u) && a.g_u > 1e-9 && u_hit / a.g_u < 0.25)) {
       surf = PAINT;
     }
   }
@@ -769,6 +776,9 @@ OUTSIDE(int, sim_track)(const char *collision, int length, const char *line, int
     Area &a = g_track.areas[i];
     a.ux = r.f32(); a.uy = r.f32(); a.u0 = r.f32();
     a.vx = r.f32(); a.vy = r.f32(); a.v0 = r.f32();
+    a.g_u = sqrt(a.ux * a.ux + a.uy * a.uy);
+    a.g_v = sqrt(a.vx * a.vx + a.vy * a.vy);
+    a.g_w = sqrt(sq(a.ux + a.vx) + sq(a.uy + a.vy));
     a.flags = r.u32(); a.surf_idx = r.u16(); a.norm_idx = r.u16();
     if ((int)a.surf_idx >= g_track.n_surfaces) a.surf_idx = 0;
     if ((int)a.norm_idx >= g_track.n_normals)  a.norm_idx = 0;
@@ -808,9 +818,9 @@ static void fill_line_out(const Track &t, int seg, f64 u, f64 side, SimLine &out
   out.x = px; out.y = py; out.z = pz;
 }
 
-bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
+static bool sim_line_proj(f64 x, f64 y, f64 z, int &segment, f64 &out_u, f64 &out_side) {
   const Track &t = g_track;
-  if (!t.n_line) { out = {}; segment = -1; return false; }
+  if (!t.n_line) { segment = -1; return false; }
 
   int best = -1;
   f64 best_d2 = 1e18;
@@ -841,7 +851,7 @@ bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
       for (int i = 0; i < t.n_line; i++) test_idx(i);
     }
   }
-  if (best < 0) { out = {}; segment = -1; return false; }
+  if (best < 0) { segment = -1; return false; }
 
   // Project onto the best of the two adjacent segments [best, best+1] (checked first so vertex 0 reports s=0) and [best-1, best]
   int best_seg = best;
@@ -858,6 +868,7 @@ bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
   }
 
   segment = best_seg;
+  out_u = best_u;
   const LineSample &a = t.line[best_seg];
   const LineSample &b = t.line[(best_seg + 1) % t.n_line];
   const f64 px = mix(a.pos.x, b.pos.x, best_u);
@@ -866,8 +877,14 @@ bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
   const f64 tl = max(1e-9, sqrt(tx * tx + ty * ty));
   tx /= tl; ty /= tl;
   // side: + to the LEFT of the line (left unit vector = (-ty, tx))
-  const f64 side = (x - px) * (-ty) + (y - py) * tx;
-  fill_line_out(t, best_seg, best_u, side, out);
+  out_side = (x - px) * (-ty) + (y - py) * tx;
+  return true;
+}
+
+bool sim_line(f64 x, f64 y, f64 z, int &segment, SimLine &out) {
+  f64 best_u = 0, side = 0;
+  if (!sim_line_proj(x, y, z, segment, best_u, side)) { out = {}; return false; }
+  fill_line_out(g_track, segment, best_u, side, out);
   return true;
 }
 
@@ -1037,13 +1054,14 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
 
   // Apply racing-line groove / marbles once per wheel using remembered line_seg
   if (has_road && g_track.n_line > 0) {
-    SimLine sl;
-    if (sim_line(hub.x, hub.y, z_ref, line_seg, sl)) {
-      const f64 d = off = abs(sl.side);
+    f64 lu = 0, side = 0;
+    if (sim_line_proj(hub.x, hub.y, z_ref, line_seg, lu, side)) {
+      const f64 d = off = abs(side);
       const f64 groove = (0.035 - 0.090 * wet) * exp(-sq(d / 1.6));
       f64 dust = 0;
       if (d > 3.2) {
-        const f64 outside = (sl.side * sl.curve < 0.0 && abs(sl.curve) > 0.004) ? 1.8 : 1.0;
+        const f64 curve = mix(g_track.line[line_seg].curve, g_track.line[(line_seg + 1) % g_track.n_line].curve, lu);
+        const f64 outside = (side * curve < 0.0 && abs(curve) > 0.004) ? 1.8 : 1.0;
         dust = -min(0.09, 0.015 * (d - 3.2) * outside);
       }
       const f64 mult = 1.0 + groove + dust;
