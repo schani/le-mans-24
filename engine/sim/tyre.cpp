@@ -225,7 +225,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
-    st.prev_rho = 0;
+    st.prev_rho = 0; st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -254,7 +254,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
-    st.prev_rho = 0;
+    st.prev_rho = 0; st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -277,6 +277,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
+    st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -384,8 +385,9 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 mu_y = max(0.05, (t.pDy1 + t.pDy2 * dfz) * (1.0 + t.ppy3 * dpi + t.ppy4 * dpi * dpi) * max(0.5, 1.0 - t.pDy3 * g2) * lam_mu);
   const f64 Dy = mu_y * fz;
+  const f64 ky2_cam = style == 0.0 ? (t.pKy2 + 1.5 * g2) : t.pKy2;
   const f64 Kya = max(100.0, t.pKy1 * t.fz0 * (1.0 + t.ppy1 * dpi) * max(0.5, 1.0 - t.pKy3 * abs(gamma))
-                      * sin(t.pKy4 * atan(fz / max(1.0, t.pKy2 * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
+                      * sin(t.pKy4 * atan(fz / max(1.0, ky2_cam * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
   const f64 Kyg = fz * (t.pKy6 + t.pKy7 * dfz) * (1.0 + t.ppy5 * dpi) * lam_K;
   const f64 SVyg = fz * (t.pVy3 + t.pVy4 * dfz) * gamma * lam_mu;
   const f64 SHy = (Kyg * gamma - SVyg) / (Kya + 1.0);
@@ -393,14 +395,41 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   // 5. Transient carcass deflection ODE (Bernard & Clover 1995; Pacejka 2012 §7.2.2) — exact exponential step
   const f64 ccx = t.ccx0 * (1.0 + 0.6 * dpi) * lam_K;
   const f64 ccy = t.ccy0 * (1.0 + 0.6 * dpi) * lam_K;
-  const f64 sig_x0 = max(t.sigma_min, Kxk / ccx);
-  const f64 sig_y0 = max(t.sigma_min, Kya / ccy);
-  const f64 sig_x = max(t.sigma_min, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
-  const f64 sig_y = max(t.sigma_min, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
+  f64 sig_x, sig_y;
+  if (style == 0.0) {
+    // Smooth string-model relaxation length shrinking with contact-patch half-length at low load
+    const f64 a_cp = t.a_ref * sqrt(max(0.04, rn));
+    const f64 sig_fl = max(0.025, 0.35 * a_cp);
+    const f64 sig_x0 = max(sig_fl, 0.25 * a_cp + Kxk / (ccx * 1.08));
+    const f64 sig_y0 = max(sig_fl, 0.25 * a_cp + Kya / (ccy * 1.08));
+    const f64 pk = st.prev_sig_x > 1e-4 ? abs(st.u) / st.prev_sig_x : 0.0;
+    const f64 pa = st.prev_sig_y > 1e-4 ? abs(st.v) / st.prev_sig_y : 0.0;
+    sig_x = max(sig_fl, sig_x0 * (1.0 - 0.55 * min(1.0, pk / 0.14)));
+    sig_y = max(sig_fl, sig_y0 * (1.0 - 0.55 * min(1.0, pa / 0.18)));
+  } else {
+    const f64 sig_x0 = max(t.sigma_min, Kxk / ccx);
+    const f64 sig_y0 = max(t.sigma_min, Kya / ccy);
+    sig_x = max(t.sigma_min, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
+    sig_y = max(t.sigma_min, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
+  }
 
   const f64 v_rim = in.spin * r_e;
   const f64 v_sx = v_rim - vx;          // + drives forward
   const f64 v_roll = max(abs(vx), abs(v_rim));
+
+  // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
+  const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
+
+  // Rolling unload protection (Pacejka §7.2.2): preserve transient slip (u/sig_x, v/sig_y) across sudden Fz drops
+  // while keeping standstill (w_low = 1) in pure physical displacement metres so slope-hold stays exact.
+  if (style == 0.0) {
+    if (st.prev_sig_x > 1e-4 && w_low < 1.0) {
+      const f64 blend = 1.0 - w_low;
+      st.u *= mix(1.0, sig_x / st.prev_sig_x, blend);
+      st.v *= mix(1.0, sig_y / st.prev_sig_y, blend);
+    }
+    st.prev_sig_x = sig_x; st.prev_sig_y = sig_y;
+  }
 
   const f64 lam_x = v_roll / sig_x, zx = lam_x * h;
   const f64 lam_y = v_roll / sig_y, zy = lam_y * h;
@@ -408,9 +437,6 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 ex = wasm_f64x2_extract_lane(exy, 0), ey = wasm_f64x2_extract_lane(exy, 1);
   const f64 gx = zx > 1e-4 ? (1.0 - ex) / lam_x : h * (1.0 - 0.5 * zx + zx * zx / 6.0);
   const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
-
-  // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
-  const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
 
   const f64 u0 = st.u, v0 = st.v;
   st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
@@ -464,10 +490,22 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 Bxa = t.rBx1 * wasm_f64x2_extract_lane(sc_bxy.c, 0);
   const f64 Byk = t.rBy1 * wasm_f64x2_extract_lane(sc_bxy.c, 1);
 
-  const v128_t at_gxy = atan2_x2(wasm_f64x2_make(Bxa * tan_a, Byk * kappa));
-  const SinCos2 sc_gxy = sincos2(wasm_f64x2_mul(wasm_f64x2_make(t.rCx1, t.rCy1), at_gxy));
-  const f64 Gxa = wasm_f64x2_extract_lane(sc_gxy.c, 0);
-  const f64 Gyk = wasm_f64x2_extract_lane(sc_gxy.c, 1);
+  f64 Gxa, Gyk;
+  if (style == 0.0) {
+    // MF 6.1/6.2 Eq. 4.E51/4.E59 with rCx1 = rCy1 = 1.0 and curvature rEx1 = rEy1 = 0.25:
+    // cos(atan(z)) = 1/sqrt(1+z^2) is strictly positive at all slip angles (fixes negative-force inversion & 45 deg pinch).
+    const f64 r_xa = Bxa * tan_a, r_yk = Byk * kappa;
+    const v128_t at_gxy = atan2_x2(wasm_f64x2_make(r_xa, r_yk));
+    const f64 z_xa = r_xa - 0.25 * (r_xa - wasm_f64x2_extract_lane(at_gxy, 0));
+    const f64 z_yk = r_yk - 0.25 * (r_yk - wasm_f64x2_extract_lane(at_gxy, 1));
+    Gxa = 1.0 / sqrt(1.0 + z_xa * z_xa);
+    Gyk = 1.0 / sqrt(1.0 + z_yk * z_yk);
+  } else {
+    const v128_t at_gxy = atan2_x2(wasm_f64x2_make(Bxa * tan_a, Byk * kappa));
+    const SinCos2 sc_gxy = sincos2(wasm_f64x2_mul(wasm_f64x2_make(t.rCx1, t.rCy1), at_gxy));
+    Gxa = wasm_f64x2_extract_lane(sc_gxy.c, 0);
+    Gyk = wasm_f64x2_extract_lane(sc_gxy.c, 1);
+  }
 
   const f64 fx = Gxa * Fx0;
   const f64 fy = Gyk * Fy0;
@@ -480,13 +518,16 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   // 7. Moments: aligning torque (pneumatic trail + residual + turn-slip bore), overturning, rolling resistance
   const SinCos2 sc_tr = sincos2(wasm_f64x2_make(t.qCz1 * at_zt, alpha));
   const f64 trail = max(-0.025, Dt * wasm_f64x2_extract_lane(sc_tr.c, 0) * wasm_f64x2_extract_lane(sc_tr.c, 1));
-  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos(at_10ta);
+  const f64 cos_10ta = cos(at_10ta);
+  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos_10ta;
+  // MF 6.1 §4.3.2: pneumatic trail acts on slip-angle force only; camber thrust is fore-aft symmetric (zero trail)
+  const f64 fy_trail = style == 0.0 ? (fy - Gyk * (SVyg + (Kyg * gamma - SVyg) * cos_10ta)) : fy;
   f64 Mz_spin = 0.0;
   if (w_low > 0.0) {
     const f64 a_eff = 0.5 * sqrt(sq(t.a_ref * sqrt(max(0.05, rn))) + sq(0.5 * t.width));
     Mz_spin = -w_low * mu_y * fz * (2.0 / 3.0) * a_eff * tanh(2.5 * in.yaw_rate);
   }
-  const f64 mz = -trail * fy + Mzr + Mz_spin;
+  const f64 mz = -trail * fy_trail + Mzr + Mz_spin;
 
   const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
 
