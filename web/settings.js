@@ -2,7 +2,7 @@
 import { CHOICE } from './inks.js';
 import { usual, called } from './daytime.js';
 import { KINDS } from './weather.js';
-const WEATHER = true;
+const WEATHER = globalThis.rain ?? false; // the line "Weather" comes with the wet look; until then only tests see it
 const hours = Array.from({ length: 48 }, (_, i) => [String(i * 1800), String(i >> 1).padStart(2, '0') + ':' + (i % 2 ? '30' : '00')]);
 const race = {
   mode: ['Type of race', '2', [['2','Race'], ['6','Practice with traffic'], ['1','Time trial']]],
