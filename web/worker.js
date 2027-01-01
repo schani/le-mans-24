@@ -1,12 +1,12 @@
 // The game runs in this worker. It never returns to the event loop while a race is on: it sleeps on shared memory between frames, reads the disc image
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
-import { openDisc, openKept } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
+import { openDisc, openKept, reopenDisc } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, baseSize } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
 export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
-class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks, reader, readerCtl, readerBuf, discMeta, runner, simModP, simDataP;
-// disc files, read in blocks by a second worker (disc-reader.js); a number of blocks is kept
-const BLOCK = 1 << 19, KEEP = 40;
+class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks, reader, readerCtl, readerBuf, discMeta, runner, reserve, reserveP, simModP, simDataP, menuSoundP = Promise.resolve(), readerQ = Promise.resolve(), launchSeq = 0, dropTimer = 0, prepPort = null, prepP = Promise.resolve();
+// disc files, read in blocks by a second worker (disc-reader.js); disc-reader holds the 20 MB LRU across races, and each worker keeps a small local window for sequential sub-reads
+const BLOCK = 1 << 19, KEEP = 4;
 function makeSources(files, send, ctl, buffer) {
-  const kept = new Map(); dropBlocks = () => { kept.clear(); send({ clear: 1 }); };
+  const kept = new Map(); dropBlocks = () => { kept.clear(); };
   const block = (file, i) => { const key = file * 1e6 + i; let b = kept.get(key); if (b) kept.delete(key); else { ctl[0] = 1; send({ file, a: i * BLOCK, b: Math.min(files[file].size, (i + 1) * BLOCK) }); Atomics.wait(ctl, 0, 1); if (ctl[0] !== 2) throw new Error(`Could not read ${files[file].name}: ${String.fromCharCode(...buffer.slice(0, ctl[1]))}`); b = buffer.slice(0, ctl[1]); if (kept.size >= KEEP) kept.delete(kept.keys().next().value); } kept.set(key, b); return b; };
   return files.map((f, n) => ({ name: f.name, size: f.size, read(o, len) { const e = Math.min(f.size, o + len), out = new Uint8Array(Math.max(0, e - o)); for (let p = o; p < e;) { const i = Math.floor(p / BLOCK), b = block(n, i), q = p - i * BLOCK, k = Math.min(e - p, b.length - q); out.set(b.subarray(q, q + k), p - o); p += k; } return out; } }));
 }
@@ -19,19 +19,51 @@ const PROGRAM = '08016236b760df0ddeb3d39ef0b41eacceaf2e2f607ff8ff15dbbfa11cdf38c
 const text = async n => new TextDecoder('latin1').decode(await disc.load(n));
 // "~name { Key value value … }" records
 const records = (t, name) => t.split('~' + name).slice(1).map(b => Object.fromEntries([...b.matchAll(/^\s*(\w+)[ \t]+(?:"([^"]*)"|(\S+))/gm)].map(m => [m[1], m[2] ?? m[3]])));
-// each race runs in a short-lived child worker so its 128 MB engine WASM, 64 MB sim WASM and 56 MB shared buffers are reclaimed immediately on quit instead of lingering across races
+// each race runs in a short-lived child worker so its 128 MB engine WASM, 64 MB sim WASM and 56 MB shared buffers are reclaimed immediately on quit instead of lingering across races;
+// one lightweight reserve worker is kept pre-warmed (modules loaded, disc opened, compiled WASM modules posted, no large memories allocated yet) while idle on posters;
+// disc-reader's kept block cache is dropped only after 30 s idle on posters so restarts and quick follow-up races stay warm.
+const cancelDrop = () => { clearTimeout(dropTimer); dropTimer = 0; };
+const scheduleDrop = (ms = 30000) => { cancelDrop(); dropTimer = setTimeout(() => { dropTimer = 0; if (!runner) reader?.postMessage({ clear: 1 }); }, ms); };
+const wireReader = port1 => readerQ = readerQ.then(() => new Promise(r => { reader.onmessage = r; reader.postMessage({ port: port1 }, [port1]); }));
+const getSimMod = () => simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(q => q.ok ? q.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${q.status}).`))).then(b => WebAssembly.compile(b));
+function prepareReserve() {
+  if (runner || reserve || reserveP || !discMeta || !reader) return;
+  const seq = launchSeq, p = reserveP = (async () => {
+    const w = new Worker(new URL('worker.js', import.meta.url), { type: 'module', name: 'race' });
+    let alive = true;
+    w.onerror = () => { alive = false; if (reserve === w) reserve = null; w.terminate(); };
+    await engineReady;
+    const simMod = await getSimMod().catch(() => null);
+    if (!alive || runner || seq !== launchSeq || reserveP !== p) { w.terminate(); return; }
+    const rc = new MessageChannel();
+    await wireReader(rc.port1);
+    if (!alive || runner || seq !== launchSeq || reserveP !== p) { rc.port2.close(); w.terminate(); return; }
+    w.postMessage({ cmd: 'prep', wasm, sin, simMod, discMeta, readerPort: rc.port2, readerCtl: readerCtl.buffer, readerBuf: readerBuf.buffer }, [rc.port2]);
+    reserve = w;
+  })().finally(() => { if (reserveP === p) reserveP = null; });
+}
 async function launch(m) {
+  const seq = ++launchSeq;
+  cancelDrop();
   runner?.terminate(); runner = null;
-  const rc = new MessageChannel();
-  const wantSim = /^\s*#\s*sim\s+new\b/m.test(m.ini);
-  const [simMod] = await Promise.all([
-    wantSim ? (simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(q => q.ok ? q.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${q.status}).`))).then(b => WebAssembly.compile(b))) : null,
-    new Promise(r => { reader.onmessage = r; reader.postMessage({ port: rc.port1 }, [rc.port1]); })
-  ]);
-  const w = runner = new Worker(new URL('worker.js', import.meta.url), { type: 'module', name: 'race' });
-  const done = () => { if (runner === w) { w.terminate(); runner = null; reader?.postMessage({ clear: 1 }); } };
-  w.onmessage = ({ data }) => { if (data.cmd === 'over') return done(); if (data.cmd === 'end' || data.cmd === 'test' || data.cmd === 'error') done(); postMessage(data); };
-  w.onerror = e => { done(); postMessage({ cmd: 'error', message: e.message || 'The game could not be loaded.' }); };
+  if (reserveP) await reserveP;
+  if (seq !== launchSeq) return;
+  let w, prepped = false;
+  if (reserve) { w = runner = reserve; reserve = null; prepped = true; }
+  const done = (refill = true) => { if (runner === w) { w.terminate(); runner = null; scheduleDrop(30000); if (refill) prepareReserve(); } };
+  if (prepped) {
+    w.onmessage = ({ data }) => { if (data.cmd === 'over') return done(true); if (data.cmd === 'end' || data.cmd === 'test') done(true); else if (data.cmd === 'error') done(false); postMessage(data); };
+    w.onerror = e => { done(false); postMessage({ cmd: 'error', message: e.message || 'The game could not be loaded.' }); };
+    const xfer = [m.port, ...(m.jobs ?? [])];
+    w.postMessage({ ...m, cmd: 'go' }, xfer);
+    return;
+  }
+  const rc = new MessageChannel(), wantSim = /^\s*#\s*sim\s+new\b/m.test(m.ini);
+  const [simMod] = await Promise.all([wantSim ? getSimMod() : null, wireReader(rc.port1)]);
+  if (seq !== launchSeq) { rc.port2.close(); return; }
+  w = runner = new Worker(new URL('worker.js', import.meta.url), { type: 'module', name: 'race' });
+  w.onmessage = ({ data }) => { if (data.cmd === 'over') return done(true); if (data.cmd === 'end' || data.cmd === 'test') done(true); else if (data.cmd === 'error') done(false); postMessage(data); };
+  w.onerror = e => { done(false); postMessage({ cmd: 'error', message: e.message || 'The game could not be loaded.' }); };
   const xfer = [m.port, ...(m.jobs ?? []), rc.port2];
   w.postMessage({ ...m, cmd: 'run', wasm, sin, simMod, discMeta, readerPort: rc.port2, readerCtl: readerCtl.buffer, readerBuf: readerBuf.buffer }, xfer);
 }
@@ -39,30 +71,45 @@ onmessage = async ({ data: m }) => { try {
   if (m.cmd === 'disc') { const load = async u => { const r = await fetch(new URL(u, import.meta.url)); if (!r.ok) throw new Error(`${u} could not be loaded (${r.status}).`); const all = +r.headers.get('Content-Length'); if (!all || !r.body) return r.arrayBuffer(); let n = 0, told = 0; // (the page shows how far it is: over a slow connection the engine takes a minute)
       return new Response(r.body.pipeThrough(new TransformStream({ transform(b, c) { n += b.length; const part = Math.min(1, n / all); if (all > 1e6 && part >= told + 0.01) postMessage({ cmd: 'loading', part: told = part }); c.enqueue(b); } }))).arrayBuffer(); };
     // compile the engine in the background so the posters can open as soon as the disc is checked
-    simDataP = null;
-    engineReady = Promise.all([load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]).then(r => { [wasm, sin] = r; simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(q => q.ok ? q.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${q.status}).`))).then(b => WebAssembly.compile(b)); simModP.catch(() => {}); }); engineReady.catch(() => {});
-    discMeta = { files: m.files.map(f => ({ name: f.name, size: f.size })), kept: m.kept };
-    disc = await discFiles(m.files, m.remote).then(l => m.kept ? openKept(l[0], m.kept) : openDisc(l));
+    simDataP = null; cancelDrop(); reserve?.terminate(); reserve = null; reserveP = null;
+    engineReady = Promise.all([load('./data/engine.wasm.gz').then(unpack).then(b => WebAssembly.compile(b)), load('./data/sin.bin')]).then(r => { [wasm, sin] = r; getSimMod().catch(() => {}); }); engineReady.catch(() => {});
+    const rawSources = await discFiles(m.files, m.remote);
+    disc = await (m.kept ? openKept(rawSources[0], m.kept) : openDisc(rawSources));
     if (!disc.files.has('/LEMANS24.BIN') || await sum(await disc.load('/LEMANS24.BIN')) !== PROGRAM) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast. The page needs exactly that one.');
     const [tr, ca] = await Promise.all([text('/TRACKS.TXT'), text('/TEAMS.TXT')]);
+    discMeta = { files: m.files.map(f => ({ name: f.name, size: f.size })), kept: m.kept, tracks: disc.tracks.map(t => ({ idx: rawSources.indexOf(t.src), name: t.name, lba: t.lba, sectors: t.sectors })), fs: disc.files, dirs: disc.dirs };
     dropBlocks?.();
     postMessage({ cmd: 'disc', tracks: records(tr, 'lmTrackInfo'), cars: records(ca, 'StaticTeamData') }); }
   else if (m.cmd === 'menuSound') {
-    // Old stored images lack the stream. Neither a missing track nor a bad sound bank should stop the race.
-    const { sounds, stream } = await import('./music.js'), path = '/MUSICUI.STREAM', f = disc.files.get(path);
-    let effects, track;
-    try { effects = sounds(await disc.load('/UISOUND.KAT')); } catch (e) { console.warn(e.message); }
-    if (f && (!m.kept || m.kept.some(([a, n]) => a <= f.lba && f.lba < a + n))) {
-      try { track = stream(await disc.load(path)); } catch (e) { console.warn(e.message); }
-    }
-    dropBlocks?.();
-    postMessage({ cmd: 'menuSound', track, effects }, [...effects ?? [], ...track ? [track] : []].flatMap(s => s.channels.map(c => c.buffer)));
+    menuSoundP = (async () => {
+      // Old stored images lack the stream. Neither a missing track nor a bad sound bank should stop the race.
+      const { sounds, stream } = await import('./music.js'), path = '/MUSICUI.STREAM', f = disc.files.get(path);
+      let effects, track;
+      try { effects = sounds(await disc.load('/UISOUND.KAT')); } catch (e) { console.warn(e.message); }
+      if (f && (!m.kept || m.kept.some(([a, n]) => a <= f.lba && f.lba < a + n))) {
+        try { track = stream(await disc.load(path)); } catch (e) { console.warn(e.message); }
+      }
+      dropBlocks?.();
+      postMessage({ cmd: 'menuSound', track, effects }, [...effects ?? [], ...track ? [track] : []].flatMap(s => s.channels.map(c => c.buffer)));
+    })();
+    await menuSoundP;
+    if (!runner) { prepareReserve(); scheduleDrop(30000); }
   }
-  else if (m.cmd === 'start') { await engineReady; await launch(m); }
+  else if (m.cmd === 'start') { cancelDrop(); await Promise.all([engineReady, menuSoundP]); await launch(m); }
+  else if (m.cmd === 'prep') {
+    wasm = m.wasm; sin = m.sin; simModP = m.simMod ? Promise.resolve(m.simMod) : null;
+    const l = makeSources(m.discMeta.files, msg => m.readerPort.postMessage(msg), new Int32Array(m.readerCtl), new Uint8Array(m.readerBuf));
+    disc = reopenDisc(l, m.discMeta); prepPort = m.readerPort;
+    prepP = Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js')]).catch(() => {});
+  }
+  else if (m.cmd === 'go') {
+    await prepP;
+    try { await start(m); } finally { prepPort?.close(); prepPort = null; }
+  }
   else if (m.cmd === 'run') {
     wasm = m.wasm; sin = m.sin; simModP = m.simMod ? Promise.resolve(m.simMod) : null;
     const l = makeSources(m.discMeta.files, msg => m.readerPort.postMessage(msg), new Int32Array(m.readerCtl), new Uint8Array(m.readerBuf));
-    disc = await (m.discMeta.kept ? openKept(l[0], m.discMeta.kept) : openDisc(l));
+    disc = reopenDisc(l, m.discMeta);
     try { await start(m); } finally { m.readerPort.close(); }
   } } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 

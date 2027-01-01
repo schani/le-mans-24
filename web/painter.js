@@ -1,7 +1,7 @@
 // The pictures are drawn in this worker. The game's own worker never returns to the event loop, and browsers do not reliably show what is drawn from such a worker.
 // Pictures arrive in blocks of shared memory (ta.js), from the game and from the engines that draw the pictures in between (between.js), each with the time it is meant for. At every refresh of the screen the one that is due is drawn.
 import { Renderer } from './render.js'; import { Scene } from './scene.js'; import { Poster } from './poster.js'; import { H, view, picture } from './ta.js';
-const vram = new Uint8Array(0x800000), queue = [], attached = []; let r, game, latest, period = 1000 / 60, last = 0, seen = [], shownAt = 0, rafId = 0, timerId = 0, active = false; const stat = { shown: 0, repeated: 0, skipped: 0, ms: 0, worst: 0, between: 0, tardy: 0, gap: 0 }; const margins = []; // tardy: arrived after their time; gap: longest time between two refreshes; margins: how early pictures in between and others arrived
+const vram = new Uint8Array(0x800000), queue = [], attached = []; let r, game, latest, period = 1000 / 60, last = 0, seen = [], shownAt = 0, rafId = 0, timerId = 0, releaseTimer = 0, active = false; const stat = { shown: 0, repeated: 0, skipped: 0, ms: 0, worst: 0, between: 0, tardy: 0, gap: 0 }; const margins = []; // tardy: arrived after their time; gap: longest time between two refreshes; margins: how early pictures in between and others arrived
 function source({ slots, state, vram: whole }) { return { state: new Int32Array(state), whole: whole && new Uint8Array(whole), slots: slots.map(view) }; }
 // changes of the graphics memory that come with a picture. What a picture in between wrote is taken back afterwards: the game itself will write it, or not.
 const words = new Uint32Array(vram.buffer); let undo = null;
@@ -28,13 +28,31 @@ const fail = e => postMessage({ cmd: 'error', message: e.message, stack: e.stack
 function take(src, k) { if (!active) return; try { const due = src.slots[k].due[0], p = { src, k, due }; if (!due) { while (queue.length) skipBetween(queue.shift()); draw(p); return; } const early = due - performance.timeOrigin - performance.now(); const h = hidden(p); if (early < 0 && !h) stat.tardy++; if (margins.length < 400 && !h) margins.push(src.slots[k].head[H.BETWEEN], early); let i = queue.length; while (i > 0 && queue[i - 1].due > due) i--; queue.splice(i, 0, p); } catch (e) { fail(e); } } // without a time (loading, tests): at once
 function attachPorts(ports) { for (const port of ports ?? []) { attached.push(port); let src; port.onmessage = ({ data: d }) => { if (d.slots) { src = source(d); if (src.whole) game = src; } else if (d.track) build(d); else take(src, d); }; } }
 function startLoop() { active = true; rafId = requestAnimationFrame(refresh); clearInterval(timerId); timerId = setInterval(() => { const early = margins.filter((_, i) => i & 1).sort((a, b) => a - b); if (game && early.length > 20) Atomics.store(game.state, game.slots.length + 1, Math.round(early[Math.floor(early.length * 0.04)] * 100) || 1); if (r.pace) r.pace(period, stat); postMessage({ cmd: 'painted', ...stat, margins: margins.splice(0), hz: 1000 / period, scale: r.scale, gpu: r.took, clock: r.wx?.clock, rain: r.wx?.rain, draws: r.stats.draws, uploads: r.stats.uploads, sharpening: r.textures?.enlarger?.left ?? 0 }); for (const k in stat) stat[k] = 0; r.stats.draws = r.stats.uploads = 0; }, 1000); }
-function goIdle(keepTargets = false) { active = false; cancelAnimationFrame(rafId); clearInterval(timerId); for (const p of attached.splice(0)) { p.onmessage = null; p.close(); } queue.length = 0; latest = null; game = null; undo = null; r?.idle?.(false, keepTargets); }
+const cancelRelease = () => { clearTimeout(releaseTimer); releaseTimer = 0; };
+function scheduleRelease(ms = 30000) {
+  cancelRelease();
+  if (!r?.releaseSteps) return;
+  releaseTimer = setTimeout(() => {
+    releaseTimer = 0;
+    if (active || !r?.releaseSteps) return;
+    const steps = r.releaseSteps();
+    const next = () => {
+      releaseTimer = 0;
+      if (active || !steps.length) return;
+      steps.shift()();
+      r.gl?.flush?.();
+      if (steps.length) releaseTimer = setTimeout(next, 50);
+    };
+    next();
+  }, ms);
+}
+function goIdle() { active = false; cancelAnimationFrame(rafId); clearInterval(timerId); for (const p of attached.splice(0)) { p.onmessage = null; p.close(); } queue.length = 0; latest = null; game = null; undo = null; r?.idle?.(); }
 if (globalThis.WorkerGlobalScope && self.name === 'painter') { onmessage = ({ data: m }) => { try {
-  if (m.cmd === 'idle') { goIdle(); return; }
-  if (m.cmd === 'prewarm') { if (m.graphics === 'new' || m.graphics === 'poster') try { if (software()) throw 0; r = new (m.graphics === 'poster' ? Poster : Scene)(m.canvas, vram, { ...m.options, prewarm: true }); } catch { r = null; postMessage({ cmd: 'prewarmFailed' }); } return; }
+  if (m.cmd === 'idle') { goIdle(); scheduleRelease(30000); return; }
+  if (m.cmd === 'prewarm') { cancelRelease(); if (m.graphics === 'new' || m.graphics === 'poster') try { if (software()) throw 0; r = new (m.graphics === 'poster' ? Poster : Scene)(m.canvas, vram, { ...m.options, prewarm: true }); } catch { r = null; postMessage({ cmd: 'prewarmFailed' }); } return; }
   if (m.cmd === 'pausePrewarm') { if (!active) r?.pausePrewarm?.(m.ms); return; }
   if (m.cmd === 'prewarmWeather') { if (!active && r?.forecast) { r.options = { ...r.options, weather: m.weather }; r.forecast(m.weather, true); r.prewarm?.(); } return; }
-  if (m.cmd === 'start') { goIdle(!!m.keepTargets); r?.ensurePrepared?.(); const c = r?.canvas; if (c && m.size && (c.width !== m.size[0] || c.height !== m.size[1])) { c.width = m.size[0]; c.height = m.size[1]; } if (r && r.only !== undefined) { r.only = m.options?.inks; r.set = null; } if (r?.forecast) { r.options = m.options; r.forecast(m.options?.weather); } vram.fill(0); r?.touch?.(0, 0x800000); r?.textures?.enlarger?.spawn?.(); last = 0; seen = []; shownAt = 0; margins.length = 0; for (const k in stat) stat[k] = 0; if (r) { r.stats.draws = r.stats.uploads = 0; } attachPorts(m.ports); startLoop(); return; }
+  if (m.cmd === 'start') { cancelRelease(); goIdle(); const c = r?.canvas; if (c && m.size && (c.width !== m.size[0] || c.height !== m.size[1])) { c.width = m.size[0]; c.height = m.size[1]; } r?.ensureReady?.(); if (r && r.only !== undefined) { r.only = m.options?.inks; r.set = null; } if (r?.forecast) { r.options = m.options; r.forecast(m.options?.weather); } vram.fill(0); r?.touch?.(0, 0x800000); r?.textures?.enlarger?.spawn?.(); last = 0; seen = []; shownAt = 0; margins.length = 0; for (const k in stat) stat[k] = 0; if (r) { r.stats.draws = r.stats.uploads = 0; } attachPorts(m.ports); startLoop(); return; }
   if (m.size) { const c = r?.canvas; if (c && (c.width !== m.size[0] || c.height !== m.size[1])) { c.width = m.size[0]; c.height = m.size[1]; } return; }
   if (m.canvas) { if (m.graphics === 'new' || m.graphics === 'poster') try { if (software()) throw new Error('there is no graphics card that the browser can use'); r = new (m.graphics === 'poster' ? Poster : Scene)(m.canvas, vram, m.options); } catch (e) { postMessage({ cmd: 'plain', message: e.message }); } r ??= new Renderer(m.canvas, vram, m.options?.exact ? { exact: true } : {}); startLoop(); }
   attachPorts(m.ports); } catch (e) { fail(e); } }; }
