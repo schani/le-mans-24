@@ -183,6 +183,7 @@ void sim_tyre_fit(const SimTyre &t, SimTyreState &st, f64 temperature, int compo
   st.pressure = (t.p_cold + P_ATM) * (t0 + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
   for (int i = 0; i < 4; i++) st.area[i] = -1;
   st.line_seg = -1;
+  st.road_grip_mult = 1.0;
 }
 
 void sim_tyre_new(const SimTyre &t, SimTyreState &st, f64 temperature) {
@@ -199,10 +200,28 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   SimGround g[4];
   f64 off = 4;
-  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off);
+  const bool refresh_road = (st.acc_dt == 0.0);
+  RoadSample rsmp = {st.road_valid, st.road_si, st.road_wi, st.road_grip_mult, st.road_rubber,
+                     st.road_marbles, st.road_dirt, st.road_water_clear, st.road_temp_delta, 4.0,
+                     st.road_lx, st.road_ly};
+  const int n_hit = sim_ground_patch(in.hub, xw, yw, a_s, b_s, st.area, st.line_seg, true, g, off, &rsmp, refresh_road);
+  if (refresh_road && sim_weather.style == 0.0) {
+    st.road_valid = rsmp.valid; st.road_si = rsmp.si; st.road_wi = rsmp.wi;
+    st.road_grip_mult = rsmp.grip_mult; st.road_rubber = rsmp.rubber;
+    st.road_marbles = rsmp.marbles; st.road_dirt = rsmp.dirt;
+    st.road_water_clear = rsmp.water_clear; st.road_temp_delta = rsmp.temp_delta;
+    st.road_lx = rsmp.lx; st.road_ly = rsmp.ly;
+  }
   if (sim_weather.film > 0 && st.acc_dt == 0) {
-    st.water = sim_depth(in.hub.x, -in.hub.y, off) * (1 - st.wake);
+    const f64 base_mm = sim_depth(in.hub.x, -in.hub.y, off);
+    st.road_water_base = base_mm;
+    const f64 clear_mm = (sim_weather.style == 0.0 && st.road_valid) ? st.road_water_clear : 0.0;
+    st.water = max(0.0, base_mm - clear_mm) * (1 - st.wake);
     st.lift = 0; st.wet_valid = false;
+  } else if (sim_weather.film == 0 && st.acc_dt == 0) {
+    st.road_water_base = sim_weather.wet > 0 ? sim_weather.wet : 0.0;
+    const f64 clear_mm = (sim_weather.style == 0.0 && st.road_valid) ? st.road_water_clear : 0.0;
+    st.water = max(0.0, st.road_water_base - clear_mm);
   }
   f64 w_sum = 0, z_sum = 0, grip_sum = 0, drag_sum = 0;
   V3 n_avg = {0, 0, 0};
@@ -225,7 +244,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
-    st.prev_rho = 0;
+    st.prev_rho = 0; st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -254,7 +273,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
-    st.prev_rho = 0;
+    st.prev_rho = 0; st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -277,6 +296,7 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     out = {};
     const f64 dec = exp(-25.0 * h);
     st.u *= dec; st.v *= dec;
+    st.prev_sig_x = 0; st.prev_sig_y = 0;
     st.acc_dt += h;
     return;
   }
@@ -321,26 +341,42 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
   const CompoundProps cp = compound_props(t, cmp);
 
-  // Refresh slow-state transcendental cache only when T, P, or compound changes (once per 1/120 s step instead of 8x)
+  // Refresh slow-state transcendental cache only when T, P, wear or compound changes (once per 1/120 s step instead of 8x)
   if (!st.cache_valid || st.cache_tz[0] != st.T_zone[0] || st.cache_tz[1] != st.T_zone[1] ||
-      st.cache_tz[2] != st.T_zone[2] || st.cache_tb != st.T_b || st.cache_p != st.pressure) {
+      st.cache_tz[2] != st.T_zone[2] || st.cache_tb != st.T_b || st.cache_p != st.pressure || st.cache_wear != st.wear) {
     for (int z = 0; z < 3; z++) {
       const f64 Tz = 0.65 * st.T_zone[z] + 0.35 * st.T_b_zone[z];
       const f64 wT = Tz < cp.t_opt ? cp.w_cold : cp.w_hot;
       st.cache_lam_z[z] = t.mu_floor + (1.0 - t.mu_floor) * exp(-sq((Tz - cp.t_opt) / wT));
       st.cache_tz[z] = st.T_zone[z];
     }
-    st.cache_lam_k = 0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0);
+    st.cache_lam_k = style == 0.0
+      ? (0.72 + 0.48 * exp(-max(0.0, st.T_b - 25.0) / 110.0))
+      : (0.85 + 0.30 * exp(-max(0.0, st.T_b - 25.0) / 85.0));
     st.cache_rr_p  = pow(t.p0 / max(0.5, st.pressure), t.qsy8);
+    if (style == 0.0) {
+      // Stint grip life: 1.000 fresh -> +1.0% scrub-in peak at W=0.03 -> gradual fade to 0.90 at W=0.78 -> cliff to 0.58 floor
+      const f64 w = st.wear;
+      const f64 scrub = (w > 0.0 && w < 0.30) ? (0.012 * (w / 0.03) * exp(1.0 - w / 0.03)) : 0.0;
+      const f64 fade  = 0.14 * w * (0.45 + 0.55 * w);
+      const f64 cliff = 1.15 * max(0.0, w - 0.78);
+      st.cache_lam_wear = max(0.58, 1.0 + scrub - fade - cliff);
+    } else {
+      st.cache_lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
+    }
     st.cache_tb    = st.T_b;
     st.cache_p     = st.pressure;
+    st.cache_wear  = st.wear;
     st.cache_valid = 1;
   }
 
-  // (arcade: the tyres are always warm enough, and dirt does not matter)
+  // (arcade: the tyres are always warm enough, and dirt/graining/blistering/pickup do not apply)
   const f64 lam_temp = style * 0.85 + (1.0 - 0.85 * style) * (wz[0] * st.cache_lam_z[0] + wz[1] * st.cache_lam_z[1] + wz[2] * st.cache_lam_z[2]);
-  const f64 lam_wear = max(0.35, 1.0 - 0.18 * st.wear * st.wear - 0.35 * max(0.0, st.wear - 0.85));
+  const f64 lam_wear = st.cache_lam_wear;
   const f64 lam_dirt = 1.0 - 0.22 * (1.0 - style) * clamp(st.dirt, 0.0, 1.0);
+  const f64 lam_dmg  = style == 0.0
+    ? (1.0 - 0.22 * st.grain) * (1.0 - 0.28 * st.blister) * (1.0 - 0.18 * st.pickup)
+    : 1.0;
   // Horne & Dreher, NASA TN D-2056: 9 sqrt(psi) knots for a rolling
   // tyre in deep water. Shallow films drain through texture and grooves.
   // Pirelli's intermediate and full wet clear roughly 30 and 80 L/s at
@@ -369,11 +405,15 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
     lam_wet = st.wet_grip;
     spray = min(0.13 * fz, st.spray);
   }
-  const f64 lam_mu = grip_g * cp.dry_mu * lam_temp * lam_wear * lam_dirt * lam_wet;
+  const f64 lam_mu = grip_g * cp.dry_mu * lam_temp * lam_wear * lam_dirt * lam_dmg * lam_wet;
   // Arcade tyres hold more along the car than the brakes ask of them. In the wet that
   // reserve goes, otherwise rain would lengthen no braking and spin no wheel.
   const f64 lam_mx = lam_mu * (1.0 - ARCADE_WET_X * style * smooth(0.0, 0.3, sim_weather.wet));
-  const f64 lam_K = st.cache_lam_k * cp.dry_k * (0.45 + 0.55 * lam_wet);
+  // Thinning tread stiffens blocks (+19% up to cliff, shifting optimal slip angle down ~25%) while hot rubber softens it
+  const f64 lam_K_wear = style == 0.0
+    ? (1.0 + 0.24 * min(st.wear, 0.78) - 0.55 * max(0.0, st.wear - 0.78))
+    : 1.0;
+  const f64 lam_K = st.cache_lam_k * cp.dry_k * (0.45 + 0.55 * lam_wet) * lam_K_wear * (style == 0.0 ? (1.0 - 0.14 * st.grain - 0.10 * st.pickup) : 1.0);
 
   // 4. MF 6.1/6.2 peak limits & cornering/slip stiffnesses
   const f64 g2 = gamma * gamma;
@@ -384,8 +424,9 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
 
   const f64 mu_y = max(0.05, (t.pDy1 + t.pDy2 * dfz) * (1.0 + t.ppy3 * dpi + t.ppy4 * dpi * dpi) * max(0.5, 1.0 - t.pDy3 * g2) * lam_mu);
   const f64 Dy = mu_y * fz;
+  const f64 ky2_cam = style == 0.0 ? (t.pKy2 + 1.5 * g2) : t.pKy2;
   const f64 Kya = max(100.0, t.pKy1 * t.fz0 * (1.0 + t.ppy1 * dpi) * max(0.5, 1.0 - t.pKy3 * abs(gamma))
-                      * sin(t.pKy4 * atan(fz / max(1.0, t.pKy2 * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
+                      * sin(t.pKy4 * atan(fz / max(1.0, ky2_cam * (1.0 + t.ppy2 * dpi) * t.fz0))) * lam_K);
   const f64 Kyg = fz * (t.pKy6 + t.pKy7 * dfz) * (1.0 + t.ppy5 * dpi) * lam_K;
   const f64 SVyg = fz * (t.pVy3 + t.pVy4 * dfz) * gamma * lam_mu;
   const f64 SHy = (Kyg * gamma - SVyg) / (Kya + 1.0);
@@ -393,14 +434,37 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   // 5. Transient carcass deflection ODE (Bernard & Clover 1995; Pacejka 2012 §7.2.2) — exact exponential step
   const f64 ccx = t.ccx0 * (1.0 + 0.6 * dpi) * lam_K;
   const f64 ccy = t.ccy0 * (1.0 + 0.6 * dpi) * lam_K;
-  const f64 sig_x0 = max(t.sigma_min, Kxk / ccx);
-  const f64 sig_y0 = max(t.sigma_min, Kya / ccy);
-  const f64 sig_x = max(t.sigma_min, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
-  const f64 sig_y = max(t.sigma_min, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
-
   const f64 v_rim = in.spin * r_e;
   const f64 v_sx = v_rim - vx;          // + drives forward
   const f64 v_roll = max(abs(vx), abs(v_rim));
+
+  // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
+  const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
+
+  f64 sig_x0, sig_y0, sig_x, sig_y;
+  if (style == 0.0) {
+    // Smooth string-model relaxation length shrinking with contact-patch half-length at low load
+    const f64 a_cp = t.a_ref * sqrt(max(0.04, rn));
+    const f64 sig_fl = max(0.025, 0.35 * a_cp);
+    sig_x0 = max(sig_fl, 0.25 * a_cp + Kxk / (ccx * 1.08));
+    sig_y0 = max(sig_fl, 0.25 * a_cp + Kya / (ccy * 1.08));
+    // Rolling unload protection (Pacejka §7.2.2): rescale deflections when load-dependent base relaxation
+    // sig_0(Fz) changes while rolling (w_low < 1), preventing phantom slip-angle spikes over kerbs/crests
+    // without damping slip buildup during standing launches.
+    if (st.prev_sig_x > 1e-4 && w_low < 1.0) {
+      const f64 blend = 1.0 - w_low;
+      st.u *= mix(1.0, sig_x0 / st.prev_sig_x, blend);
+      st.v *= mix(1.0, sig_y0 / st.prev_sig_y, blend);
+    }
+    st.prev_sig_x = sig_x0; st.prev_sig_y = sig_y0;
+    sig_x = max(sig_fl, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
+    sig_y = max(sig_fl, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
+  } else {
+    sig_x0 = max(t.sigma_min, Kxk / ccx);
+    sig_y0 = max(t.sigma_min, Kya / ccy);
+    sig_x = max(t.sigma_min, sig_x0 * (1.0 - 0.55 * min(1.0, abs(st.u) / (sig_x0 * 0.14))));
+    sig_y = max(t.sigma_min, sig_y0 * (1.0 - 0.55 * min(1.0, abs(st.v) / (sig_y0 * 0.18))));
+  }
 
   const f64 lam_x = v_roll / sig_x, zx = lam_x * h;
   const f64 lam_y = v_roll / sig_y, zy = lam_y * h;
@@ -408,9 +472,6 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 ex = wasm_f64x2_extract_lane(exy, 0), ey = wasm_f64x2_extract_lane(exy, 1);
   const f64 gx = zx > 1e-4 ? (1.0 - ex) / lam_x : h * (1.0 - 0.5 * zx + zx * zx / 6.0);
   const f64 gy = zy > 1e-4 ? (1.0 - ey) / lam_y : h * (1.0 - 0.5 * zy + zy * zy / 6.0);
-
-  // Low-speed critical damping (vanishes smoothly above V_low = 3.0 m/s)
-  const f64 w_low = v_roll < 3.0 ? 0.5 * (1.0 + cos(PI * v_roll / 3.0)) : 0.0;
 
   const f64 u0 = st.u, v0 = st.v;
   st.u = clamp(st.u * ex + v_sx * gx, -1.5 * sig_x, 1.5 * sig_x);
@@ -433,8 +494,10 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 tan_a = v_eval / sig_y - kvy * vy;
 
   // 6. MF 6.1/6.2 pure & combined forces + moments (paired branchless f64x2 transcendentals)
-  const f64 Cx = t.pCx1, Bx = Kxk / (Cx * Dx + 1e-6), Ex = min(1.0, t.pEx1 + t.pEx2 * dfz), yx = Bx * kappa;
-  const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz), ay = tan_a + SHy, yy = By * ay;
+  // Worn tread & hot rubber shift curvature E (sharper/earlier peak when worn, rounder/later peak when hot)
+  const f64 e_shift = style == 0.0 ? (-0.28 * st.wear + 0.12 * clamp((st.T_b - 90.0) / 35.0, -1.0, 1.0)) : 0.0;
+  const f64 Cx = t.pCx1, Bx = Kxk / (Cx * Dx + 1e-6), Ex = min(1.0, t.pEx1 + t.pEx2 * dfz + e_shift), yx = Bx * kappa;
+  const f64 Cy = t.pCy1, By = Kya / (Cy * Dy + 1e-6), Ey = min(1.0, t.pEy1 + t.pEy2 * dfz + e_shift), ay = tan_a + SHy, yy = By * ay;
   const f64 a_eq = sqrt(tan_a * tan_a + sq((Kxk / (Kya + 1.0)) * kappa)) * (tan_a < 0 ? -1.0 : 1.0);
   const f64 Dt = fz * (t.r0 / t.fz0) * (t.qDz1 + t.qDz2 * dfz) * (1.0 + t.qpz1 * dpi);
   const f64 Bt = t.qBz1 + t.qBz2 * dfz, yt = Bt * a_eq;
@@ -464,10 +527,22 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   const f64 Bxa = t.rBx1 * wasm_f64x2_extract_lane(sc_bxy.c, 0);
   const f64 Byk = t.rBy1 * wasm_f64x2_extract_lane(sc_bxy.c, 1);
 
-  const v128_t at_gxy = atan2_x2(wasm_f64x2_make(Bxa * tan_a, Byk * kappa));
-  const SinCos2 sc_gxy = sincos2(wasm_f64x2_mul(wasm_f64x2_make(t.rCx1, t.rCy1), at_gxy));
-  const f64 Gxa = wasm_f64x2_extract_lane(sc_gxy.c, 0);
-  const f64 Gyk = wasm_f64x2_extract_lane(sc_gxy.c, 1);
+  f64 Gxa, Gyk;
+  if (style == 0.0) {
+    // MF 6.1/6.2 Eq. 4.E51/4.E59 with rCx1 = rCy1 = 1.0 and curvature rEx1 = rEy1 = 0.25:
+    // cos(atan(z)) = 1/sqrt(1+z^2) is strictly positive at all slip angles (fixes negative-force inversion & 45 deg pinch).
+    const f64 r_xa = Bxa * tan_a, r_yk = Byk * kappa;
+    const v128_t at_gxy = atan2_x2(wasm_f64x2_make(r_xa, r_yk));
+    const f64 z_xa = r_xa - 0.25 * (r_xa - wasm_f64x2_extract_lane(at_gxy, 0));
+    const f64 z_yk = r_yk - 0.25 * (r_yk - wasm_f64x2_extract_lane(at_gxy, 1));
+    Gxa = 1.0 / sqrt(1.0 + z_xa * z_xa);
+    Gyk = 1.0 / sqrt(1.0 + z_yk * z_yk);
+  } else {
+    const v128_t at_gxy = atan2_x2(wasm_f64x2_make(Bxa * tan_a, Byk * kappa));
+    const SinCos2 sc_gxy = sincos2(wasm_f64x2_mul(wasm_f64x2_make(t.rCx1, t.rCy1), at_gxy));
+    Gxa = wasm_f64x2_extract_lane(sc_gxy.c, 0);
+    Gyk = wasm_f64x2_extract_lane(sc_gxy.c, 1);
+  }
 
   const f64 fx = Gxa * Fx0;
   const f64 fy = Gyk * Fy0;
@@ -480,13 +555,16 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   // 7. Moments: aligning torque (pneumatic trail + residual + turn-slip bore), overturning, rolling resistance
   const SinCos2 sc_tr = sincos2(wasm_f64x2_make(t.qCz1 * at_zt, alpha));
   const f64 trail = max(-0.025, Dt * wasm_f64x2_extract_lane(sc_tr.c, 0) * wasm_f64x2_extract_lane(sc_tr.c, 1));
-  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos(at_10ta);
+  const f64 cos_10ta = cos(at_10ta);
+  const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos_10ta;
+  // MF 6.1 §4.3.2: pneumatic trail acts on slip-angle force only; camber thrust is fore-aft symmetric (zero trail)
+  const f64 fy_trail = style == 0.0 ? (fy - Gyk * (SVyg + (Kyg * gamma - SVyg) * cos_10ta)) : fy;
   f64 Mz_spin = 0.0;
   if (w_low > 0.0) {
     const f64 a_eff = 0.5 * sqrt(sq(t.a_ref * sqrt(max(0.05, rn))) + sq(0.5 * t.width));
     Mz_spin = -w_low * mu_y * fz * (2.0 / 3.0) * a_eff * tanh(2.5 * in.yaw_rate);
   }
-  const f64 mz = -trail * fy + Mzr + Mz_spin;
+  const f64 mz = -trail * fy_trail + Mzr + Mz_spin;
 
   const f64 mx = t.r0 * fz * (t.qsx1 * (fy / t.fz0) + t.qsx2 * gamma);
 
@@ -550,10 +628,15 @@ void sim_tyre(const SimTyre &t, SimTyreState &st, const SimWheelIn &in, f64 h, S
   st.acc_slip_speed += slip_spd * h;
   st.acc_normal  += zc * h;
   st.acc_contact += at * h;
+  if (dom_surf == ROAD || dom_surf == PAINT) {
+    st.acc_road_dt += h;
+    st.acc_fy_wx += (yc.x * fy) * h;
+    st.acc_fy_wy += (yc.y * fy) * h;
+  }
 
   if (dom_surf >= GRASS) st.acc_dirt += abs(vx) * h * 0.08;
-  else if (dom_surf == ROAD && grip_g < 0.96 * (1.0 - 0.38 * clamp(sim_weather.wet, 0.0, 1.0)))
-    st.acc_dirt += abs(vx) * h * 0.012; // marbles off-line
+  else if (dom_surf == ROAD && style > 0.0 && grip_g < 0.96 * (1.0 - 0.38 * clamp(sim_weather.wet, 0.0, 1.0)))
+    st.acc_dirt += abs(vx) * h * 0.012; // arcade path preserved; realistic uses road_marbles -> pickup
 
   // Flat-spot accumulation under wheel lockup above 8 m/s
   if (sim_weather.tyre_wear > 0.0 && abs(vx) > 8.0 && abs(v_rim) < 0.15 * abs(vx)) {
@@ -585,12 +668,20 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // 3 tread surface zones T_zone[0..2] + 3 corresponding carcass bulk bands T_b_zone[0..2]
   // with lateral conduction (G_lat_s, G_lat_b) between inside/middle/outside, coupled to shared inner gas Tg.
   const f64 wet = clamp(sim_weather.wet, 0.0, 1.0);
-  const f64 T_air = sim_weather.air, T_road = sim_weather.road;
-  const f64 h_air = 6.5 + 1.15 * pow(max(0.0, v_avg), 0.8) + (sim_weather.film > 0 ? 95.0 * min(1.6, st.water) : 25.0 * wet);
+  const f64 T_air = sim_weather.air;
+  const f64 T_road = sim_weather.road + (sim_weather.style == 0.0 && st.road_valid ? st.road_temp_delta : 0.0);
+  // Two-way road temperature coupling (style=0): ~45% road conduction / ~55% air convection at 55 m/s
+  // (Farroni et al. 2014; Kelly & Sharp 2012), preserving the ~84 C equilibrium at 32 C road / 24 C air
+  // while doubling sensitivity to cold (6 C) and hot (54 C) asphalt.
+  const f64 h_air_base = sim_weather.style == 0.0
+    ? (4.5 + 0.68 * pow(max(0.0, v_avg), 0.8))
+    : (6.5 + 1.15 * pow(max(0.0, v_avg), 0.8));
+  const f64 h_air = h_air_base + (sim_weather.film > 0 ? 95.0 * min(1.6, st.water) : 25.0 * wet);
   const f64 G_sa = h_air * t.A_tread;
   const f64 G_ba = 0.45 * h_air * t.A_side;
   const f64 a_cp = fz_avg > 1.0 ? (2.0 * t.a_ref * sqrt(clamp(fz_avg / t.fz0, 0.05, 3.0)) * t.width * 0.72) : 0.0;
-  const f64 G_sr = t.h_road * a_cp * (st.acc_touch_dt / dt);
+  const f64 h_road_eff = sim_weather.style == 0.0 ? 480.0 : t.h_road;
+  const f64 G_sr = h_road_eff * a_cp * (st.acc_touch_dt / dt);
 
   // Per-zone tread heat input and load share (fall back to uniform 1/3 if called from synthetic rig with only acc_p_fric)
   f64 Qz[3], wz_avg[3];
@@ -607,12 +698,14 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
       wz_avg[z] = 1.0 / 3.0;
     }
   }
-  const f64 Q_hyst_b = 0.165 * p_hyst;
+  // Worn tread has less rubber mass (heats/cools faster on surface, conducts faster to core, less tread hysteresis)
+  const f64 w_th = sim_weather.style == 0.0 ? st.wear : 0.0;
+  const f64 Q_hyst_b = 0.165 * p_hyst * (1.0 - 0.38 * w_th);
   const f64 Q_brk    = t.G_brake * max(0.0, brake_temp - st.T_g);
 
-  const f64 C_sz  = t.C_s * (1.0 / 3.0);
-  const f64 C_bz  = t.C_b * (1.0 / 3.0);
-  const f64 G_sbz = t.G_sb * (1.0 / 3.0);
+  const f64 C_sz  = t.C_s * (1.0 - 0.50 * w_th) * (1.0 / 3.0);
+  const f64 C_bz  = t.C_b * (1.0 - 0.18 * w_th) * (1.0 / 3.0);
+  const f64 G_sbz = (t.G_sb / (1.0 - 0.35 * w_th)) * (1.0 / 3.0);
   const f64 G_bgz = t.G_bg * (1.0 / 3.0);
   const f64 G_saz = G_sa * (1.0 / 3.0);
   const f64 G_baz = G_ba * (1.0 / 3.0);
@@ -658,13 +751,45 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   // Ideal-gas pressure from gas temperature
   st.pressure = (t.p_cold + P_ATM) * (st.T_g + T_KELVIN) / (T_COLD_REF + T_KELVIN) - P_ATM;
 
-  // Archard + overheat wear (driven by compound wear rate, hottest zone & average surface)
+  // Archard + overheat wear, graining, blistering & marbles pickup
+  const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
+  const CompoundProps cp = compound_props(t, cmp);
+
+  if (sim_weather.style == 0.0 && sim_weather.tyre_wear > 0.0) {
+    // Graining: cold-shear tearing below operating window; cleans reversibly when warm and rolling smoothly
+    const f64 cold_s = clamp((cp.t_opt - 18.0 - st.T_s) / 26.0, 0.0, 1.0);
+    const f64 cold_b = clamp((cp.t_opt - 22.0 - st.T_b) / 26.0, 0.0, 1.0);
+    const f64 cold_f = max(cold_s, 0.65 * cold_b);
+    if (cold_f > 0.0 && p_fric > 3500.0) {
+      const f64 dg = 1.8e-7 * sim_weather.tyre_wear * cp.wear_mult * cold_f * (p_fric - 3500.0) * dt;
+      st.grain = min(1.0, st.grain + dg);
+    } else if (st.grain > 0.0 && st.acc_touch_dt > 0.0) {
+      const f64 warm_f = smooth(cp.t_opt - 12.0, cp.t_opt - 2.0, st.T_s)
+                       * smooth(cp.t_opt - 16.0, cp.t_opt - 6.0, st.T_b);
+      if (warm_f > 0.0) {
+        const f64 dc = 0.0028 * warm_f * clamp(p_fric / 6000.0, 0.25, 1.5) * dt;
+        st.grain = max(0.0, st.grain - dc);
+      }
+    }
+
+    // Blistering: irreversible subsurface carcass overheating (hottest bulk zone + mean core)
+    const f64 T_b_max = max(Tb[0], max(Tb[1], Tb[2]));
+    const f64 T_b_hot = 0.55 * st.T_b + 0.45 * T_b_max;
+    const f64 over_b = max(0.0, T_b_hot - (cp.t_overheat + 2.0));
+    if (over_b > 0.0) {
+      const f64 load_f = 0.45 + 0.55 * clamp(fz_avg / t.fz0, 0.0, 2.5);
+      const f64 db = 2.8e-5 * sim_weather.tyre_wear * cp.wear_mult * over_b * over_b * load_f * dt;
+      st.blister = min(1.0, st.blister + db);
+    }
+  }
+
   if (sim_weather.tyre_wear > 0.0) {
-    const int cmp = (st.compound >= 1 && st.compound <= 4) ? st.compound : 1;
-    const CompoundProps cp = compound_props(t, cmp);
     const f64 T_hot = max(st.T_s, max(T0, max(T1, T2)));
     const f64 over = max(0.0, 0.5 * (st.T_s + T_hot) - cp.t_overheat);
-    const f64 dw = t.k_wear * cp.wear_mult * sim_weather.tyre_wear * wear_m * p_fric * (1.0 + t.k_overheat * over * over) * dt;
+    // Calibrated so a 1998 GT2 soft slick reaches the 78% cliff in ~28-32 Suzuka laps (~60 min; hard slick ~40 laps)
+    const f64 real_wear_scale = sim_weather.style == 0.0 ? 4.2 : 1.0;
+    const f64 dmg_wear = sim_weather.style == 0.0 ? (1.0 + 0.5 * st.blister + 0.25 * st.grain) : 1.0;
+    const f64 dw = t.k_wear * real_wear_scale * cp.wear_mult * dmg_wear * sim_weather.tyre_wear * wear_m * p_fric * (1.0 + t.k_overheat * over * over) * dt;
     st.wear = min(1.0, st.wear + dw);
     // Slow flat-spot rounding as tread wears
     if (dw > 0.0) {
@@ -673,10 +798,45 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
     }
   }
 
-  // Contamination buildup & scrub-off over ~45 m of clean rolling
+  // Contamination buildup & scrub-off over ~45 m of clean rolling (and transfer to living road lattice)
+  const f64 dirt_before = st.dirt;
   st.dirt = clamp(st.dirt + st.acc_dirt, 0.0, 1.0);
+  f64 dirt_scrubbed = 0.0;
   if (st.acc_dirt <= 0.0 && st.acc_touch_dt > 0.0) {
-    st.dirt *= exp(-v_avg * st.acc_touch_dt / 45.0);
+    const f64 dirt_after = st.dirt * exp(-v_avg * st.acc_touch_dt / 45.0);
+    dirt_scrubbed = max(0.0, st.dirt - dirt_after);
+    st.dirt = dirt_after;
+  }
+
+  // Marbles pickup on hot tyres rolling over off-line marbles, scrubbing off over ~150-300 m (faster when weaving/cornering)
+  f64 pickup_take = 0.0;
+  if (sim_weather.style == 0.0 && st.acc_touch_dt > 0.0) {
+    if (st.pickup > 0.0) {
+      const f64 slip_boost = 0.50 + 2.20 * smooth(0.25, 2.2, st.show_slip_speed) + 0.45 * smooth(30.0, 70.0, v_avg);
+      st.pickup *= exp(-v_avg * st.acc_touch_dt * slip_boost / 240.0);
+      if (st.pickup < 1e-5) st.pickup = 0.0;
+    }
+    if (st.road_valid && st.road_marbles > 0.04 && st.acc_road_dt > 0.0) {
+      const f64 sticky = smooth(50.0, 88.0, st.T_s);
+      pickup_take = 0.016 * st.road_marbles * sticky * v_avg * st.acc_road_dt * max(0.0, 1.0 - st.pickup);
+      st.pickup = min(1.0, st.pickup + pickup_take);
+    }
+  }
+
+  // Deposit rubber, marbles, dirt, water clearing, and heat into the living road lattice (style=0)
+  if (sim_weather.style == 0.0 && st.road_valid && st.acc_road_dt > 1e-9 && sim_weather.evolve > 0.0) {
+    const f64 fy_wx = st.acc_fy_wx / st.acc_road_dt, fy_wy = st.acc_fy_wy / st.acc_road_dt;
+    const f64 fy_abs = sqrt(fy_wx * fy_wx + fy_wy * fy_wy);
+    const f64 out_proj = -(fy_wx * st.road_lx + fy_wy * st.road_ly);
+    const int out_dir = out_proj > 200.0 ? 1 : (out_proj < -200.0 ? -1 : 0);
+    const f64 q_cond = G_sr * (st.T_s - T_road);
+    const f64 q_to_road = 0.69 * p_fric + q_cond;
+    const f64 w_fac = cp.wear_mult * max(0.2, sim_weather.tyre_wear) * (1.0 + 1.5 * st.grain + 2.0 * st.blister);
+    f64 dirt_from_road = 0.0;
+    sim_road_deposit(st.road_si, st.road_wi, dt, p_fric, q_to_road, fz_avg, fy_abs, v_avg,
+                     w_fac, dirt_scrubbed, dirt_before, st.road_water_base, cp.drain, pickup_take,
+                     st.T_s, out_dir, dirt_from_road);
+    if (dirt_from_road > 0.0) st.dirt = min(1.0, st.dirt + dirt_from_road);
   }
 
   // Reset step accumulators
@@ -685,6 +845,7 @@ void sim_tyre_slow(const SimTyre &t, SimTyreState &st, f64 speed, f64 brake_temp
   for (int z = 0; z < 3; z++) { st.acc_p_zone[z] = 0; st.acc_wz[z] = 0; }
   st.acc_slip_speed = st.acc_touch_dt = 0;
   st.acc_normal = {}; st.acc_contact = {};
+  st.acc_fy_wx = st.acc_fy_wy = st.acc_road_dt = 0;
 }
 
 void sim_tyre_show(const SimTyre &t, const SimTyreState &st, const SimWheelOut &out, SimWheelState &w) {
@@ -707,4 +868,6 @@ void sim_tyre_show(const SimTyre &t, const SimTyreState &st, const SimWheelOut &
   w.flat = mf;
   w.surface = (f64)out.surface;
   w.touching = out.touching ? 1.0 : 0.0;
+  w.grain = st.grain; w.blister = st.blister; w.pickup = st.pickup;
+  w.under = st.water;
 }

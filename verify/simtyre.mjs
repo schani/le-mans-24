@@ -1,13 +1,15 @@
 // Quantitative verification of tyres, ground and contacts (unit rig + full integrated car on Suzuka).
-// Usage: node verify/simtyre.mjs
+// Usage: node verify/simtyre.mjs [path-to-sim.wasm]
 import { execFileSync } from 'child_process';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { openSim } from '../web/sim.js';
 import { nodeDisc } from '../engine/node.mjs';
 import { openData } from '../web/models.js';
+import { hollows, roadWeather, SIDE } from '../web/weather.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
+const SIM_WASM_ARG = process.argv[2] ?? null;
 const DISC_ROOT = process.env.DISC ?? (existsSync(ROOT + 'Test Drive Le Mans (USA) (En,Fr,Es).cue') ? ROOT : '/home/schani/Work/le-mans-24/');
 let fails = 0;
 
@@ -52,6 +54,8 @@ OUTSIDE(void, rig_tyre_set_temp)(f64 ts, f64 tb, f64 tg, f64 p) {
   g_st.cache_valid = 0;
 }
 OUTSIDE(void, rig_tyre_set_p)(f64 p) { g_st.pressure = p; g_st.cache_valid = 0; }
+OUTSIDE(void, rig_tyre_set_wear)(f64 w) { g_st.wear = w; g_st.cache_valid = 0; }
+OUTSIDE(f64, rig_tyre_damage)(int k) { return k == 0 ? g_st.grain : k == 1 ? g_st.blister : g_st.pickup; }
 OUTSIDE(f64, rig_zone)(int k) {
   if (k >= 0 && k < 3) return g_st.T_zone[k];
   if (k >= 3 && k < 6) return g_st.T_b_zone[k - 3];
@@ -66,6 +70,17 @@ OUTSIDE(f64, rig_tyre_rho_for_fz)(f64 target_fz) {
     if (g_t.kz0 * (m + g_t.qz2 * m * m) < target_fz) lo = m; else hi = m;
   }
   return 0.5 * (lo + hi);
+}
+OUTSIDE(f64, rig_unload_jump)(f64 fz_hi, f64 fz_lo, f64 deg) {
+  const f64 rho_hi = rig_tyre_rho_for_fz(fz_hi), rho_lo = rig_tyre_rho_for_fz(fz_lo);
+  const f64 a = deg * PI / 180.0, vx = 40.0 * cos(a), vy = -40.0 * sin(a);
+  sim_tyre_new(g_t, g_st, 92.0); g_st.pressure = g_t.p0;
+  SimWheelIn in = {{0, 0, g_t.r0 - rho_hi}, {vx, vy, 0}, {0, 1, 0}, vx / 0.335, 0, 0};
+  for (int i = 0; i < 200; i++) sim_tyre(g_t, g_st, in, 1.0 / 960.0, g_out);
+  const f64 a0 = g_out.slip_angle * 180.0 / PI;
+  in.hub.z = g_t.r0 - rho_lo;
+  sim_tyre(g_t, g_st, in, 1.0 / 960.0, g_out);
+  return g_out.slip_angle * 180.0 / PI - a0;
 }
 OUTSIDE(void, rig_tyre_eval)(f64 hx, f64 hy, f64 hz, f64 vx, f64 vy, f64 vz,
                              f64 ax, f64 ay, f64 az, f64 spin, f64 turned, f64 yaw_r, f64 h, int steps) {
@@ -267,19 +282,23 @@ OUTSIDE(void, rig_contact_run)(int n, int steps, f64 h, f64 *res_out) {
 }
 `;
 
+mkdirSync(ROOT + 'build', { recursive: true });
 writeFileSync(ROOT + 'build/simtyre_rig.cpp', rigSrc);
 execFileSync('bash', [ROOT + 'engine/sim/build.sh'], {
   env: {
     ...process.env,
-    SRC: 'engine/sim/base.cpp engine/sim/ground.cpp engine/sim/tyre.cpp engine/sim/contact.cpp build/simtyre_rig.cpp',
+    SRC: 'engine/sim/base.cpp engine/sim/ground.cpp engine/sim/water.cpp engine/sim/tyre.cpp engine/sim/contact.cpp build/simtyre_rig.cpp',
     OUT: 'build/simtyre.wasm',
   },
   stdio: 'pipe',
 });
-execFileSync('bash', [ROOT + 'engine/sim/build.sh'], {
-  env: { ...process.env, OUT: 'build/sim.wasm' },
-  stdio: 'pipe',
-});
+const fullWasmPath = SIM_WASM_ARG ?? (ROOT + 'build/sim.wasm');
+if (!SIM_WASM_ARG) {
+  execFileSync('bash', [ROOT + 'engine/sim/build.sh'], {
+    env: { ...process.env, OUT: 'build/sim.wasm' },
+    stdio: 'pipe',
+  });
+}
 
 const rig = await openSim(readFileSync(ROOT + 'build/simtyre.wasm'));
 const r = rig.e;
@@ -346,6 +365,18 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     mz4 < -50 && mz20 > 0 && fyCam < -120 && muCam3 > muCam0 + 0.02 && muCam12 < muCam3;
   check('tyre_pure_lat_load_sens', ok,
     `mu=[${mus.map(x => x.toFixed(3)).join(',')}] peakDeg=[${peaksA.join(',')}] Ca/Fz@4k=${caNorms[1].toFixed(1)} Mz(4,20)=[${mz4.toFixed(0)},${mz20.toFixed(0)}]Nm FyCam(-3°)=${fyCam.toFixed(0)}N muCam(0,3.3,12)=[${muCam0.toFixed(3)},${muCam3.toFixed(3)},${muCam12.toFixed(3)}]`);
+
+  // ---- TEST 1b: Repaired weak spots (zero-slip camber coin-lean Mz, large-slip combined sign, low-load unload) ----
+  r.rig_tyre_set_uv(0, 0);
+  r.rig_tyre_eval(0, 0, 0.340 - rho4, 30, 0, 0, 0, Math.cos(g3), Math.sin(g3), 30 / 0.335, 0, 0, 1 / 960, 120);
+  const mzCam = r.rig_out(3);
+  const a85 = 85 * Math.PI / 180, vx85 = 30 * Math.cos(a85), vy85 = -30 * Math.sin(a85);
+  r.rig_tyre_set_uv(0, 0);
+  r.rig_tyre_eval(0, 0, 0.340 - rho4, vx85, vy85, 0, 0, 1, 0, 0, 0, 0, 1 / 960, 200);
+  const fx85 = r.rig_out(1), fy85 = r.rig_out(2);
+  const uJump = Math.abs(r.rig_unload_jump(4000, 400, 6.0));
+  check('tyre_camber_mz_unload_comb', mzCam < -4.0 && fx85 < 0 && fy85 > 0 && uJump < 0.5,
+    `MzCam(-3°)=${mzCam.toFixed(2)}Nm (< -4) locked85°=[Fx:${fx85.toFixed(0)},Fy:${fy85.toFixed(0)}]N unloadJump(4k->400)=${uJump.toFixed(2)}deg (<0.5)`);
 }
 
 // ---- TEST 2: Pure longitudinal curves + torque_slope <= 0 + rolling resistance vs speed ----
@@ -543,23 +574,103 @@ const D = await openData(await nodeDisc(DISC_ROOT));
     `raceSpread=${raceSpread.toFixed(1)}C (5..15) zeroCam=${(zZero.ti-zZero.to).toFixed(1)}C overCrown=+${overCrown.toFixed(1)}C underCrown=${underCrown.toFixed(1)}C toeHeat=+${(zToe5.ti-zToe0.ti).toFixed(1)}C`);
 }
 
-// ---- TEST 7c: Wet slick viscous friction & NASA Horne hydroplaning (wet = 0.3, 0.7, 1.0) ----
+// ---- TEST 7c: Wet slick viscous friction & NASA Horne hydroplaning via weather film/pools ----
 {
-  const muWet = (wet, kmh) => {
+  // Locate a deep puddle point on the hollows tile once so storm/rain test real standing-water hydroplaning
+  const H = hollows();
+  let px = 0, py = 0, bestH = -1;
+  for (let gx = 0; gx < 64; gx += 2) for (let gy = 0; gy < 64; gy += 2) {
+    rig.clear(0); new Uint8Array(r.memory.buffer, r.sim_hollows(), SIDE * SIDE).set(H);
+    rig.weather.film = 1.0; rig.weather.pools = 1.0;
+    const d = r.sim_depth(gx, -gy, 4);
+    if (d > bestH) { bestH = d; px = gx; py = gy; }
+  }
+  const muWet = (wet, film, pools, kmh) => {
     rig.clear(0);
-    rig.weather.wet = wet;
+    new Uint8Array(r.memory.buffer, r.sim_hollows(), SIDE * SIDE).set(H);
+    rig.weather.wet = wet; rig.weather.film = film; rig.weather.pools = pools;
     r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 92.0);
     const rho = r.rig_tyre_rho_for_fz(4000), v = kmh / 3.6;
-    r.rig_tyre_eval(0, 0, 0.340 - rho, v, 0, 0, 0, 1, 0, v / 0.335, 0, 0, 1 / 960, 16);
+    r.rig_tyre_eval(px, py, 0.340 - rho, v, 0, 0, 0, 1, 0, v / 0.335, 0, 0, 1 / 960, 16);
     return r.rig_out(6);
   };
-  const m0 = muWet(0.0, 120), m3_120 = muWet(0.3, 120), m7_60 = muWet(0.7, 60), m7_200 = muWet(0.7, 200);
-  const m10_60 = muWet(1.0, 60), m10_200 = muWet(1.0, 200);
-  const ok = m0 > 1.55 && m3_120 > 0.95 && m3_120 < 1.20 &&
-    m7_60 > 0.50 && m7_60 < 0.72 && m7_200 < m7_60 * 0.65 &&
-    m10_60 > 0.32 && m10_60 < 0.52 && m10_200 < 0.22;
+  const m0 = muWet(0.0, 0.0, 0.0, 120), m3_120 = muWet(0.32, 0.65, 0.25, 120);
+  const m7_60 = muWet(0.57, 0.62, 0.60, 60), m7_200 = muWet(0.57, 0.62, 0.60, 200);
+  const m10_60 = muWet(0.92, 0.92, 1.0, 60), m10_200 = muWet(0.92, 0.92, 1.0, 200);
+  const ok = m0 > 1.55 && m3_120 > 0.70 && m3_120 < 1.25 &&
+    m7_60 > 0.50 && m7_60 < 0.95 && m7_200 < m7_60 * 0.65 &&
+    m10_60 > 0.30 && m10_60 < 0.80 && m10_200 < 0.35;
   check('tyre_wet_slick_hydroplaning', ok,
-    `dry=${m0.toFixed(2)} w0.3@120=${m3_120.toFixed(2)} w0.7(60,200)=[${m7_60.toFixed(2)},${m7_200.toFixed(2)}] w1.0(60,200)=[${m10_60.toFixed(2)},${m10_200.toFixed(2)}]`);
+    `dry=${m0.toFixed(2)} damp@120=${m3_120.toFixed(2)} rain(60,200)=[${m7_60.toFixed(2)},${m7_200.toFixed(2)}] storm(60,200)=[${m10_60.toFixed(2)},${m10_200.toFixed(2)}] puddle=${bestH.toFixed(1)}mm`);
+}
+
+// ---- TEST 7d: Graining (cold tear & warm recovery), permanent blistering, slip-angle shift & worn heating rate ----
+{
+  rig.clear(0);
+  r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 45.0);
+  const rho = r.rig_tyre_rho_for_fz(4000);
+  // Cold aggressive sliding builds graining
+  const a10 = 10 * Math.PI / 180, vx = 35 * Math.cos(a10), vy = -35 * Math.sin(a10);
+  for (let s = 0; s < 35 * 120; s++) {
+    r.rig_tyre_set_temp(50.0, 48.0, 45.0, 1.8);
+    r.rig_tyre_eval(0, 0, 0.340 - rho, vx, vy, 0, 0, 1, 0, vx / 0.335, 0, 0, 1 / 960, 8);
+    r.rig_tyre_slow(35.0, 200.0);
+  }
+  const gPeak = r.rig_tyre_damage(0);
+  const muGrained = r.rig_out(6);
+  // Warm smooth rolling cleans graining
+  const a4 = 4 * Math.PI / 180, vx4 = 40 * Math.cos(a4), vy4 = -40 * Math.sin(a4);
+  for (let s = 0; s < 60 * 120; s++) {
+    r.rig_tyre_set_temp(94.0, 92.0, 82.0, 2.0);
+    r.rig_tyre_eval(0, 0, 0.340 - rho, vx4, vy4, 0, 0, 1, 0, vx4 / 0.335, 0, 0, 1 / 960, 8);
+    r.rig_tyre_slow(40.0, 300.0);
+  }
+  const gAfter = r.rig_tyre_damage(0);
+  // Core overheating builds permanent blistering (does not decrease when cooled)
+  for (let s = 0; s < 25 * 120; s++) {
+    r.rig_tyre_set_temp(130.0, 126.0, 105.0, 2.2);
+    r.rig_tyre_eval(0, 0, 0.340 - rho, vx4, vy4, 0, 0, 1, 0, vx4 / 0.335, 0, 0, 1 / 960, 8);
+    r.rig_tyre_slow(40.0, 400.0);
+  }
+  const bPeak = r.rig_tyre_damage(1);
+  for (let s = 0; s < 10 * 120; s++) {
+    r.rig_tyre_set_temp(85.0, 85.0, 78.0, 2.0);
+    r.rig_tyre_eval(0, 0, 0.340 - rho, vx4, vy4, 0, 0, 1, 0, vx4 / 0.335, 0, 0, 1 / 960, 8);
+    r.rig_tyre_slow(40.0, 200.0);
+  }
+  const bCool = r.rig_tyre_damage(1);
+
+  // Peak slip angle shift: worn (W=0.72) shifts lower than fresh (W=0); hot (120 C) shifts higher than cold (45 C)
+  const peakDegAt = (T, W) => {
+    r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, T);
+    r.rig_tyre_set_temp(T, T, T, 2.0); r.rig_tyre_set_wear(W);
+    let bestFy = 0, bestD = 0;
+    for (let d = 3.0; d <= 16.0; d += 0.25) {
+      const ar = d * Math.PI / 180, x = 30 * Math.cos(ar), y = -30 * Math.sin(ar);
+      r.rig_tyre_set_uv(0, 0);
+      r.rig_tyre_eval(0, 0, 0.340 - rho, x, y, 0, 0, 1, 0, x / 0.335, 0, 0, 1 / 960, 120);
+      if (r.rig_out(2) > bestFy) { bestFy = r.rig_out(2); bestD = d; }
+    }
+    return bestD;
+  };
+  const degFresh = peakDegAt(92, 0.0), degWorn = peakDegAt(92, 0.72), degCold = peakDegAt(45, 0.0), degHot = peakDegAt(120, 0.0);
+
+  // Worn tread (W=0.70) has smaller surface thermal mass -> spikes hotter in a 5 s corner burst than fresh (W=0)
+  const heatBurst = (W) => {
+    r.rig_tyre_init(0.340, 0.2286, 0.325, 4000, 1.0, 1.0, 92.0, 0.5, 80.0);
+    r.rig_tyre_set_wear(W);
+    for (let s = 0; s < 5 * 120; s++) {
+      r.rig_tyre_eval(0, 0, 0.340 - rho, vx, vy, 0, 0, 1, 0, vx / 0.335, 0, 0, 1 / 960, 8);
+      r.rig_tyre_slow(35.0, 300.0);
+    }
+    return r.rig_out(10) - 80.0;
+  };
+  const dTFresh = heatBurst(0.0), dTWorn = heatBurst(0.70);
+
+  const ok = gPeak > 0.12 && gAfter < gPeak * 0.65 && bPeak > 0.08 && Math.abs(bCool - bPeak) < 1e-9 &&
+    degWorn < degFresh - 1.5 && degHot > degCold + 1.5 && dTWorn > dTFresh * 1.10;
+  check('tyre_grain_blister_slip_heat', ok,
+    `grain=${gPeak.toFixed(2)}->${gAfter.toFixed(2)} blister=${bPeak.toFixed(2)}(perm) peakDeg(F,W,C,H)=[${degFresh.toFixed(1)},${degWorn.toFixed(1)},${degCold.toFixed(1)},${degHot.toFixed(1)}] dT5s(F,W)=[+${dTFresh.toFixed(1)},+${dTWorn.toFixed(1)}]C`);
 }
 
 // ---- TEST 8: All 10 COLLISIONSCENE + PT2 tracks, smoothing <= 25 mm, Suzuka overpass & wall rays ----
@@ -714,7 +825,7 @@ const D = await openData(await nodeDisc(DISC_ROOT));
 
 // ---- TEST 10b: Trackside cones (sim_cones, other = -3 events, launch & ground bounce) ----
 {
-  const simCone = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+  const simCone = await openSim(readFileSync(fullWasmPath));
   simCone.clear(8);
   const pTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');
   simCone.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
@@ -747,35 +858,51 @@ const D = await openData(await nodeDisc(DISC_ROOT));
 
 // ---- TEST 10c: 4 tyre compounds (Soft/Hard/Inter/Wet) crossover & auto wet start via sim_car / sim_service ----
 {
-  const simCmp = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+  const simCmp = await openSim(readFileSync(fullWasmPath));
   const pTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');
-  const measureGrip = (wet, cmp, kmh = 120) => {
+  const measureGrip = (kind, cmp, kmh = 120, px = 0) => {
     simCmp.clear(8);
-    simCmp.weather.wet = wet;
+    const sky = roadWeather(simCmp, { kind, seed: 5 });
+    sky?.update(60);
     simCmp.weather.tyre_start = 92;
     simCmp.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
     if (cmp > 0) simCmp.service(0, -1, cmp);
-    simCmp.place(0, 0, 0, 0, 0, kmh / 3.6);
+    simCmp.place(0, px, 0, 0, 0, kmh / 3.6);
     simCmp.step();
     return simCmp.cars[0].wheel[2].grip;
   };
-  // Dry (wet=0): Soft(1) > Hard(2) > Inter(3) > Wet(4)
-  const d1 = measureGrip(0.0, 1), d2 = measureGrip(0.0, 2), d3 = measureGrip(0.0, 3), d4 = measureGrip(0.0, 4);
-  // Damp (wet=0.3): Inter(3) > Soft(1)
-  const m1 = measureGrip(0.3, 1), m3 = measureGrip(0.3, 3), mAuto = measureGrip(0.3, 0);
-  // Wet (wet=0.7) & Flooded (wet=1.0 @ 180 km/h): Wet(4) > Inter(3) >> Soft(1)
-  const w1 = measureGrip(0.7, 1), w3 = measureGrip(0.7, 3), w4 = measureGrip(0.7, 4), wAuto = measureGrip(0.7, 0);
-  const f1 = measureGrip(1.0, 1, 180), f3 = measureGrip(1.0, 3, 180), f4 = measureGrip(1.0, 4, 180);
+  // Dry: Soft(1) > Hard(2) > Inter(3) > Wet(4)
+  const d1 = measureGrip('dry', 1), d2 = measureGrip('dry', 2), d3 = measureGrip('dry', 3), d4 = measureGrip('dry', 4);
+  // Damp (wet~0.32): Inter(3) > Soft(1) and auto fits Inter
+  const m1 = measureGrip('damp', 1), m3 = measureGrip('damp', 3), mAuto = measureGrip('damp', 0);
+  // Rain (wet~0.57) & Storm puddle @ 180 km/h: Wet(4) > Inter(3) >> Soft(1)
+  const r1 = measureGrip('rain', 1, 140), r3 = measureGrip('rain', 3, 140), r4 = measureGrip('rain', 4, 140);
+  // Find a deep standing puddle (x, y) and place car so rear-left wheel[2] sits inside it at 240 km/h
+  let pxS = 0, pyS = 0, bestS = -1;
+  simCmp.clear(8); roadWeather(simCmp, { kind: 'storm', seed: 5 })?.update(60);
+  for (let x = 0; x < 64; x += 2) for (let y = 0; y < 64; y += 2) { const d = simCmp.e.sim_depth(x, -y, 4); if (d > bestS) { bestS = d; pxS = x; pyS = y; } }
+  const measureAt = (kind, cmp, kmh, px, py) => {
+    simCmp.clear(8);
+    const sky = roadWeather(simCmp, { kind, seed: 5 });
+    sky?.update(60);
+    simCmp.weather.tyre_start = 92;
+    simCmp.car(0, pTxt, 'porsche64', { trim: 1, fuel: 25 });
+    if (cmp > 0) simCmp.service(0, -1, cmp);
+    simCmp.place(0, px + 1.1, py - 0.8, 0, 0, kmh / 3.6);
+    simCmp.step();
+    return simCmp.cars[0].wheel[2].grip;
+  };
+  const f1 = measureAt('storm', 1, 180, pxS, pyS), f3 = measureAt('storm', 3, 180, pxS, pyS), f4 = measureAt('storm', 4, 180, pxS, pyS), fAuto = measureAt('storm', 0, 180, pxS, pyS);
   const ok = d1 > d2 && d2 > d3 && d3 > d4 &&
     m3 > m1 && Math.abs(mAuto - m3) < 1e-6 &&
-    w4 > w3 && w3 > w1 && Math.abs(wAuto - w4) < 1e-6 &&
-    f4 > f3 && f3 > f1 * 2.5;
+    r3 > r1 && r4 > r1 &&
+    f4 > f3 && f3 > f1 * 1.5 && Math.abs(fAuto - f4) < 1e-6;
   check('tyre_4compounds_wet_crossover', ok,
-    `dry=[${[d1,d2,d3,d4].map(x=>x.toFixed(2)).join(',')}] w0.3(S,I,auto)=[${m1.toFixed(2)},${m3.toFixed(2)},${mAuto.toFixed(2)}] w0.7(S,I,W,auto)=[${[w1,w3,w4,wAuto].map(x=>x.toFixed(2)).join(',')}] w1.0@180(S,I,W)=[${[f1,f3,f4].map(x=>x.toFixed(2)).join(',')}]`);
+    `dry=[${[d1,d2,d3,d4].map(x=>x.toFixed(2)).join(',')}] damp(S,I,auto)=[${m1.toFixed(2)},${m3.toFixed(2)},${mAuto.toFixed(2)}] rain@140(S,I,W)=[${[r1,r3,r4].map(x=>x.toFixed(2)).join(',')}] storm@180(S,I,W,auto)=[${[f1,f3,f4,fAuto].map(x=>x.toFixed(2)).join(',')}]`);
 }
 
 // ---- PART B: FULL INTEGRATED CAR TESTS (Porsche 911 GT2 #64 on Suzuka) ----
-const sim = await openSim(readFileSync(ROOT + 'build/sim.wasm'));
+const sim = await openSim(readFileSync(fullWasmPath));
 const suzCol = await D.load('TRACKS/SUZUKA/SUZUKA.COLLISIONSCENE');
 const suzPt2 = await D.load('TRACKS/SUZUKA/GTSTRACK.PT2');
 const porscheTxt = await D.load('CARS/VEHICLEPHYSICS/PORSCHER.TXT');

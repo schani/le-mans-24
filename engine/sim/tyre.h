@@ -35,6 +35,7 @@ struct SimTyreState {
   f64 T_zone[3], T_b_zone[3];           // inner, middle, outer surface & bulk temperatures (C)
   f64 pressure;                         // current gauge pressure (bar)
   f64 wear, dirt;                       // 0..1 tread wear, 0..1 surface contamination
+  f64 grain, blister, pickup;           // 0..1 cold-tear graining, permanent core blistering, hot marbles pickup
   f64 flat[FLAT_BINS];                  // circumferential flat-spot depth (m)
   // accumulated over the inner substeps of one 1/120 s step, consumed by sim_tyre_slow() / sim_tyre_show()
   f64 acc_p_fric, acc_p_hyst, acc_fz, acc_v, acc_dt, acc_dirt, acc_wear_mult;
@@ -49,13 +50,20 @@ struct SimTyreState {
   int area[4];                          // remembered ground area per enveloping cam (-1 none)
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho, prev_z_eff, prev_flat;  // previous radial state for exact bump/flat-spot vertical damping (m)
-  // Per-1/120s-step transcendental cache (constant across all 8 inner substeps; invalidated automatically if T, P or compound changes)
-  f64 cache_tz[3], cache_tb, cache_p;
-  f64 cache_lam_z[3], cache_lam_k, cache_rr_p;
+  f64 prev_sig_x, prev_sig_y;           // previous relaxation lengths for unload-spike-free transient scaling (m)
+  // Per-1/120s-step transcendental cache (constant across all 8 inner substeps; invalidated automatically if T, P, wear or compound changes)
+  f64 cache_tz[3], cache_tb, cache_p, cache_wear;
+  f64 cache_lam_z[3], cache_lam_k, cache_rr_p, cache_lam_wear;
   int cache_valid;
   f64 water, lift, wake, wet_grip, spray;
   bool wet_valid;
   int compound;                         // 1 soft slick, 2 hard slick, 3 intermediate, 4 wet (inside SimWorld)
+  // Per-1/120s-step cached living-road lattice sample (read once on substep 0, deposited in sim_tyre_slow)
+  int road_valid, road_si, road_wi;
+  f64 road_grip_mult, road_rubber, road_marbles, road_dirt, road_water_clear, road_temp_delta;
+  f64 road_water_base, road_lx, road_ly;
+  f64 acc_fy_wx, acc_fy_wy;             // world lateral force*h for outward marble fling direction
+  f64 acc_road_dt;                      // time spent on ROAD/PAINT this step
 };
 
 void sim_tyre_fit(const SimTyre &, SimTyreState &, f64 temperature, int compound); // fit compound 1..4
@@ -77,7 +85,32 @@ struct TrackEdge {
 int sim_query_faces(V3 bmin, V3 bmax, const TrackFace **out, int max_out, f64 &thickness);
 int sim_query_edges(V3 bmin, V3 bmax, const TrackEdge **out, int max_out);
 f64 sim_track_smooth_max_dev();         // max vertical lift of cubic smoothing over road triangles (m)
-int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off);
+struct RoadSample {
+  int valid, si, wi;
+  f64 grip_mult, rubber, marbles, dirt, water_clear, temp_delta, off, lx, ly;
+};
+
+int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off, RoadSample *road_io = nullptr, bool refresh_road = true);
+void sim_road_deposit(int si, int wi, f64 dt, f64 p_fric, f64 q_to_road, f64 fz, f64 fy_abs,
+                      f64 v_spd, f64 wear_fac, f64 dirt_drop, f64 dirt_tyre,
+                      f64 water_base, f64 drain, f64 pickup_take, f64 T_s,
+                      int outward_dir, f64 &dirt_pickup_out);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
+// Living road lattice along the racing line (pointer-free POD inside SimWorld, ~328 KB)
+static constexpr int ROAD_S = 1024, ROAD_W = 16;
+
+struct SimRoadState {
+  int init_done, sweep_idx, steps, _pad;
+  f64 init_rubber, lap_length;
+  float rubber[ROAD_S][ROAD_W];
+  float marbles[ROAD_S][ROAD_W];
+  float dirt[ROAD_S][ROAD_W];
+  float water_clear[ROAD_S][ROAD_W];
+  float temp_delta[ROAD_S][ROAD_W];
+};
+
+extern SimRoadState *sim_world_road() __attribute__((weak)); // world.cpp storage inside SimWorld
+void sim_road_step(f64 dt);                                  // once per 120 Hz step relaxation sweep
+
 void sim_cones_reset();                 // clears placed trackside cones (called by sim_track)
 extern SimCone *sim_world_cones(int *&count_ptr) __attribute__((weak)); // world.cpp storage inside SimWorld
