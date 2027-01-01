@@ -21,6 +21,8 @@ const size = (width, height) => b.send('Emulation.setDeviceMetricsOverride', { w
 await step('settings', async () => {
   await shown('track'); await size(1920, 1080); await sleep(1300); await pic('before');
   await rapid('Escape', 'ArrowRight', 'ArrowDown', 'ArrowRight'); await b.until("sheet.open && settings.graphics === 'poster' && settings.inks !== 'track'", 4000);
+  await key('KeyM'); ok('M mutes music and saves the choice', await E("!settings.music && JSON.parse(localStorage.setup).music === false"));
+  await key('KeyM'); ok('M restores music', await E("settings.music && document.querySelector('[data-id=music]').textContent.includes('On')"));
   await sleep(650); await pic('inks'); ok('rapid keys across the settings sheet', await E("document.activeElement.dataset.id === 'inks'"));
   await rapid('ArrowLeft', 'ArrowUp', 'ArrowLeft'); await size(390, 844); await sleep(500); await pic('phone');
   const click = async (selector, fraction = 0.5) => { const pos = await E(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x + r.width * ${fraction}, y: r.y + r.height / 2 }; })()`); for (const type of ['mousePressed','mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 }); };
@@ -42,5 +44,11 @@ await step('weather and hour', async () => {
   await rapid('KeyE','ArrowDown','ArrowDown','ArrowDown'); await sleep(300); ok('no weather row in Poster', /Laps/.test(await spoken())); await pic('other-ink');
   await rapid('KeyE','ArrowUp','Enter'); await b.until('sheet.open'); await rapid('ArrowRight','Escape'); await sleep(300);
   await rapid('KeyE','ArrowDown','ArrowDown'); await sleep(300); ok('Original omits the hour outside Le Mans', /Laps/.test(await spoken()), await spoken()); await pic('original');
+});
+await step('without canvas', async () => {
+  await b.send('Page.addScriptToEvaluateOnNewDocument', {source: 'self.OffscreenCanvas = undefined'});
+  await b.goto(`http://127.0.0.1:${server.address().port}/`); await sleep(500);
+  await b.until("document.getElementById('error')?.textContent.includes('OffscreenCanvas')", 15000);
+  ok('plain explanation when the posters are unavailable', await vis('menu') && !(await vis('posters')) && await E("!document.querySelector('form')")); await pic('unsupported');
 });
 console.log(bad ? bad + ' FAILED' : 'all right'); b.close(); process.exit(bad ? 1 : 0);

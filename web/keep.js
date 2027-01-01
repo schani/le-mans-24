@@ -1,7 +1,7 @@
-// Takes out of an archive (archive.js) what the game can need of its disc: the file system and all files except films and the music of the menus.
+// Takes out of an archive (archive.js) what the game can need of its disc: the file system and all files except films and unused race music.
 // keepDisc(archive, tell) gives { extents, parts }: see openKept in disc.js. No .cue is needed: every raw sector (2352 bytes) says where on the disc it belongs. tell(part of the work done)
 import { PVD, root, folder } from './disc.js';
-const SECTOR = 2352, OTHER = -1e9, LIMIT = 1 << 20, GAP = 300, UNUSED = n => /\.(SFD|DA)$/.test(n) || /\/MUSIC[^/]*\.STREAM$/.test(n) && !n.endsWith('/MUSICC1.STREAM'); // (.DA: sound tracks, which are not data.) A track of data may begin with a gap of up to three seconds that is empty or bears other numbers: 225 sectors
+const SECTOR = 2352, OTHER = -1e9, LIMIT = 1 << 20, GAP = 300, UNUSED = n => /\.(SFD|DA)$/.test(n) || /\/MUSIC[^/]*\.STREAM$/.test(n) && !n.endsWith('/MUSICC1.STREAM') && !n.endsWith('/MUSICUI.STREAM'); // (.DA: sound tracks, which are not data.) A track of data may begin with a gap of up to three seconds that is empty or bears other numbers: 225 sectors
 const TABLE = new Uint32Array(2048); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? c >>> 1 ^ 0xd8018001 : c >>> 1; TABLE[i] = c; } for (let k = 256; k < 2048; k++) TABLE[k] = TABLE[k - 256] >>> 8 ^ TABLE[TABLE[k - 256] & 255];
 // the checksum in every sector, eight bytes at a time
 function sound(s) { const [T, v] = [TABLE, s]; let c = 0; for (let i = 0; i < 2064; i += 8) { c ^= v[i] | v[i + 1] << 8 | v[i + 2] << 16 | v[i + 3] << 24; c = T[1792 + (c & 255)] ^ T[1536 + (c >>> 8 & 255)] ^ T[1280 + (c >>> 16 & 255)] ^ T[1024 + (c >>> 24)] ^ T[768 + v[i + 4]] ^ T[512 + v[i + 5]] ^ T[256 + v[i + 6]] ^ T[v[i + 7]]; } return c >>> 0 === (v[2064] | v[2065] << 8 | v[2066] << 16 | v[2067] << 24) >>> 0; }

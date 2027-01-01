@@ -10,7 +10,7 @@ The game itself, its state and its sound are the original's, bit for bit. The pi
 
 ## Play
 
-You need one file: the image of the disc of *Test Drive Le Mans* (USA), packed as `.7z` or `.zip` with the disc's `.bin` tracks inside. Choose it in the page or drop it there. It stays on your computer: the page unpacks it in the browser (about 15 seconds for a `.7z`, 2 for a `.zip`) and uploads nothing. The browser remembers the 55 MB of the 1.2 GB that the race needs, so next time the menu is there at once; "Remove from browser" deletes them. An unpacked image works as well: choose the `.cue` (or `.gdi`) together with all its tracks.
+You need one file: the image of the disc of *Test Drive Le Mans* (USA), packed as `.7z` or `.zip` with the disc's `.bin` tracks inside. Choose it in the page or drop it there. It stays on your computer: the page unpacks it in the browser (about 15 seconds for a `.7z`, 2 for a `.zip`) and uploads nothing. The browser remembers the 60 MB of the 1.2 GB that the race needs, so next time the menu is there at once; "Remove from browser" deletes them. An unpacked image works as well: choose the `.cue` (or `.gdi`) together with all its tracks.
 
 Online: [schani.github.io/le-mans-24](https://schani.github.io/le-mans-24/), always the newest state of the branch `main` (`.github/workflows/pages.yml`), or [lemans24.flingit.run](https://lemans24.flingit.run). On your own computer, with nothing but Node:
 
@@ -25,6 +25,8 @@ The new graphics need a real graphics card (without one the page falls back to t
 ![Three racing posters: the circuit of Suzuka, a Porsche in front of the sun, and the cars on the grid](docs/posters.jpg)
 
 Circuit, car and race are chosen on three racing posters, drawn live from the models on your disc. The first shows the circuit in its landscape, the second the car, which can be turned with the mouse or the right stick, the third the grid with all settings of the race. Arrows and Enter, a controller, the mouse or a finger will do; the space bar (Menu button) starts a race at once. Esc or B on the circuit poster opens Settings. On the grid, press Up from Start and confirm to open the same sheet. Here you can change the graphics, sound and vibration, see the keys, assign controller buttons, choose another image or remove the stored disc after confirmation. Esc or B goes back.
+
+Press a key or click to hear the menu music and button sounds from the disc. M switches the music on or off in the selector. In a race M still switches motor sounds. If the browser kept the disc before menu music was added, open Settings and choose the image again once.
 
 On the grid, choose a start time in half-hour steps. New and Poster allow this on every circuit, Original only at Le Mans. In New, choose dry weather, a damp track, showers, rain or a thunderstorm. Each start rolls a new weather seed.
 

@@ -20,6 +20,7 @@ const sheet = {
   res: ['Sharpness', 'max', [['max', 'As sharp as the screen'], ['1', '640 × 480'], ['2', '1280 × 960'], ['3', '1920 × 1440']]],
   rate: ['Frame rate', 'max', [['max', 'Smooth, as fast as the screen'], ['30', '30 per second']]],
   motors: ['Motor sound', 'original', [['original', 'Original'], ['simulated', 'Simulated']]],
+  music: ['Music (M)', true, [[false, 'Off'], [true, 'On']]],
   volume: ['Volume', '0.8', 0, 1], vibration: ['Vibration', true, [[false, 'Off'], [true, 'On']]]
 };
 const all = { ...race, ...sheet }, max = (s, id) => id === 'grid' ? s.ai + 1 : all[id][3];

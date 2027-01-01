@@ -24,6 +24,16 @@ onmessage = async ({ data: m }) => { try {
     if (!disc.files.has('/LEMANS24.BIN') || await sum(await disc.load('/LEMANS24.BIN')) !== PROGRAM) throw new Error('This is not the USA version of Test Drive Le Mans for the Dreamcast. The page needs exactly that one.');
     const [tr, ca] = await Promise.all([text('/TRACKS.TXT'), text('/TEAMS.TXT')]);
     postMessage({ cmd: 'disc', tracks: records(tr, 'lmTrackInfo'), cars: records(ca, 'StaticTeamData') }); }
+  else if (m.cmd === 'menuSound') {
+    // Old stored images lack the stream. Neither a missing track nor a bad sound bank should stop the race.
+    const { sounds, stream } = await import('./music.js'), path = '/MUSICUI.STREAM', f = disc.files.get(path);
+    let effects, track;
+    try { effects = sounds(await disc.load('/UISOUND.KAT')); } catch (e) { console.warn(e.message); }
+    if (f && (!m.kept || m.kept.some(([a, n]) => a <= f.lba && f.lba < a + n))) {
+      try { track = stream(await disc.load(path)); } catch (e) { console.warn(e.message); }
+    }
+    postMessage({ cmd: 'menuSound', track, effects }, [...effects ?? [], ...track ? [track] : []].flatMap(s => s.channels.map(c => c.buffer)));
+  }
   else if (m.cmd === 'start') { await engineReady; await start(m); } } catch (e) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); } };
 
 async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth = 1, jobs = [], graphics, motors: shared }) {

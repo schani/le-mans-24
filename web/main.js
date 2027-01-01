@@ -1,13 +1,14 @@
 // The page: disc selection, menu, input, picture and sound output. The game itself runs in worker.js.
-import './isolate.js'; import { setOf, lettersOf } from './inks.js'; import { css, reads } from './sign.js'; import { tracks, cars, settings, fields, turn, options } from './settings.js'; import { Controllers, ASSIGNABLE, sourceName } from './controller.js'; import * as kept from './kept.js'; import { Selection, KEYBOARD } from './select.js'; import { M, SIZE as MOTORS, WORKERS } from './motors.js';
+import './isolate.js'; import { MenuSound } from './music.js'; import { setOf, lettersOf } from './inks.js'; import { css, reads } from './sign.js'; import { tracks, cars, settings, fields, turn, options } from './settings.js'; import { Controllers, ASSIGNABLE, sourceName } from './controller.js'; import * as kept from './kept.js'; import { Selection, KEYBOARD } from './select.js'; import { M, SIZE as MOTORS, WORKERS } from './motors.js';
 const $ = id => document.getElementById(id), fail = m => { $('error').textContent = m; $('error').hidden = !m; };
 const NO_SHARED = 'The game needs shared memory, and the browser does not allow it here. If this is a private window, try a normal one.';
 const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384;
 let source, worker, unpacker, painter, painterMode = null, C, CF, ring, audio, gain, running = null, info, shown = 0;
 const saved = (() => { try { return JSON.parse(localStorage.setup ?? '{}'); } catch { return {}; } })();
+const music = new MenuSound(saved);
 // ---- disc
 function newWorker() { worker?.terminate(); worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' }); worker.onmessage = ({ data }) => on[data.cmd](data); worker.onerror = e => on.error({ message: e.message || 'The game could not be loaded.' }); return new Promise(r => { on.disc = d => { r(d); }; worker.postMessage({ cmd: 'disc', ...source }); }); }
-async function useDisc(files, remote, disc) { fail(''); stopUnpacking(); painter?.terminate(); painter = null; painterMode = null; source = { files, remote, kept: disc?.extents }; info = null; posters.close(); $('menu').hidden = false; $('discText').textContent = 'Reading the disc…'; info = await newWorker(); dirty = false; $('unpacked').hidden = true; $('disc').className = 'done'; $('discText').textContent = disc?.name ?? files.find(f => SHEET.test(f.name))?.name; $('pickLabel').firstChild.data = 'Change'; menu();
+async function useDisc(files, remote, disc) { music.reset(); $('missing').hidden = true; fail(''); stopUnpacking(); painter?.terminate(); painter = null; painterMode = null; source = { files, remote, kept: disc?.extents }; info = null; posters.close(); $('menu').hidden = false; $('discText').textContent = 'Reading the disc…'; info = await newWorker(); dirty = false; $('unpacked').hidden = true; $('disc').className = 'done'; $('discText').textContent = disc?.name ?? files.find(f => SHEET.test(f.name))?.name; $('pickLabel').firstChild.data = 'Change'; menu();
   if (disc && !disc.old) disc.old = await kept.store({ name: disc.name, extents: disc.extents, data: disc.data }); $('forget').hidden = !disc?.old; }
 const useKept = disc => useDisc([new File([disc.data], disc.name)], false, disc), SHEET = /\.(cue|gdi)$/i, ARCHIVE = /\.(7z|zip)$/i;
 // one archive: unpacked in the background, once; the browser remembers what the game needs of it
@@ -15,7 +16,7 @@ function stopUnpacking() { unpacker?.terminate(); unpacker = null; $('unpacked')
 function useArchive(file, remote) { fresh(); fail(''); stopUnpacking(); const say = part => { $('unpacked').value = part; $('discText').textContent = `Unpacking ${file.name}: ${Math.floor(part * 100)} %. This is needed only once.`; }, no = why => { stopUnpacking(); fresh(); fail(why); }; $('disc').className = 'busy'; $('pickLabel').firstChild.data = 'Choose another file'; $('forget').hidden = true; $('unpacked').hidden = false; say(0); unpacker = new Worker(new URL('unpack.js', import.meta.url), { type: 'module' });
   unpacker.onmessage = ({ data: m }) => { if (m.part != null) say(m.part); else if (m.error) no(m.error); else useKept({ name: file.name, extents: m.extents, data: m.data }); }; unpacker.onerror = e => no(e.message || 'The archive could not be unpacked.'); unpacker.postMessage(remote ? { url: '/disc/' + encodeURIComponent(file.name), size: file.size } : { file }); }
 // nothing chosen yet, or no longer
-const help = $('discText').innerHTML; function fresh() { source = null; self.tables = info = null; posters.close(); painter?.terminate(); painter = null; painterMode = null; $('menu').hidden = false; worker?.terminate(); $('disc').className = ''; $('discText').innerHTML = help; $('pickLabel').firstChild.data = 'Choose file'; $('forget').hidden = true; }
+const help = $('discText').innerHTML; function fresh() { music.reset(); source = null; self.tables = info = null; posters.close(); painter?.terminate(); painter = null; painterMode = null; $('menu').hidden = false; worker?.terminate(); $('disc').className = ''; $('discText').innerHTML = help; $('pickLabel').firstChild.data = 'Choose file'; $('forget').hidden = true; }
 $('forget').onclick = () => $('remove').showModal();
 $('cancel').onclick = () => $('remove').close();
 $('erase').onclick = async () => { $('remove').close(); $('sheet').close(); fresh(); await kept.forget(); $('pick').focus(); };
@@ -23,18 +24,18 @@ $('change').onclick = () => $('pick').click();
 const choose = files => { files = [...files]; if (!files.length) return; for (const d of document.querySelectorAll('dialog[open]')) d.close(); if (files.some(f => SHEET.test(f.name))) return useDisc(files, false); const a = files.find(f => ARCHIVE.test(f.name)) ?? (files.length === 1 && !/\.(bin|raw)$/i.test(files[0].name) ? files[0] : null); if (a) useArchive(a, false); else fail('Please choose the .7z or .zip file, or the .cue file together with all .bin files.'); };
 $('pick').onchange = e => { choose(e.target.files); e.target.value = ''; }; addEventListener('dragover', e => { e.preventDefault(); $('disc').classList.add('over'); }); addEventListener('dragleave', () => $('disc').classList.remove('over')); addEventListener('drop', e => { e.preventDefault(); $('disc').classList.remove('over'); if (!running) choose(e.dataTransfer.files); });
 // ---- the posters and their settings
-function menu() { settings(info, saved); self.tables = info; choice.begin('track'); }
+function menu() { settings(info, saved); self.tables = info; choice.begin('track'); worker.postMessage({ cmd: 'menuSound', kept: source.kept }); }
 const inks = () => saved.graphics === 'poster' ? saved.inks : 'track';
 function start() { settings(info, saved); store(); $('volume').value = saved.volume; return race(options(saved)); }
 const posters = new Selection($('posters'), $('still'), $('spoken'), {
-  start, back: openSheet, sheetKey(k) { if (dialog()) navigate(new Set([k])); else posters.key(k); },
+  start, back: openSheet, music: toggleMusic, tap: key => music.tap(key), sheetKey(k) { if (dialog()) navigate(new Set([k])); else posters.key(k); },
   chosen(track, car) { saved.track = tracks(info.tracks[track]); saved.car = cars(info.cars[car]); store(); },
   adjust(id, d) { turn(saved, id, d); store(); if (id === 'gears') showPad(true); },
-  failed(message) { console.warn(message); $('menu').hidden = false; fail('This browser cannot draw the racing posters. Use a browser with OffscreenCanvas and WebGL 2 and turn on hardware acceleration.'); }
+  failed(message) { music.show(false); console.warn(message); $('menu').hidden = false; fail('This browser cannot draw the racing posters. Use a browser with OffscreenCanvas and WebGL 2 and turn on hardware acceleration.'); }
 });
 const choice = {
   names() { const g = document.body.classList.contains('pad') && pads.current(); if (!g) return KEYBOARD; const l = pads.layout(g), n = p => sourceName(g, l[p]).replace(/^(D-pad|Button|Axis) /, ''); return { ...KEYBOARD, a: n('a'), b: n('b'), prev: n('prev'), next: n('next'), start: n('start') }; },
-  begin(screen) { if (!Selection.able()) return posters.on.failed('No OffscreenCanvas'); posters.screen = screen; $('menu').hidden = true; posters.show({ source, tables: { tracks: info.tracks, cars: info.cars }, chosen: { ...saved, inks: inks() }, fields: fields(saved), names: this.names() }); }
+  begin(screen) { if (!Selection.able()) return posters.on.failed('No OffscreenCanvas'); music.show(true); posters.screen = screen; $('menu').hidden = true; posters.show({ source, tables: { tracks: info.tracks, cars: info.cars }, chosen: { ...saved, inks: inks() }, fields: fields(saved), names: this.names() }); }
 };
 function openSheet() { if (!dialog()) { lines(); $('sheet').showModal(); } }
 function lines(focus) {
@@ -48,10 +49,20 @@ function lines(focus) {
   }));
   if (focus) $('lines').querySelector('[data-id=' + focus + ']').focus();
 }
-function change(b, d) { const id = b.dataset.id; if (!id) return; turn(saved, id, d); store(); lines(id); posters.send({ cmd: 'settings', saved, inks: inks() }); }
+function change(b, d) { const id = b.dataset.id; if (!id) return; turn(saved, id, d); music.level(); store(); lines(id); posters.send({ cmd: 'settings', saved, inks: inks() }); }
 $('controls').onclick = () => { showPad(true); $('guide').showModal(); };
 $('sheet').onclose = () => posters.send({ cmd: 'closed' });
 $('done').onclick = () => $('sheet').close(); $('return').onclick = () => $('guide').close();
+addEventListener('keydown', e => {
+  if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !posters.open || pads.assigning) return;
+  toggleMusic();
+});
+function toggleMusic() {
+  saved.music = !saved.music; music.level(); store();
+  if ($('sheet').open) lines(document.activeElement.dataset.id);
+  $('spoken').textContent = saved.music ? 'Music on' : 'Music off';
+}
+addEventListener('click', e => { const b = e.target.closest?.('dialog button'); if (b) music.tap(['return', 'cancel', 'done', 'assignDone'].includes(b.id) ? 'b' : b.dataset.id ? 'move' : 'a'); }, true);
 const store = () => { try { localStorage.setup = JSON.stringify(saved); } catch { /* private window */ } };
 // ---- race
 // Size of the picture. o.wide: it fills the window, from 4:3 up to 2.4:1, otherwise 4:3 as in the original; o.lines: its height, 0: that of the window; o.exact: the console's 480 lines, each a whole number of pixels high, and at least as large as the window (the browser makes it fit). (Tests give width and height themselves.)
@@ -59,6 +70,7 @@ function shape(o) { if (o.width) return { width: o.width, height: o.height, wide
 function fit() { if (!running) return; const s = shape(running); $('screen').style.setProperty('--wide', s.wide); C[CTL.WIDE] = Math.round(s.wide * 10000); painter?.postMessage({ size: [s.width, s.height] }); }
 addEventListener('resize', () => { clearTimeout(fit.soon); fit.soon = setTimeout(fit, 150); });
 async function race(o) {
+  music.show(false);
   if (!self.crossOriginIsolated) { posters.close(); $('menu').hidden = false; return fail(NO_SHARED); } fail(''); if (posters.open) { if (o.test) { posted = true; posters.close(); } else { posted = true; await posters.leave(); } } $('menu').hidden = true; $('race').hidden = false; $('loading').hidden = false; $('loading').textContent = 'Loading the track…'; building = o.graphics === 'new' || o.graphics === 'poster'; $('pause').hidden = true;
   const s = shape(o), mode = o.test ? null : `${o.graphics}:${o.options?.exact ? 1 : 0}:${o.options?.textures?.store ?? ''}`, reuse = !!(painter && mode && painterMode === mode);
   if (!reuse) { const c = $('screen').cloneNode(); c.width = s.width; c.height = s.height; $('screen').replaceWith(c); c.focus(); } else $('screen').focus();
@@ -82,6 +94,7 @@ async function sound() { audio ??= new AudioContext({ sampleRate: 44100, latency
 // Browsers allow sound only after a click or a key press on the page; a controller does not count. Without sound the game runs by the computer's clock.
 function audible() { const ok = audio?.state === 'running'; if (C) C[CTL.AUDIO] = ok ? 1 : 0; $('soundHint').hidden = ok || !audio; } function allowSound() { if (running && $('pause').hidden && audio?.state === 'suspended') audio.resume().then(audible); } addEventListener('pointerdown', allowSound); addEventListener('keydown', allowSound);
 const on = {
+  menuSound(data) { $('missing').hidden = !!data.track; music.load(data); },
   loading({ part }) { if (info || running) return; $('unpacked').hidden = false; $('unpacked').value = part; $('discText').textContent = `Loading the engine: ${Math.floor(part * 100)} %`; },
   picture({ renders, vblanks }) { self.pictures = renders; self.vblanks = vblanks; shown++; if (!building) { $('loading').hidden = true; posters.gone(); } }, racing() { self.racing = true; if (running?.manual) { const g = document.body.classList.contains('pad') && pads.current(), n = p => sourceName(g, pads.layout(g)[p]); hint(g ? `Manual gears: ${n('next')} up, ${n('prev')} down` : 'Manual gears: S up, X down', 6000); } if (building) { $('loading').textContent = 'Preparing the graphics…'; posters.loading('Preparing the graphics'); } }, ready({ why }) { building = false; $('loading').hidden = true; posters.gone(); if (why) console.warn('The new graphics are not available: ' + why); }, plain({ message }) { if (running) { running.wide = false; fit(); } self.fallen = message; console.warn('The new graphics are not available: ' + message); }, paused() {}, end() { dirty = false; quit(); }, rumble({ word, stop }) { if (running && $('pause').hidden) pads.rumble(word, stop); },
   painted(p) { self.painted = p; }, helped(h) { const l = self.helped ??= []; l.push(h); if (l.length > 40) l.shift(); },
@@ -122,6 +135,7 @@ const usePad = on => { document.body.classList.toggle('pad', on); posters.called
 function adjust(e, d) { if (e.type === 'checkbox') e.click(); else if (e.tagName === 'SELECT') { const i = e.selectedIndex + d; if (i < 0 || i >= e.length) return; e.selectedIndex = i; e.dispatchEvent(new Event('change', { bubbles: true })); } else { d > 0 ? e.stepUp(e.type === 'range' ? 5 : 1) : e.stepDown(e.type === 'range' ? 5 : 1); e.dispatchEvent(new Event('input', { bubbles: true })); } }
 const dialog = () => ['assign', 'guide', 'remove', 'sheet'].map($).find(d => d.open);
 function navigate(hit) {
+  if (!hit.has('a')) music.tap(hit.has('b') || hit.has('menu') ? 'b' : 'move');
   const box = dialog(), l = [...box.querySelectorAll('button:not([hidden])')], b = document.activeElement, i = l.indexOf(b);
   if (hit.has('b') || hit.has('menu')) return box.close();
   if (hit.has('a')) return (l[i] ?? l[0]).click();
