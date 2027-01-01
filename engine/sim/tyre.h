@@ -51,9 +51,9 @@ struct SimTyreState {
   int line_seg;                         // remembered racing-line segment (-1 none)
   f64 prev_rho, prev_z_eff, prev_flat;  // previous radial state for exact bump/flat-spot vertical damping (m)
   f64 prev_sig_x, prev_sig_y;           // previous relaxation lengths for unload-spike-free transient scaling (m)
-  // Per-1/120s-step transcendental cache (constant across all 8 inner substeps; invalidated automatically if T, P or compound changes)
-  f64 cache_tz[3], cache_tb, cache_p;
-  f64 cache_lam_z[3], cache_lam_k, cache_rr_p;
+  // Per-1/120s-step transcendental cache (constant across all 8 inner substeps; invalidated automatically if T, P, wear or compound changes)
+  f64 cache_tz[3], cache_tb, cache_p, cache_wear;
+  f64 cache_lam_z[3], cache_lam_k, cache_rr_p, cache_lam_wear;
   int cache_valid;
   f64 water, lift, wake, wet_grip, spray;
   bool wet_valid;
