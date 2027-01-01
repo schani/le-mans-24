@@ -76,7 +76,7 @@ export class Inverted {
         const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
         if (!fr) continue;
         place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
-        place[15] = fr.brake ?? 0; planes.set(p,place);
+        place[15] = p[15] - 1; planes.set(p,place);
       }
       list.push({ ...r, body: { ...r.body, place, level: level ? 2 : 1 } });
     }

@@ -206,7 +206,8 @@ export class Wheels {
       if (Math.abs(v) < 130) {
         const slow = Math.max(0, (k.speed - v) / dt);
         k.brake += (Math.min(slow, 30) - k.brake) * Math.min(1, dt * 8);
-        k.speed = v; car.speed = v; car.braking = k.brake;
+        car.braking = Math.max(car.braking ?? 0, Math.min(1, Math.max(0, (k.brake - 3) / 4)));
+        k.speed = v; car.speed = v;
         const guess = -v * (e1x * ah[0] + e1y * ah[1] + e1z * ah[2]) / k.R * dt, turned = angle - k.la;
         k.spin = (turned + Math.round((guess - turned) / 6.2831853) * 6.2831853) / dt;
         k.heat = Math.min(1, Math.max(0, k.heat + Math.max(0, k.brake - 5) * v * 0.0011 * dt - k.heat * dt * 0.42));
@@ -303,7 +304,7 @@ export class Wheels {
       m[0] = ah[0]; m[1] = ah[1]; m[2] = ah[2]; m[3] = -(ah[0] * ca[0] + ah[1] * ca[1] + ah[2] * ca[2]);
       m[4] = up[0]; m[5] = up[1]; m[6] = up[2]; m[7] = -(up[0] * ca[0] + up[1] * ca[1] + up[2] * ca[2]) - o.floor;
       m[8] = rt[0]; m[9] = rt[1]; m[10] = rt[2]; m[11] = -(rt[0] * ca[0] + rt[1] * ca[1] + rt[2] * ca[2]);
-      if (this.s.wx?.film) { const dt = this.s.time - fr.time; fr.time = this.s.time; fr.speed = Math.abs(car.speed ?? 0); fr.brake = Math.min(1, Math.max(0, ((car.braking ?? 0) - 2) / 6)); fr.run = (fr.run ?? 0) + (dt > 0 && dt < 0.1 ? dt * Math.min(0.55, fr.speed * 0.008) : 0); }
+      if (this.s.wx?.film) { const dt = this.s.time - fr.time; fr.time = this.s.time; fr.speed = Math.abs(car.speed ?? 0); fr.run = (fr.run ?? 0) + (dt > 0 && dt < 0.1 ? dt * Math.min(0.55, fr.speed * 0.008) : 0); }
       fr.shape = o.shape; frames.set(id, fr);
     }
     this.frames = frames;

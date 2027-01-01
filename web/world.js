@@ -36,7 +36,10 @@ export function notes(e, out) {
   for (let k = 0; k < c * 16; k++) U[N.CAR + k] = u32[x + 204 + k];
   out[N.CLOCK] = sv ? sv.u32[sv.off + 1] / 120 : -e.device.vblanks * 1001 / 60000; player(e, out, U); if (E >>> 24 !== 0x8c) return;
   const vec = (p, at) => { if (p >>> 24 === 0x8c) for (let k = 0; k < 3; k++) out[at + k] = e.rf(p + 0x38 + k * 4); }; vec(e.r32(E + 0x56c), N.SUN); vec(e.r32(E + 0x570), N.MOON);
-  out[N.SECONDS] = e.rf(E + 0x38); out[N.DAY] = e.rf(E + 0xb4); const l = e.r32(E + 0x5d8); U[N.LIGHTS] = l >>> 24 === 0x8c ? e.r8(l) : 0;
+  // Zero in the ini means "use the default" to the console. For the new
+  // pictures it is midnight. Leave the game's clock and memory alone.
+  e.midnight ??= /^\s*m_secondsIntoDay\s+0+\s*$/m.test(new TextDecoder().decode(e.overrides?.['/LEMANS.INI']));
+  out[N.SECONDS] = e.midnight ? 0 : e.rf(E + 0x38); out[N.DAY] = e.rf(E + 0xb4); const l = e.r32(E + 0x5d8); U[N.LIGHTS] = l >>> 24 === 0x8c ? e.r8(l) : 0;
 }
 // The lines that the game's own drivers follow around the circuit (its class Raceline). It has room for four and uses numbers 0 and 2; a line is a list of points, 80 bytes each, of which the first ones go all the way round and the others through the pits: +4 x, y, height, +0x10 the speed to have there (metres per second, 100: any).
 // Result: for each line x, height, z, speed of the points of the round, turned as the track is

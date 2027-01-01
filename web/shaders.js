@@ -164,7 +164,8 @@ void main() {
   float open; vec3 l = uSun.xyz;
   if (uKind == 5) { float s = sunlight(vP, vec3(0, 1, 0)), g = pow(clamp(dot(-v, l), 0.0, 1.0), 6.0); c = mix(alb, vec3(lum(alb)), 0.3) * (uSunCol.rgb * s * (0.2 + 0.8 * g) + around(vP, vec3(0, 1, 0), open)); float behind = uProj.z / max(NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy * 0.5), 0)).r, 1e-7) - 1.0 / gl_FragCoord.w; o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a * clamp(behind * 1.6, 0.0, 1.0)); return; }
   vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = uKind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
-  float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) amb += beams(vP, n); float up = mix(0.55, 1.0, open);
+  float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) { // let the markings show through even in the centre of the beam
+    vec3 b = beams(vP, n); amb += b / (1.0 + 0.42 * uMisc.x * lum(b)); } float up = mix(0.55, 1.0, open);
   if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
   if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
 #ifdef WET
@@ -264,7 +265,11 @@ export const SENSE_FS = HEAD + `void main() {}`;
 export const BACK_VS = F + `out vec3 vD; void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0; vD = transpose(mat3(uView)) * vec3(p / uProj.xy, 1.0); gl_Position = vec4(p, uProj.w > 0.5 ? 0.0 : 1.0, 1.0); }`;
 export const BACK_FS = F + SKYMAP + CLOUD + `in vec3 vD; out vec4 o;
 void main() { vec3 d = normalize(vD), c = clearSky(d); float m = dot(d, uSun.xyz), night = uHaze.w;
-  if (night > 0.0 && d.y > 0.0) { vec3 q = d * 190.0, i = floor(q), f = fract(q) - 0.5; float h = hash13(i); if (h > 0.985) { vec3 r = vec3(hash13(i + 7.0), hash13(i + 13.0), hash13(i + 19.0)) - 0.5; c += smoothstep(0.24, 0.0, length(f - r * 0.5)) * (h - 0.985) * 66.0 * 0.06 * night * smoothstep(0.0, 0.25, d.y); } }
+  if (night > 0.0 && d.y > 0.0) {
+    // Distant sodium light scattered in a low layer over the town.
+    float town = max(0.0, dot(d.xz, vec2(0.8, -0.6)));
+    c += night * vec3(0.013, 0.0046, 0.0012) * sq(sq(town)) * exp(-13.0 * d.y);
+    vec3 q = d * 190.0, i = floor(q), f = fract(q) - 0.5; float h = hash13(i); if (h > 0.985) { vec3 r = vec3(hash13(i + 7.0), hash13(i + 13.0), hash13(i + 19.0)) - 0.5; c += smoothstep(0.24, 0.0, length(f - r * 0.5)) * (h - 0.985) * 66.0 * 0.06 * night * smoothstep(0.0, 0.25, d.y); } }
   if (d.y > -0.1) { float rad = uSun.w > 0.5 ? 0.99996 : 0.99998, e = fwidth(m); vec3 disc = uSunCol.rgb * (uSun.w > 0.5 ? 60.0 : 900.0); vec4 k = clouds(d, 0.0); c = c * k.a + k.rgb + disc * smoothstep(rad - e, rad + e, m) * k.a * k.a * k.a; } if (d.y < 0.02) c = mix(c, clearSky(normalize(vec3(d.x, max(d.y, 0.035), d.z))), smoothstep(0.02, -0.01, d.y)); c = mix(c, uGround.rgb * 0.8, smoothstep(-0.015, -0.1, d.y)); o = vec4(squeeze(c * uMisc.x), 1.0); }`; // below: colour of the ground, for the hairline gaps between the polygons of the track
 // ---- the finished picture
 export const TONE = `
