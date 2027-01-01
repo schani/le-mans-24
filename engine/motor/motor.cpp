@@ -10,7 +10,7 @@ struct Level { double exhaust, intake, mechanics, drag; }; static const Level LE
 #include "levels.h"
 {}};
 // ---- memory: one arena for what stays, one for each slot
-extern unsigned char __heap_base; struct Arena { unsigned char *at, *start, *end; }; static Arena all, *arena = &all; static size_t top; static const size_t ROOM = 2 << 20;
+extern unsigned char __heap_base; struct Arena { unsigned char *at, *start, *end; }; static Arena all, *arena = &all; static size_t top; static const size_t ROOM = 512 << 10;
 static unsigned char *take(size_t n) { if (!top) top = (size_t)&__heap_base + 15 & ~(size_t)15; unsigned char *p = (unsigned char *)top; top += n + 15 & ~(size_t)15; const size_t have = __builtin_wasm_memory_size(0) << 16; if (top > have && __builtin_wasm_memory_grow(0, top - have + 65535 >> 16) == (size_t)-1) __builtin_trap(); return p; }
 static Arena room(size_t n) { unsigned char *p = take(n); return {p, p, p + n}; }
 void *operator new(size_t n) { n = n + 15 & ~(size_t)15; if (arena->at + n > arena->end) __builtin_trap(); void *p = arena->at; arena->at += n; return p; } void *operator new[](size_t n) { return operator new(n); } void operator delete(void *) noexcept {} void operator delete(void *, size_t) noexcept {}
@@ -20,14 +20,14 @@ static const int BLOCK = 2048, STORE = 2 * BLOCK + 16; static const std::vector<
 struct Place { float gain = 0, pan = 0, width = 1, doppler = 1, dull = 1; }; // pan -1 to 1; width of the stereo picture; dull: share of each new sample in the low-pass filter that stands for the air
 struct Slot { Arena memory; Engine *engine; Studio *studio; double rpm, gas; bool cut; Place now, next; double fade, at; int have; float store[STORE][2], air[2][2]; }; // fade: starts below 0, for the simulation needs 0.05 s to settle; store: sound at the car, at: how far it has been heard
 static Slot *slots; static float mixed[BLOCK][2];
-OUT(int, init)(int n) { all = room(4 << 20); arena = &all; cars = new std::vector<EngineSpec>(makeCars()); slots = (Slot *)take(n * sizeof(Slot)); for (int i = 0; i < n; i++) { slots[i].memory = room(ROOM); slots[i].engine = nullptr; } return (int)cars->size(); }
+OUT(int, init)(int n) { all = room(256 << 10); arena = &all; cars = new std::vector<EngineSpec>(makeCars()); slots = (Slot *)take(n * sizeof(Slot)); for (int i = 0; i < n; i++) { slots[i].memory = {}; slots[i].engine = nullptr; } return (int)cars->size(); }
 OUT(const char *, names)(int car) { return (*cars)[car].name.c_str(); } OUT(const char *, text)(int car) { return (*cars)[car].blurb.c_str(); } OUT(double, redline)(int car) { return (*cars)[car].redline; } OUT(double, idle)(int car) { return (*cars)[car].idle; }
 OUT(float *, mix)() { return mixed[0]; } OUT(void, clear)() { for (auto &m : mixed) m[0] = m[1] = 0; }
 // how an engine sees itself: for the table
-OUT(const Level *, measure)(int car) { static Level l; slots[0].memory.at = slots[0].memory.start; arena = &slots[0].memory; slots[0].engine = nullptr; Engine *e = new Engine((*cars)[car], true); arena = &all; l = {e->gEx, e->gIn, e->gMech, e->dragK}; return &l; }
+OUT(const Level *, measure)(int car) { static Level l; if (!slots[0].memory.start) slots[0].memory = room(ROOM); slots[0].memory.at = slots[0].memory.start; arena = &slots[0].memory; slots[0].engine = nullptr; Engine *e = new Engine((*cars)[car], true); arena = &all; l = {e->gEx, e->gIn, e->gMech, e->dragK}; return &l; }
 // a car comes within earshot. The motor has been running for a moment (speed 0 to 1: rpm as part of its redline)
 static void sound(Slot &s, float (*to)[2], int n) { s.engine->hold(s.rpm, s.gas, s.cut, true, n / (double)RATE); s.studio->render(*s.engine, to[0], n); }
-OUT(int, begin)(int slot, int car, int seed, double speed, double gas) { Slot &s = slots[slot]; s.memory.at = s.memory.start; arena = &s.memory; const EngineSpec &spec = (*cars)[car]; const Level &l = LEVELS[car]; Engine *e = s.engine = new Engine(spec, false, seed); s.studio = new Studio(); arena = &all;
+OUT(int, begin)(int slot, int car, int seed, double speed, double gas) { Slot &s = slots[slot]; if (!s.memory.start) s.memory = room(ROOM); s.memory.at = s.memory.start; arena = &s.memory; const EngineSpec &spec = (*cars)[car]; const Level &l = LEVELS[car]; Engine *e = s.engine = new Engine(spec, false, seed); s.studio = new Studio(); arena = &all;
   e->gEx = l.exhaust; e->gIn = l.intake; e->gMech = l.mechanics; e->dragK = l.drag; e->warmStart(); s.rpm = __builtin_fmax(0.9 * spec.idle, speed * spec.redline); s.gas = gas; s.cut = false; e->hold(s.rpm, gas); e->heat = 0.8; e->turbo = gas * speed; s.studio->volume = 1; s.fade = -0.6; s.at = 1; s.have = 0; s.now = {}; s.air[0][0] = s.air[0][1] = s.air[1][0] = s.air[1][1] = 0;
   sound(s, s.store, 4); s.have = 4; return (int)(s.memory.at - s.memory.start); }
 OUT(void, end)(int slot) { slots[slot].engine = nullptr; }
