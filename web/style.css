@@ -1,34 +1,24 @@
 :root { --bg: #101418; --panel: #1a2026; --line: #2f3942; --text: #e8edf0; --dim: #98a6b0; --accent: #e2372f; --accent-text: #fff; color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; }
 * { box-sizing: border-box; } [hidden] { display: none !important; } body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); }
 button, .button { display: inline-block; font: inherit; font-weight: 650; border: 0; border-radius: 4px; padding: 10px 20px; background: var(--accent); color: var(--accent-text); cursor: pointer; } button:hover, .button:hover { filter: brightness(1.12); } :focus-visible, .button:focus-within { outline: 2px solid #fff; outline-offset: 2px; }
-#padView { display: flex; gap: 6px; align-items: center; } .bar { position: relative; height: 10px; width: 70px; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; overflow: hidden; } .bar i { position: absolute; top: 0; bottom: 0; } .brake i { right: 0; background: var(--accent); } .gas i { left: 0; background: #3fae5a; } .steer { width: 110px; } .steer i { width: 6px; margin-left: -3px; background: var(--text); }
-#assign p { color: var(--dim); margin: 0 0 12px; font-size: 13px; } #assignList { display: grid; gap: 3px; margin-bottom: 14px; } #assignList button { display: flex; justify-content: space-between; background: var(--panel); color: var(--text); font-weight: 400; padding: 6px 12px; } #assignList .wait { background: var(--accent); } .row { display: flex; gap: 10px; }
 #soundHint { position: absolute; top: 12px; margin: 0; background: #101418e6; border-left: 3px solid var(--accent); padding: 8px 14px; font-size: 14px; } #lost { margin: 0; max-width: 300px; font-size: 14px; }
-.keys { font-size: 13px; color: var(--dim); } .keys td { padding: 2px 14px 2px 0; } kbd { font: inherit; font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; padding: 0 5px; color: var(--text); background: var(--panel); }
-#error { background: #45181a; border: 1px solid var(--accent); border-radius: 6px; padding: 12px 16px; }
 #race { position: fixed; inset: 0; background: #000; display: grid; place-items: center; } #screen { width: min(100vw, 133.333vh * var(--wide, 1)); height: min(100vh, 75vw / var(--wide, 1)); display: block; outline: 0; } #loading { position: absolute; bottom: 6vh; color: #cfd6da; } #stat { position: absolute; top: 8px; right: 12px; margin: 0; font: 12px/1.4 ui-monospace, monospace; color: #fff; background: #000a; padding: 4px 8px; }
-
 #hint { position: absolute; bottom: 9vh; margin: 0; background: #101418e6; border-left: 3px solid var(--accent); padding: 8px 16px; font-size: 16px; color: var(--text); pointer-events: none; } #pause select { font: inherit; font-size: 15px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
 #posters { position: fixed; inset: 0; background: #14114a; touch-action: none; user-select: none; } #posters canvas { display: block; width: 100%; height: 100%; } #still { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; } #race:has(#still:not([hidden]))::after { content: ''; position: absolute; z-index: 2; left: 0; bottom: 0; height: 5px; width: 30%; background: #fffdf4; animation: run 1.5s ease-in-out infinite alternate; } @keyframes run { from { left: 0; } to { left: 70%; } }
-.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
-#menu { min-height: 100vh; display: grid; align-content: center; justify-items: center; padding: 5vw; background: radial-gradient(circle at 76% 29%, #ffce56 0 14vw, transparent 14.1vw), linear-gradient(166deg,#23649a 48%,#181943 48% 54%,#dd392d 54% 58%,#fff0cb 58% 60%,#14142f 60%); }
-h1, dialog h2, #disc h2 { margin: 0; font: italic 1000 clamp(44px,9vw,138px)/1 system-ui; text-transform: uppercase; color: #fff3d4; text-shadow: .05em .06em #161535; transform: rotate(-4deg); }
-#disc, dialog { color: #161535; background: #fff3d4; padding: clamp(14px,3vw,32px); width: min(94vw,580px); border: 0; border-top: 9px solid #dd392d; box-shadow: 10px 10px #161535; }
-#disc { margin-top: 3em; } #disc.over { outline: 6px solid #ffce56; } #pick { position: absolute; width: 1px; height: 1px; opacity: 0; } #unpacked { display: block; width: 100%; margin-bottom: 1em; }
-#disc h2, dialog h2 { font-size: clamp(25px,5vw,46px); transform: none; text-shadow: none; color: inherit; margin-bottom: .4em; }
-dialog::backdrop { background: #100d2a99; }
-dialog button, #pickLabel { background: #161535; border-radius: 0; font-weight: 850; font-style: italic; text-transform: uppercase; padding: 9px 14px; margin: 2px 0; }
-#sheet button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; }
-#lines span { width: 60%; text-align: center; color: #ffcf5c; white-space: pre-wrap; }
-dialog button:is(:focus,:hover), #pickLabel:is(:hover,:focus-within) { background: #bf2b21; color: white; outline: 2px solid #161535; }
-#lines button:focus span { color: white; }
-#guide { width: min(95vw,800px); } #controller { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; } #padMenu, #padKeys { flex-basis: 100%; font-size: 14px; } #controller p { margin: 0; } #padKeys { display: flex; flex-wrap: wrap; gap: 6px 16px; color: inherit; } #guide .keys { color: inherit; margin-bottom: 16px; }
-#assign { width: min(94vw,510px); padding: 12px; color: white; background: #161535; } #assign > div { padding: 0; width: 100%; border: 0; background: transparent; } #assignList button:focus { background: #bf2b21; }
-@media(max-width:540px) { .keys tr { display:grid; grid-template-columns: 1fr 2fr; } .keys td { padding: 4px 0; } #sheet button { font-size: 13px; } }
+.spoken { position: fixed; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
 #pause { position: absolute; background: #101418f2; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 6px; padding: 22px 28px; display: grid; gap: 10px; min-width: 260px; } #pause button:not(:first-of-type) { background: #2a343d; color: var(--text); } #pause label { display: flex; gap: 10px; align-items: center; color: var(--dim); }
-dialog { color: var(--ink); background: var(--paper); border-color: var(--hot); box-shadow: 10px 10px var(--ink); }
-dialog button { background: var(--ink); color: var(--paper); }
-#lines span { color: var(--b); }
-dialog button:is(:focus,:hover), #assignList button:focus { background: var(--a); color: var(--type); outline-color: var(--ink); }
-#lines button:focus span, #lines button:hover span { color: var(--type); }
-#weatherChange { min-height: 34px; } #weatherChange:not(:empty) { padding: 6px 14px; font-weight: 850; color: var(--type); background: var(--a); }
+#menu { min-height: 100svh; display: grid; align-content: center; justify-items: start; gap: 4vh; padding: 5vh 8vw; background:
+  radial-gradient(circle at 76% 30%, #ff624c 0 15vw, transparent 15.1vw),
+  linear-gradient(169deg, #756fee 20%, #a295ff 20% 42%, #ffac9b 42% 50%, #191447 50% 56%, #75d5d9 56% 57%, #191447 57% 67%, #52459c 67% 73%, #191447 73% 75%, #2f266c 75%); }
+#menu h1, #disc h2, #pickLabel { margin: 0; font-size: 0; transform: rotate(-3deg); }
+#menu canvas { width: 100%; display: block; pointer-events: none; }
+#menu h1 { width: min(83vw, 870px, 98vh); }
+#disc { margin-left: 2vw; width: min(78vw, 560px); }
+#disc h2 { width: 57%; margin-left: 5%; }
+#discText, #error { background: #191447; color: #fff9dc; font-size: clamp(16px, 1.25vw, 22px); line-height: 1.42; font-weight: 580; padding: .85em 1.3em; margin: 1em 0; transform: skew(-6deg); }
+#discText b { color: #77eee1; }
+#pickLabel { position: relative; width: min(87%, 340px); padding: 0; background: none; border-radius: 0; margin-left: -4%; }
+#pickLabel:hover, #pickLabel:focus-within, #disc.over #pickLabel { outline: 4px solid #fff9dc; outline-offset: 3px; transform: translateX(12px) rotate(-3deg); }
+#pick { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+#unpacked { display: block; width: 100%; margin-bottom: 1em; accent-color: #75d5d9; }
+#error { margin: 0; max-width: 600px; border-left: 12px solid #ff624c; }

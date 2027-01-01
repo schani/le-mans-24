@@ -5,7 +5,7 @@ const css = c => `rgb(${c.map(v => Math.round(v * 255)).join()})`;
 // how well one colour can be told from another (1: not at all, 21: black and white), and which of two inks can be read on a third: the first one, unless the other is clearly better
 const light = c => { const [r, g, b] = c.map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; export const apart = (c, d) => { const [x, y] = [light(c), light(d)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }, reads = (first, other, on) => { const k = apart(first, on); return k >= 3 || k >= apart(other, on) ? first : other; };
 // as our letters can write it: capitals, and without signs above letters that there are none for
-export const clean = t => [...t.toUpperCase().replace(/№/g, '#')].map(c => has(c) || c === ' ' ? c : [...c.normalize('NFD')].find(has) ?? ' ').join('').replace(/ +/g, ' ').trim();
+export const clean = t => [...t.toUpperCase().replace(/№/g, '#').replace(/×/g, 'X').replace(/[−–]/g, '-')].map(c => has(c) || c === ' ' ? c : [...c.normalize('NFD')].find(has) ?? ' ').join('').replace(/ +/g, ' ').trim();
 export const long = (text, high, apart = 0) => set(text, false, apart).width * high / 100;
 // a line of letters; x, y: where its first capital begins above; high: height of a capital. Returns its width
 export function words(g, text, x, y, high, { apart = 0, even = false, stroke = 0 } = {}) { const l = set(text, even, apart), k = high / 100; g.beginPath(); for (const [ch, at] of l.letters) trace(g, ch, k, x + at * k, y); if (stroke) { g.lineJoin = 'round'; g.lineWidth = stroke; g.stroke(); } else g.fill(); return l.width * k; }
