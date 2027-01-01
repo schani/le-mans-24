@@ -18,13 +18,13 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   vec3 e = mat3(uView) * r;
   vec2 end = 0.5 + 0.5 * uProj.xy * e.xy / max(e.z, 0.05), stepUV = end - uv;
   float z = gl_FragCoord.w * uProj.z, a = 0.0, b = 1.0, found = 0.0;
-  for (int i = 1; i <= 14; i++) {
-    float t = float(i) * (1.0 / 14.0);
+  for (int i = 1; i <= 11; i++) {
+    float t = float(i) * (1.0 / 11.0);
     float h = NEAR(textureLod(uNear, uv + t * stepUV, 0.0)).r / z;
     if (h > 1.0 - t && h < 1.0) { b = t; found = 1.0; break; }
     a = t;
   }
-  if (found > 0.0) for (int i = 0; i < 7; i++) {
+  if (found > 0.0) for (int i = 0; i < 6; i++) {
     float t = (a + b) * 0.5, h = NEAR(textureLod(uNear, uv + t * stepUV, 0.0)).r / z;
     if (h > 1.0 - t && h < 1.0) b = t; else a = t;
   }
@@ -47,20 +47,22 @@ vec3 reflected(vec3 r, vec2 uv, float pool) {
   }
   vec4 sharp = textureLod(uPicture,p,0.0);
   vec3 detail = min(unsqueeze(sharp.rgb),8.0);
-  vec3 sky = mirrored(r, mix(2.7,1.0,pool))*uMisc.x;
+  vec3 sky = mirrored(r, 2.0)*uMisc.x;
   return mix(sky,mix(soft*0.04,detail,pool*(0.72-0.31*t)), valid);
 }
 // Sample the upside-down cars and their bulbs together. The narrow core
 // stays attached to the contact patch and the film drags light towards us.
 vec4 vehicles(vec2 uv, float pool, float grain, float wave, float dist) {
+  if (dist>34.0) return vec4(0.0);
   vec2 u = uv + vec2(0.0, (wave*0.021 + grain*mix(0.018,0.003,pool)) * (1.0-smoothstep(8.0,40.0,dist)));
   vec2 stepUV = vec2(0.0, mix(0.012,0.0018,pool) * clamp(10.0/dist,0.25,1.0));
-  vec4 core = textureLod(uInverted,u,0.0), blur = core*5.0;
-  for (int i=1; i<=4; i++) {
+  vec4 core = textureLod(uInverted,u,0.0), blur = core*4.0;
+  for (int i=1; i<=3; i++) {
     float k = float(i);
-    blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(5.0-k);
+    blur += (textureLod(uInverted,u+stepUV*k,0.0) + textureLod(uInverted,u-stepUV*k,0.0))*(4.0-k);
   }
-  return mix(blur*0.04,core,0.17+0.63*pool);
+  vec4 car = mix(blur*0.0625,core,0.13+0.66*pool);
+  return vec4(car.rgb*car.rgb*4.0,car.a);
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uNear, 0));

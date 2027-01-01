@@ -78,13 +78,13 @@ export class Wheels {
       void main() {
         float heat = vPart > 0.5 ? pow(vD.w, 3.0) : 0.0;
         vec3 c = (uSky.rgb + uSunCol.rgb * max(0.0, dot(vN,uSun.xyz)) / PI) * (vPart < 0.5 ? 0.018 : 0.10);
-        o = vec4(c*uMisc.x + vec3(1.0,0.16,0.015)*heat, 1.0);
+        o = vec4(sqrt(c*uMisc.x + vec3(1.0,0.16,0.015)*heat)*0.5,1.0) * (1.0-smoothstep(16.0,30.0,length(vP)));
       }`);
   }
   // Reuse the instances already uploaded for the main view, with the coarse mesh.
   reflect(p) {
     const { gl } = this.s, g = this.parts[1]; let n = 0;
-    while (n < this.n && this._order[n].d < 36) n++;
+    while (n < this.n && this._order[n].d < 31) n++;
     if (!n) return;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.useProgram(p.p);
     for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, k * 16);

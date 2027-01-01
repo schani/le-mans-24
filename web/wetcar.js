@@ -42,7 +42,7 @@ void main() {
     float lamp = glass * (0.12 + bulb.x * bulb.z);
     c += vec3(1.0,0.044,0.012) * lamp * (0.08 + 0.48*uWhole[1].w + 3.4*uWhole[3].w);
   }
-  o = vec4(c,1.0) * (1.0-smoothstep(22.0,35.0,length(vP)));
+  o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (1.0-smoothstep(16.0,30.0,length(vP)));
 }`;
 
 export class Inverted {
@@ -54,11 +54,12 @@ export class Inverted {
   }
   draw(s, a, b) {
     const { gl, wheels, lists3, pic } = s, { planes, list } = this;
+    a = Math.ceil(a*0.75); b = Math.ceil(b*0.75);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
     if (this.a !== a || this.b !== b) {
       this.a = a; this.b = b;
       if (this.image) gl.deleteTexture(this.image);
-      this.image = s.make(gl.TEXTURE_2D, gl.RGBA16F, a, b);
+      this.image = s.make(gl.TEXTURE_2D, gl.RGBA8, a, b);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.image, 0);
       gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, a, b);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
@@ -71,13 +72,13 @@ export class Inverted {
       const { place: p, level } = r.body;
       let place = planes.get(p);
       if (!place) {
-        if (planes.size >= 6 || Math.hypot(p[12],p[13],p[14]) > 36) continue;
+        if (planes.size >= 4 || Math.hypot(p[12],p[13],p[14]) > 31) continue;
         const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
         if (!fr) continue;
         place = p.slice(); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
         place[15] = fr.brake ?? 0; planes.set(p,place);
       }
-      list.push({ ...r, body: { ...r.body, place, level: Math.max(1,level) } });
+      list.push({ ...r, body: { ...r.body, place, level: level ? 2 : 1 } });
     }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW); s.stream(list,0,this); gl.frontFace(gl.CCW);
     wheels.reflect(this.tyres); gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]); s.plain();
