@@ -2,6 +2,9 @@
 // Spokes that turn fast are blurred by formula: the share of the time that a spoke is in front of a point while the shutter is open.
 import { PLACE, SKYMAP, HAZE, SHADOW, LIGHT } from './glsl.js'; import { F, AROUND } from './shaders.js'; import { decode } from './render.js';
 const TABLES = [0x1eb2f0, 0x1e9584], FAR = 70, NEARBY = 16, MOST = 96, WORDS = 20, SHELLS = 5, NONE = new Float32Array(8); // objects of the game that wheels are made of; metres up to which they are replaced; and drawn with all corners; most wheels; numbers for each; layers that make spokes thick
+const RIM_A = 128, RIM_COS = new Float64Array(RIM_A), RIM_SIN = new Float64Array(RIM_A);
+for (let i = 0; i < RIM_A; i++) { const a = i / RIM_A * 2 * Math.PI; RIM_COS[i] = Math.cos(a); RIM_SIN[i] = Math.sin(a); }
+const RIM_RING = new Float64Array(RIM_A), RIM_POW = new Float64Array(25), RIM_L = new Float64Array(RIM_A * 4), RIM_RGB = new Uint8Array(RIM_A * 12), RIM_ORD = new Int32Array(RIM_A * 4), RIM_RAD = [0.5, 0.6, 0.7, 0.8];
 const VS = F + PLACE + `
 layout(location = 0) in vec4 aP; layout(location = 1) in vec3 aN; layout(location = 2) in vec4 iA; layout(location = 3) in vec4 iB; layout(location = 4) in vec4 iC; layout(location = 5) in vec4 iD; layout(location = 6) in vec4 iE; // aP: radius, place along the axis, angle, part. iA: middle, radius; iB: axis outwards, half width; iC: up, radius of the rim; iD: turned by, blur (angles), kind of rim, heat; iE: colour of the rim, side
 out vec3 vP, vN; out vec3 vR; flat out float vPart; flat out vec4 vD, vE, vAxis; flat out vec4 vSize; void main() { vec3 a = iB.xyz, e2 = normalize(iC.xyz - a * dot(a, iC.xyz)), e1 = cross(a, e2); float r = aP.w < 0.5 ? mix(iC.w, iA.w, aP.x) : iC.w * aP.x, z = aP.y * iB.w, c = cos(aP.z), s = sin(aP.z); vec3 d = e1 * c + e2 * s, t = e2 * c - e1 * s, p = d * r + a * z;
@@ -99,7 +102,7 @@ export class Wheels {
   }
   wet() { return this.s.program(VS, FS.replace('void main()', '\n#define WET\nvoid main()'), { uLetters: 28 }); }
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; this.p = s.program(VS, Y?.fs ?? FS, U); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];
-    const A = shape(64), B = shape(28); this.parts = [A, B].map((x, k) => ({ solid: x.solid, spokes: x.I.length - x.solid, first: k ? A.I.length : 0 })); const add = A.V.length / 7; this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...A.V, ...B.V]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([...A.I, ...B.I.map(i => i + add)]), gl.STATIC_DRAW); this.at = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);
+    const A = shape(64), B = shape(28); this.parts = [A, B].map((x, k) => ({ solid: x.solid, spokes: x.I.length - x.solid, first: k ? A.I.length : 0 })); const add = A.V.length / 7; this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...A.V, ...B.V]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([...A.I, ...B.I.map(i => i + add)]), gl.STATIC_DRAW); this._atRing = [0, 1, 2, 3].map(() => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); return b; }); this._atSlot = 0; this.at = this._atRing[0]; for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);
     // what is written on the tyres
     const c = new OffscreenCanvas(2048, 128), x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 2048, 128); x.fillStyle = '#fff'; x.textBaseline = 'middle'; const put = (t, font, at, wide) => { x.font = font; x.save(); x.translate(at, 68); x.scale(wide / x.measureText(t).width, 1); x.fillText(t, 0, 0); x.restore(); }; put('LE MANS 24', 'italic 900 118px Arial, Helvetica, sans-serif', 60, 1080); put('RACING SLICK', '700 62px Arial, Helvetica, sans-serif', 1330, 480); for (const at of [1180, 1860]) for (let j=0;j<3;j++) x.fillRect(at+j*34, 30, 22, 74); this.letters = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.texStorage2D(gl.TEXTURE_2D, 12, gl.R8, 2048, 128); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); if (s.aniso) gl.texParameterf(gl.TEXTURE_2D, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.bindTexture(gl.TEXTURE_2D, null); }
   // finds the wheels in the picture; marks what they replace (`skip` in the lists of scene.js)
@@ -115,7 +118,7 @@ export class Wheels {
     const simMap = this._simMap ??= new Map(); simMap.clear();
     const W = pic.wheels;
     if (W && W.length > 4) {
-      const WU = new Uint32Array(W.buffer, W.byteOffset, 4), sn = WU[2], sOff = WU[3];
+      const WU = this._wU32?.buffer === W.buffer && this._wU32.byteOffset === W.byteOffset ? this._wU32 : this._wU32 = new Uint32Array(W.buffer, W.byteOffset, 4), sn = WU[2], sOff = WU[3];
       if (sn > 0 && sOff + sn * 28 <= W.length) {
         const ex = cam.eye[0], ey = cam.eye[1], ez = cam.eye[2];
         for (let i = 0; i < near.length; i++) {
@@ -266,10 +269,39 @@ export class Wheels {
   look(k) { return this.cars.get(k.car) ?? { kind: 0, count: 10, col: [0.3, 0.3, 0.31], paint: 0.1 }; }
   picture({ q }, pic, P, k, w) { const { s } = this, R = pic.recs, f = R[q + 4], n = R[q + 5], X = this.floats; if (k.shown >= n || !(R[q] >>> 3 & 1)) return; let t; try { t = decode(s.vram, R[q + 2], R[q + 3], { palette: s.palette, palFormat: s.palFormat, textControl: s.textControl }); } catch { return; } k.shown = n;
     // from the place on the wheel to that in the picture: least squares over the corners
-    const wAxis = [w.ax, w.ay, w.az], wUp = [w.ux, w.uy, w.uz], wC = [w.cx, w.cy, w.cz], e1 = cross(wAxis, wUp), V = [...new Set(pic.idx.subarray(f, f + n))].map(i => { const o = sub(P(i), wC); return [dot(o, e1), dot(o, wUp), X[i * 8 + 3], X[i * 8 + 4]]; }), N = V.length, m = [0, 1, 2, 3].map(j => V.reduce((a, v) => a + v[j], 0) / N); let xx = 0, xy = 0, yy = 0; const B = [[0, 0], [0, 0]]; for (const v of V) { const x = v[0] - m[0], y = v[1] - m[1]; xx += x * x; xy += x * y; yy += y * y; for (const j of [0, 1]) { B[j][0] += x * (v[2 + j] - m[2 + j]); B[j][1] += y * (v[2 + j] - m[2 + j]); } } const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return; const G = B.map(b => [(b[0] * yy - b[1] * xy) / D, (b[1] * xx - b[0] * xy) / D]), at = (x, y) => { const c = G.map((g, j) => m[2 + j] + g[0] * (x - m[0]) + g[1] * (y - m[1])), u = Math.floor((c[0] - Math.floor(c[0])) * t.w), v = Math.floor((c[1] - Math.floor(c[1])) * t.h); return t.out[Math.min(t.h - 1, v) * t.w + Math.min(t.w - 1, u)]; };
-    // which number of spokes fits best
-    const A = 128, power = new Float64Array(25), L = []; let duty = 0, holes = false; const rings = [0.5, 0.6, 0.7, 0.8].map(r => Array.from({ length: A }, (_, i) => { const a = i / A * 2 * Math.PI, p = at(Math.cos(a) * r * k.rim, Math.sin(a) * r * k.rim), c = [p & 255, p >>> 8 & 255, p >>> 16 & 255], l = (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1) * (p >>> 24) / 255; if (p >>> 24 < 100) holes = true; L.push([l, ...c]); return l; })); for (const ring of rings) for (let n = 3; n < 25; n++) { let c = 0, d = 0; ring.forEach((l, i) => { c += l * Math.cos(n * i / A * 2 * Math.PI); d += l * Math.sin(n * i / A * 2 * Math.PI); }); power[n] += Math.hypot(c, d); }
-    L.sort((a, b) => b[0] - a[0]); const top = L[L.length >> 5][0], cut = top * 0.45; duty = L.filter(p => p[0] > cut).length / L.length; let count = 5; for (let n = 3; n < 25; n++) if (power[n] > power[count]) count = n; const M = L.slice(0, Math.max(1, L.length >> 2)); let col = [1, 2, 3].map(j => (M.reduce((a, p) => a + p[j], 0) / M.length / 255) ** 2.2); const high = Math.max(...col, 0.01), want = Math.min(0.85, Math.max(0.10, high * 1.5)); col = col.map(x => x / high * want);
+    const wAxis = [w.ax, w.ay, w.az], wUp = [w.ux, w.uy, w.uz], wC = [w.cx, w.cy, w.cz], e1 = cross(wAxis, wUp), V = [...new Set(pic.idx.subarray(f, f + n))].map(i => { const o = sub(P(i), wC); return [dot(o, e1), dot(o, wUp), X[i * 8 + 3], X[i * 8 + 4]]; }), N = V.length, m = [0, 1, 2, 3].map(j => V.reduce((a, v) => a + v[j], 0) / N); let xx = 0, xy = 0, yy = 0; const B = [[0, 0], [0, 0]]; for (const v of V) { const x = v[0] - m[0], y = v[1] - m[1]; xx += x * x; xy += x * y; yy += y * y; for (const j of [0, 1]) { B[j][0] += x * (v[2 + j] - m[2 + j]); B[j][1] += y * (v[2 + j] - m[2 + j]); } } const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return; const G = B.map(b => [(b[0] * yy - b[1] * xy) / D, (b[1] * xx - b[0] * xy) / D]);
+    // which number of spokes fits best (precomputed 128-point trig table; index (n*i)&127 is exact)
+    RIM_POW.fill(0); let holes = false, li = 0;
+    const tw = t.w, th = t.h, tout = t.out, g00 = G[0][0], g01 = G[0][1], g10 = G[1][0], g11 = G[1][1], m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+    for (let ri = 0; ri < 4; ri++) {
+      const rr = RIM_RAD[ri] * k.rim;
+      for (let i = 0; i < RIM_A; i++) {
+        const rx = RIM_COS[i] * rr - m0, ry = RIM_SIN[i] * rr - m1;
+        const c0 = m2 + g00 * rx + g01 * ry, c1 = m3 + g10 * rx + g11 * ry;
+        const u = Math.floor((c0 - Math.floor(c0)) * tw), v = Math.floor((c1 - Math.floor(c1)) * th);
+        const p = tout[(v < th ? v : th - 1) * tw + (u < tw ? u : tw - 1)];
+        const cr = p & 255, cg = p >>> 8 & 255, cb = p >>> 16 & 255, ca = p >>> 24;
+        const l = (cr * 0.3 + cg * 0.6 + cb * 0.1) * ca / 255;
+        if (ca < 100) holes = true;
+        RIM_RING[i] = l; RIM_L[li] = l; RIM_RGB[li * 3] = cr; RIM_RGB[li * 3 + 1] = cg; RIM_RGB[li * 3 + 2] = cb; RIM_ORD[li] = li; li++;
+      }
+      for (let n = 3; n < 25; n++) {
+        let c = 0, d = 0;
+        for (let i = 0; i < RIM_A; i++) { const l = RIM_RING[i], idx = (n * i) & 127; c += l * RIM_COS[idx]; d += l * RIM_SIN[idx]; }
+        RIM_POW[n] += Math.hypot(c, d);
+      }
+    }
+    RIM_ORD.sort((a, b) => RIM_L[b] - RIM_L[a]);
+    const top = RIM_L[RIM_ORD[li >> 5]], cut = top * 0.45;
+    let over = 0; for (let i = 0; i < li; i++) if (RIM_L[i] > cut) over++;
+    const duty = over / li;
+    let count = 5; for (let n = 3; n < 25; n++) if (RIM_POW[n] > RIM_POW[count]) count = n;
+    const mLen = Math.max(1, li >> 2);
+    let sr = 0, sg = 0, sb = 0;
+    for (let i = 0; i < mLen; i++) { const o = RIM_ORD[i] * 3; sr += RIM_RGB[o]; sg += RIM_RGB[o + 1]; sb += RIM_RGB[o + 2]; }
+    const col = [(sr / mLen / 255) ** 2.2, (sg / mLen / 255) ** 2.2, (sb / mLen / 255) ** 2.2];
+    const high = Math.max(col[0], col[1], col[2], 0.01), want = Math.min(0.85, Math.max(0.10, high * 1.5)), scale = want / high;
+    col[0] *= scale; col[1] *= scale; col[2] *= scale;
     let kind = count >= 8 ? 0 : duty > 0.5 ? 3 : 1; if (count >= 12) { count = Math.round(count / 2); kind = 1; } this.cars.set(k.car, { kind, count: count < 5 ? 5 : count, col, paint: (count * 7 + Math.round(duty * 16) & 3) / 4 + 0.1, duty, holes }); }
   // how large a car is and where its wheels are, for the details that its body gets (CAR_FS)
   measure(pic, lists, cars, cam, X, M, gx, gy, gz) {
@@ -331,6 +363,7 @@ export class Wheels {
       data[o + 12] = w.angle; data[o + 13] = Math.min(6, Math.abs(this.still ?? k.spin) / 110); data[o + 14] = look.kind * 64 + look.count; data[o + 15] = this.hot ?? k.heat;
       const col = look.col; data[o + 16] = col[0]; data[o + 17] = col[1]; data[o + 18] = col[2]; data[o + 19] = look.paint * k.side;
     }
+    this.at = this._atRing[this._atSlot = (this._atSlot + 1) & 3];
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE);
     const go = (p, what) => { gl.useProgram(p.p); for (let j = 0; j < 2; j++) { const a = j ? close : 0, b = j ? n : close; if (b <= a) continue; const g = this.parts[j], base = a * WORDS * 4; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, what ? g.spokes : g.solid, gl.UNSIGNED_SHORT, (g.first + (what ? g.solid : 0)) * 2, b - a); this.s.stats.draws++; } };
     go(this.p, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.colorMask(true, true, true, false); if (!this.bare) go(this.q, 1); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
