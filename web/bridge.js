@@ -469,7 +469,7 @@ export class Bridge {
       }
       return true;
     };
-    let rx = bx, ry = by, rz = bz, rh = bh;
+    let rx = bx, ry = by, rz = bz, rh = bh, curve = ln.curve;
     for (const ds of [0, -8, -16, 8, -24, 16, -32, 24, -40]) {
       const tx = bx + fx * ds, ty = by + fy * ds;
       const cl = sim.line(tx, ty, bz);
@@ -478,12 +478,14 @@ export class Bridge {
       const cz = cg.found ? cg.z : (cl.found ? cl.z : bz);
       if (!isFree(cx, cy, cz)) continue;
       if (!m.isPlayer && pCar && Math.hypot(pCar.pos[0] - cx, pCar.pos[1] - cy) < 12 && ds !== -40) continue;
-      rx = cx; ry = cy; rz = cz; rh = ch;
+      rx = cx; ry = cy; rz = cz; rh = ch; curve = cl.curve;
       break;
     }
-    sim.place(m.slot, rx, ry, rz, rh, 6.0);
+    // Rejoin arcade traffic rolling, with room to turn even in a hairpin.
+    const speed = this.ini.arcade ? Math.min(22, Math.sqrt(9 / Math.max(0.001, Math.abs(curve)))) : 6;
+    sim.place(m.slot, rx, ry, rz, rh, speed);
     m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 240;
-    if (m.isPlayer) { this.hands.delta = 0; this.hands.reversing = false; this.hands.revHold = 0; this.hands.gear = 1; }
+    if (m.isPlayer) { this.hands.delta = 0; this.hands.reversing = false; this.hands.revHold = 0; this.hands.gear = c.gear; }
     this.rescues = (this.rescues ?? 0) + 1;
   }
 
@@ -608,7 +610,8 @@ export class Bridge {
         if (m.rescueCooldown > 0) {
           m.rescueCooldown--; m.badTicks = 0; m.stuckTicks = 0;
         } else {
-          if (m.isPlayer && raw.rescue) {
+          // The steering stick is also the rescue button. A click mid-corner must not teleport a racing car.
+          if (m.isPlayer && raw.rescue && (car.speed < 6 || upZ < 0.45 || m.badTicks >= 30)) {
             this.rescueCar(m);
           } else {
             const allAir = car.wheel[0].touching < 0.5 && car.wheel[1].touching < 0.5 && car.wheel[2].touching < 0.5 && car.wheel[3].touching < 0.5;
