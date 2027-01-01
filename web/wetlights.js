@@ -45,17 +45,13 @@ export class Columns {
     const { gl } = s;
     this.p = s.program(VS,FS);
     this.data = new Float32Array(12*256);
-    this._ring = [0,1,2,3].map(() => {
-      const vao = gl.createVertexArray(), buf = gl.createBuffer();
-      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW);
-      for (let k=0;k<3;k++) {
-        gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k,1);
-        gl.vertexAttribPointer(k,4,gl.FLOAT,false,48,k*16);
-      }
-      return { vao, buf };
-    });
-    this._slot = 0;
+    this.vao = gl.createVertexArray(); this.buffer = gl.createBuffer();
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW);
+    for (let k=0;k<3;k++) {
+      gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k,1);
+      gl.vertexAttribPointer(k,4,gl.FLOAT,false,48,k*16);
+    }
     gl.bindVertexArray(null);
   }
   draw(s,cars,cam,moulds) {
@@ -105,8 +101,7 @@ export class Columns {
       }
     }
     if (!n) return;
-    const slot = this._ring[this._slot = (this._slot + 1) & 3];
-    s.plain(); gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.buf);
+    s.plain(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferSubData(gl.ARRAY_BUFFER,0,data,0,12*n);
     gl.useProgram(p.p); gl.enable(gl.BLEND); gl.blendFunc(gl.DST_ALPHA,gl.ONE);
     gl.uniform1i(p.u.uDirect,0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,n);

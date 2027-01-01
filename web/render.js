@@ -62,7 +62,7 @@ export class Renderer {
     this.mvao = gl.createVertexArray(); gl.bindVertexArray(this.mvao); this.mb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.mb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.enableVertexAttribArray(0);
     this.fogTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.fogTex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); this.fogKey = new Uint32Array(128).fill(1 << 31); this.palette = new Uint32Array(1025); this.palVer = 0; this.tex = new Map(); this.pages = new Uint32Array(2048); this.changes = 1; this.stats = { uploads: 0, draws: 0 };
     this.fn = FN.map(n => gl[n]); this.src = SRC.map(n => gl[n]); this.dst = DST.map(n => gl[n]); this.order = new Uint16Array(8192); this.sorted = new Uint32Array(1 << 17);
-    this._hudRing = [0, 1, 2, 3].map(() => { const vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i); return { vao, vb, ib, vc: 0, ic: 0 }; }); this._hudSlot = 0; gl.bindVertexArray(null);
+    this.hudVao = gl.createVertexArray(); gl.bindVertexArray(this.hudVao); this.hudVb = gl.createBuffer(); this.hudIb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i); gl.bindVertexArray(null);
     this.hudStamp = new Uint32Array(65536); this.hudMap = new Uint32Array(65536); this.hudGen = 0; this.hudV = new Uint32Array(4096 * 8); this.hudI = new Uint32Array(16384); this.hudOrd = new Int32Array(4096);
     const done = ({ p, sh }) => { if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { for (const o of sh) if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); throw new Error(gl.getProgramInfoLog(p)); } for (const o of sh) { gl.detachShader(p, o); gl.deleteShader(o); } const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); } return { p, u }; };
     [this.main, this.quad, this.mod, this.copy] = ps.map(done); gl.useProgram(this.main.p); gl.uniform1i(this.main.u.tex, 0); gl.uniform1i(this.main.u.fogTab, 1);
@@ -135,10 +135,9 @@ export class Renderer {
     };
     const s0 = pack(own0, n0), s4 = pack(own4, n4), s2 = pack(ord, n2);
     if (!ni) return;
-    const slot = this._hudRing[this._hudSlot = (this._hudSlot + 1) & 3];
-    gl.bindVertexArray(slot.vao);
-    const vbBytes = nv * 32; gl.bindBuffer(gl.ARRAY_BUFFER, slot.vb); if (vbBytes > slot.vc) { slot.vc = Math.max(16384, 1 << (32 - Math.clz32(vbBytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.vc, gl.STREAM_DRAW); } gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 8);
-    const ibBytes = ni * 4; gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.ib); if (ibBytes > slot.ic) { slot.ic = Math.max(8192, 1 << (32 - Math.clz32(ibBytes - 1))); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, slot.ic, gl.STREAM_DRAW); } gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, I, 0, ni);
+    gl.bindVertexArray(this.hudVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bufferData(gl.ARRAY_BUFFER, V.subarray(0, nv * 8), gl.STREAM_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I.subarray(0, ni), gl.STREAM_DRAW);
     const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.last = {};
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(0x80); gl.disable(gl.BLEND);
     const emit = (list, count, pass, off) => {
