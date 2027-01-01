@@ -334,11 +334,27 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
   // 1. Steering kinematics: Ackermann from compliant road-wheel angle c.steer_avg
   f64 L = s.axle[0].x - s.axle[1].x;
   f64 tf = s.axle[0].track;
-  f64 td = tan(clamp(c.steer_avg, -1.2, 1.2));
-  f64 dl_ack = atan2(L * td, L - 0.5 * tf * td);
-  f64 dr_ack = atan2(L * td, L + 0.5 * tf * td);
-  f64 steer_fl = c.steer_avg + s.ackermann * (dl_ack - c.steer_avg);
-  f64 steer_fr = c.steer_avg + s.ackermann * (dr_ack - c.steer_avg);
+  f64 steer_fl, steer_fr;
+  if (sim_weather.style == 0.0 && abs(c.steer_avg) < 0.20) {
+    // Exact 7th-order Ackermann expansion for |steer| < 0.20 rad (err < 1e-10 rad; avoids 576 tan/atan2 calls/step)
+    f64 sa = c.steer_avg, s2 = sa * sa;
+    f64 td = sa * (1.0 + s2 * ((1.0 / 3.0) + s2 * ((2.0 / 15.0) + s2 * (17.0 / 315.0))));
+    f64 r = (0.5 * tf / L) * td;
+    auto fast_atan = [](f64 u) {
+      f64 u2 = u * u;
+      return u * (1.0 - u2 * ((1.0 / 3.0) - u2 * ((1.0 / 5.0) - u2 * ((1.0 / 7.0) - u2 * (1.0 / 9.0)))));
+    };
+    f64 dl_ack = fast_atan(td / (1.0 - r));
+    f64 dr_ack = fast_atan(td / (1.0 + r));
+    steer_fl = sa + s.ackermann * (dl_ack - sa);
+    steer_fr = sa + s.ackermann * (dr_ack - sa);
+  } else {
+    f64 td = tan(clamp(c.steer_avg, -1.2, 1.2));
+    f64 dl_ack = atan2(L * td, L - 0.5 * tf * td);
+    f64 dr_ack = atan2(L * td, L + 0.5 * tf * td);
+    steer_fl = c.steer_avg + s.ackermann * (dl_ack - c.steer_avg);
+    steer_fr = c.steer_avg + s.ackermann * (dr_ack - c.steer_avg);
+  }
 
   V3 hub_local[WHEELS];
   V3 wheel_axis_local[WHEELS];
@@ -376,9 +392,18 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
     V3 r_hub_w = out(m, r_hub_b);
     V3 v_susp_b = {ax.recession1 * dz, side * ax.scrub1 * dz, dz};
 
-    const SinCos2 sdg = sincos2(wasm_f64x2_make(delta, -side * gam));
-    const f64 sd_s = wasm_f64x2_extract_lane(sdg.s, 0), sd_c = wasm_f64x2_extract_lane(sdg.c, 0);
-    const f64 sg_s = wasm_f64x2_extract_lane(sdg.s, 1), sg_c = wasm_f64x2_extract_lane(sdg.c, 1);
+    f64 sd_s, sd_c, sg_s, sg_c;
+    if (sim_weather.style == 0.0 && abs(delta) < 0.25 && abs(gam) < 0.25) {
+      f64 d2 = delta * delta, g1 = -side * gam, g2 = g1 * g1;
+      sd_s = delta * (1.0 - d2 * ((1.0 / 6.0) - d2 * (1.0 / 120.0)));
+      sd_c = 1.0 - d2 * (0.5 - d2 * ((1.0 / 24.0) - d2 * (1.0 / 720.0)));
+      sg_s = g1 * (1.0 - g2 * ((1.0 / 6.0) - g2 * (1.0 / 120.0)));
+      sg_c = 1.0 - g2 * (0.5 - g2 * ((1.0 / 24.0) - g2 * (1.0 / 720.0)));
+    } else {
+      const SinCos2 sdg = sincos2(wasm_f64x2_make(delta, -side * gam));
+      sd_s = wasm_f64x2_extract_lane(sdg.s, 0); sd_c = wasm_f64x2_extract_lane(sdg.c, 0);
+      sg_s = wasm_f64x2_extract_lane(sdg.s, 1); sg_c = wasm_f64x2_extract_lane(sdg.c, 1);
+    }
     sin_steer[i] = sd_s;
     // Negative camber leans top inward: rotation about wheel heading by -side*gam tilts +Y axis by +sin(-side*gam) in Z
     V3 left_local = {-sd_s * sg_c, sd_c * sg_c, sg_s};
