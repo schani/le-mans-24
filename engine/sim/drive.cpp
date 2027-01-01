@@ -50,6 +50,7 @@ static inline f64 brake_mu_factor(int mat, f64 temp_c) {
 
 void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
   if (c.auto_shift_cd > 0) c.auto_shift_cd = max(0.0, c.auto_shift_cd - dt);
+  c.last_shift -= clamp(c.last_shift, -dt, dt); // seconds left of 1.2 after a change, + up, - down
 
   int req_gear = c.gear;
   bool want_shift = false;
@@ -57,6 +58,7 @@ void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
   // Manual gear command: triggers when in.gear changes
   if (abs(in.gear - c.prev_input_gear) > 0.5) {
     int g = (int)(in.gear >= 0 ? floor(in.gear + 0.5) : ceil(in.gear - 0.5));
+    if (in.auto_gear > 0.5 && g > 0 && c.gear > 0) g = c.gear; // (the automatic only hears its own gear back, one step late)
     g = clamp((f64)g, -1.0, (f64)s.num_gears);
     c.prev_input_gear = in.gear;
     if (g != c.gear && c.shift_phase == 0) {
@@ -72,17 +74,20 @@ void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
     if (c.gear == 0) {
       if (in.throttle > 0.1) { req_gear = 1; want_shift = true; }
     } else if (c.gear > 0) {
-      if (c.gear < s.num_gears && rpm > s.shift_up_rpm && in.throttle > 0.25) {
+      // It goes by the revs that fit the road: the engine's own run away when the wheels spin or the clutch slips, and a box that
+      // believes them shifts to and fro. And it goes down only where the lower gear has room left, so that gas does not take it back at once.
+      const int i = s.drive_layout == DRIVE_FWD ? 0 : 1;
+      const f64 turn = max(vx, 0.0) / s.axle[i].hub_z0 * s.final_drive * (30.0 / PI), up = s.shift_up_rpm;
+      const f64 road = turn * drive_gear_ratio(s, c.gear), lower = turn * drive_gear_ratio(s, c.gear - 1), higher = turn * drive_gear_ratio(s, c.gear + 1);
+      const bool brakes = in.brake > 0.15, gas = in.throttle > 0.25;
+      c.over_rev = rpm > up && gas ? c.over_rev + dt : 0.0;
+      const bool spins = c.over_rev > 0.5 && higher > 0.45 * up; // (ice, wet grass: short shifting calms the wheels)
+      if (c.gear < s.num_gears && gas && !brakes && (road > 0.97 * up || spins) && (c.last_shift > -0.8 || road > up)) {
         req_gear = c.gear + 1;
         want_shift = true;
-      } else if (c.gear > 1 && rpm < s.shift_down_rpm) {
-        // Check downshift won't over-rev
-        f64 r_cur = drive_gear_ratio(s, c.gear);
-        f64 r_dn = drive_gear_ratio(s, c.gear - 1);
-        if (rpm * (r_dn / max(r_cur, 0.1)) < s.rpm_redline * 0.94) {
-          req_gear = c.gear - 1;
-          want_shift = true;
-        }
+      } else if (c.gear > 1 && (c.last_shift < 0.8 || brakes) && lower < (brakes ? 0.80 : gas ? 0.70 : 0.72) * (c.gear == 2 ? 0.9 : 1.0) * up && (brakes || road < s.shift_down_rpm)) {
+        req_gear = c.gear - 1;
+        want_shift = true;
       } else if (c.gear == 1 && vx < 0.3 && in.brake > 0.5 && in.throttle < 0.05) {
         req_gear = -1;
         want_shift = true;
@@ -105,6 +110,7 @@ void drive_controls(const CarSpec &s, CarState &c, const SimInput &in, f64 dt) {
       c.shift_phase = 1;
       c.shift_timer = s.shift_cut_time;
       c.auto_shift_cd = 0.28;
+      c.last_shift = 1.2 * c.shift_dir;
     }
   }
 
@@ -440,7 +446,7 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
   for (int i = 0; i < WHEELS; i++) {
     int a = i >> 1;
     f64 bias = (a == 0) ? s.brake_bias : (1.0 - s.brake_bias);
-    f64 mu_f = brake_mu_factor(s.brake_mat, c.brake_temp[i]);
+    f64 mu_f = mix(brake_mu_factor(s.brake_mat, c.brake_temp[i]), 1.0, clamp(sim_weather.style, 0.0, 1.0)); // (arcade: brakes are always warm enough)
     f64 req = (brk * 0.5 * bias * s.brake_max_torque + esp_brk[i]) * mu_f;
     if (a == 1) req += hb * 0.5 * s.handbrake_torque * mu_f;
     if (in.abs > 0.05 && brk > 0.1 && c.wout[i].touching && length(c.vel) > 3.0) {
