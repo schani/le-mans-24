@@ -219,8 +219,9 @@ static void halve(const u8 *a, int w, int h, u8 *b) {
         } else {
           float g0 = r0[3] + 1.0f, g1 = r0[7] + 1.0f, g2 = r1[3] + 1.0f, g3 = r1[7] + 1.0f;
           V s = mad(MUL(c3, c3), wasm_f32x4_splat(g3), mad(MUL(c2, c2), wasm_f32x4_splat(g2), mad(MUL(c1, c1), wasm_f32x4_splat(g1), MUL(MUL(c0, c0), wasm_f32x4_splat(g0)))));
+          u8 al = (u8)(((int)r0[3] + r0[7] + r1[3] + r1[7] + 2) >> 2); // before anything is written: out may be r0
           storePx(out, wasm_f32x4_sqrt(MUL(s, wasm_f32x4_splat(1.0f / (g0 + g1 + g2 + g3)))));
-          out[3] = (u8)(((int)r0[3] + r0[7] + r1[3] + r1[7] + 2) >> 2);
+          out[3] = al;
         }
       }
     }
