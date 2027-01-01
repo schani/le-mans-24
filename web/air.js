@@ -31,7 +31,14 @@ void main() {
   float a = max(0.0, 1.0 - dot(v,v));
   o = vec4(mist.rgb * (0.94 + 0.105 * n), mist.a * a * a * soft * (0.26 + 1.48 * n));
 }`;
-const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', 'uniform sampler2D uSpray, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = texture(uSpray, uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb);');
+// Leave some contrast on the near road even inside several overlapping wakes.
+const THROUGH = `uniform sampler2D uSpray;
+vec4 veil(vec2 u) {
+  vec4 s = texture(uSpray,u);
+  return s * (1.0 - s.a*s.a*(0.076 + 0.16*(1.0-smoothstep(0.16,0.55,u.y))));
+}
+`;
+const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+'uniform sampler2D uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veil(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb);');
 const sat = x => Math.max(0, Math.min(1, x));
 // A periodic field of turbulence. Mips keep even the smallest wisps still.
 function turbulence(s) {
@@ -355,8 +362,8 @@ void main() {
   }
   gl_Position=vec4(at*vec2(2.0/aspect,2.0),0,1);
 }`;
-const LENS = F + TONE + `
-uniform sampler2D uPicture, uSpray, uBloom;
+const LENS = F + TONE + THROUGH + `
+uniform sampler2D uPicture, uBloom;
 in vec2 v; flat in vec4 bead; out vec4 o;
 void main() {
   if (bead.w<0.0) {
@@ -367,7 +374,7 @@ void main() {
   if (alpha<0.001) { o=vec4(0); return; }
   vec2 n = bead.xy*p.y+vec2(-bead.y,bead.x)*p.x;
   vec2 u = gl_FragCoord.xy*uSize.zw*uMisc.w - n*vec2(uSize.y/uSize.x,1.0)*(0.014+bead.w*2.5);
-  vec4 s = texture(uSpray,u), bloom = texture(uBloom,u);
+  vec4 s = veil(u), bloom = texture(uBloom,u);
   vec3 c = unsqueeze(texture(uPicture,u).rgb*(1.0-s.a)+s.rgb);
   c = agx(mix(c,bloom.rgb,0.56)*bloom.a*1.55);
   float rim = smoothstep(0.19,0.81,r);
