@@ -38,7 +38,8 @@ vec4 veil(vec2 u) {
   return s * (1.0 - s.a*s.a*(0.076 + 0.16*(1.0-smoothstep(0.16,0.55,u.y))));
 }
 `;
-const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+'uniform sampler2D uWater, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veil(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb) + texture(uWater, uv).rgb * (1.0 - s.a);');
+const FINAL = FINAL_FS.replace('uniform sampler2D uPicture', THROUGH+'uniform sampler2D uWater, uPicture').replace('vec3 c = unsqueeze(enlarged(uv));', 'vec4 s = veil(uv); vec3 c = unsqueeze(enlarged(uv) * (1.0 - s.a) + s.rgb) + texture(uWater, uv).rgb * (1.0 - s.a);')
+  .replace('c = agx(c * 1.7)', 'c = agx(c * (1.7 - uWeather.y * 0.69)); c *= 1.0 - 0.12*uWeather.y*(1.0-c)');
 const sat = x => Math.max(0, Math.min(1, x));
 // A periodic field of turbulence. Mips keep even the smallest wisps still.
 function turbulence(s) {
@@ -90,6 +91,7 @@ export class Air {
   }
   bolt() {
     const {gl,wx}=this.s;
+    if (wx.strike.seed < 0.36) return; // hidden inside the cloud
     if (this.last !== wx.strike) {
       this.last=wx.strike; const f=lightning(this.last); this.segments=f.length/8;
       this.fork ??= gl.createVertexArray(); gl.bindVertexArray(this.fork); this.channel ??= gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,this.channel);
@@ -195,31 +197,36 @@ const FRONT = `
 uniform sampler2D uFront;
 vec3 overcast(vec3 d, vec3 c) {
   float cover = uWeather.x, dark = uWeather.y, h = max(0.0,d.y), sun = dot(d,uSun.xyz);
-  vec2 p = d.xz * (0.095 / (0.14+h)) - uWind.xy * 0.00012 * min(20.0,uWind.z);
+  vec2 p = d.xz * (0.131 / (0.16+h)) - uWind.xy * 0.00012 * min(20.0,uWind.z);
   p -= vec2(0.0011,0.00037)*uWind.z;
   float n = textureLod(uFront,p,0.0).r, f = textureLod(uFront,p*2.65+uWind.z*0.00058,0.0).r;
-  float low = n*0.67+f*0.33, edge = smoothstep(0.91,1.14,low+cover*0.89);
+  float low = n*0.66+f*0.34, edge = smoothstep(0.91,1.14,low+cover*0.89);
   float bank = mix(edge,1.0,smoothstep(0.65,0.98,cover));
   float side = max(0.0,sun)*0.5+0.5, rim = 1.0-smoothstep(0.93,1.35,low+cover*0.89);
   vec3 base = clearSky(vec3(0,1,0));
   float l = max(0.003,lum(base)) * (1.75 - 1.22*dark);
-  vec3 grey = l * vec3(0.83,0.93,1.04) * (1.28-low*0.91+0.48*side+0.72*rim);
+  vec3 grey = l * vec3(0.83,0.93,1.04) * (1.36-low*1.15+0.39*side+0.72*rim);
   grey += base * (0.065+rim*0.58) * side;
   float shower = textureLod(uFront,normalize(d.xz+0.00001)*0.57+p*0.08,0.0).r;
-  grey *= 1.0 - 0.39*smoothstep(0.48,0.77,shower)*(1.0-smoothstep(0.02,0.23,h))*cover;
+  float rag = textureLod(uFront,p*5.1+f*0.036-uWind.z*0.00042,0.0).r;
+  float scud = smoothstep(0.31,0.68,0.64*low+0.25*f+0.11*rag);
+  float gap = (1.0-smoothstep(0.0,0.15,h))*0.76 + rim*side;
+  grey *= mix(vec3(1),mix(vec3(0.94,1.0,1.06),vec3(0.26,0.34,0.43),scud),dark*1.27);
+  grey += l*gap*vec3(0.95,0.94,0.92)*(0.55+side);
+  grey *= 1.0 - 0.62*smoothstep(0.48,0.77,shower)*(1.0-smoothstep(0.02,0.23,h))*cover;
   c = mix(c,grey,bank);
   // Primary bow, 40 to 42 degrees around the antisolar point.
   float wetSun = (1.0-uSun.w)*smoothstep(0.0,0.05,uSun.y)*smoothstep(0.0,0.09,uRain.x)*(1.0-smoothstep(0.12,0.44,uRain.x));
   vec3 band = (vec3(0.743,0.754,0.766)+sun)*107.0;
-  return c + l*wetSun*0.29*exp(-band*band)*smoothstep(0.0,0.055,h);
+  return c + l*wetSun*0.62*exp(-band*band)*smoothstep(0.0,0.055,h);
 }
 `;
 const cloudy = src => src.replace('vec3 look(vec2 uv)', FRONT+'vec3 look(vec2 uv)').replace('return mix(c, uGround.rgb,', 'return mix(overcast(d,c), uGround.rgb,');
 const STORM = BACK_FS.replace('in vec3 vD;', FRONT+`uniform vec3 uBolt; in vec3 vD;`).replace('c = mix(c, uGround.rgb', `
   c = overcast(d,c);
   if (uWeather.w > 0.0) {
-    vec3 delta = d-uBolt; float glow = exp(-dot(delta,delta)*13.0);
-    c += vec3(0.54,0.68,1.0) * (0.16+glow*1.35) * uWeather.w / uMisc.x;
+    vec3 delta = d-uBolt; float glow = exp(-dot(delta,delta)*18.0)*(0.62+0.75*textureLod(uFront,d.xz*0.81,0.0).r);
+    c += vec3(0.54,0.68,1.0) * (0.11+glow*1.68) * uWeather.w / uMisc.x;
   }
   c = mix(c, uGround.rgb`);
 const FORK = F + QUAD + `
@@ -230,11 +237,14 @@ void main() {
   vec2 q = corner(), d = (b.xy*a.z-a.xy*b.z)*uProj.xy*uSize.xy;
   vec3 e = mix(a,b,q.y*0.5+0.5);
   vec2 n = normalize(d+0.00001);
-  gl_Position = vec4(e.xy*uProj.xy + (vec2(-n.y,n.x)*q.x*3.6+n*q.y)*uSize.zw*e.z,0.0,e.z);
+  gl_Position = vec4(e.xy*uProj.xy + (vec2(-n.y,n.x)*q.x*9.0+n*q.y*0.45)*uSize.zw*e.z,0.0,e.z);
   v = vec2(q.x,aFrom.w);
 }`;
 const ARC = F + `in vec2 v; out vec4 o;
-void main() { o = vec4(0.78,0.86,1.0, max(0.0,1.0-abs(v.x))*v.y*min(1.0,uWeather.w*2.4)); }`;
+void main() {
+  float r=abs(v.x), core=1.0-smoothstep(0.03,0.21,r);
+  o=vec4(0.86,0.92,1.0,(core+0.12*exp(-r*4.5))*v.y*min(1.0,uWeather.w*2.4));
+}`;
 // Build the channel once, in a vertical plane through the strike. Each fork
 // has smaller forks of its own. Distances and azimuth also drive the thunder.
 function lightning(b) {
@@ -244,7 +254,7 @@ function lightning(b) {
     if (!n) { put(x,y,k); put(X,Y,k); return; }
     const u=(x+X)*0.5+(rnd()-0.5)*(y-Y)*0.49, v=y+(Y-y)*(0.38+rnd()*0.24);
     split(x,y,u,v,k,n-1); split(u,v,X,Y,k,n-1);
-    if (n>2 && k>0.3 && rnd()<0.25) split(u,v,u+(rnd()-0.5)*(y-Y)*1.2,v-(y-Y)*0.47,k*0.45,n-2);
+    if (n>2 && k>0.3 && rnd()<0.39) split(u,v,u+(rnd()-0.5)*(y-Y)*1.2,v-(y-Y)*0.47,k*0.58,n-2);
   }
   split((rnd()-0.5)*300,910,0,-30,1,8); return new Float32Array(out);
 }
@@ -253,7 +263,7 @@ function lightning(b) {
 // aureole out of the fog when the sun is behind kilometres of cloud.
 const VEIL = SKY_FS.replace('uniform float uSunY', 'uniform float uCover, uSunY').replace(/}\s*$/, `
   float white = dot(o.rgb,vec3(0.21,0.72,0.07));
-  float k = mix(0.22,0.89,smoothstep(0.04,0.7,d.y));
+  float k = mix(0.14,0.89,smoothstep(0.04,0.7,d.y));
   o.rgb = mix(o.rgb,vec3(0.89,0.95,1.04)*white*k,uCover);
 }`);
 
