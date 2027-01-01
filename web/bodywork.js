@@ -88,10 +88,11 @@ export const PANEL_INK = `
       float glass = lens(p, dot(uCar[0].xyz, g), t.rgb);
       if (glass > 0.0) {
         vec3 bulb = tail(p,v,px);
-        vec3 lamp = mix(RED,ORANGE,cut(t.r-0.72));
+        lamp = max(lamp, glass * max(uWhole[1].w, uWhole[3].w - 1.0));
+        vec3 redInk = mix(RED,ORANGE,cut(t.r-0.72));
         vec3 ruby = mix(mix(NAVY,RED,0.45),RED,smoothstep(0.10,0.22,bulb.x));
         ruby = mix(ruby,ORANGE,smoothstep(0.69,0.82,bulb.x));
-        c = mix(c,mix(lamp,mix(ruby,CREAM,0.62*bulb.y),bulb.z),glass);
+        c = mix(c,mix(redInk,mix(ruby,CREAM,0.62*bulb.y),bulb.z),glass);
       }
     }
   }
@@ -115,9 +116,21 @@ export const LENS_PAINT = `
       vec3 bulb = tail(L,v,px);
       ruby = mix(ruby,0.05+0.56*bulb.x+0.08*flutes,bulb.z);
       rearLight = (vec3(0.23,0.005,0.001)*bulb.x*(0.33+uWhole[1].w)+vec3(0.115,0.038,0.025)*bulb.y)*bulb.z*glass;
+      // The w of the last column is one on a rounded body, plus braking.
+      float stop = max(0.0, uWhole[3].w - 1.0);
+      rearLight += vec3(1.0,0.013,0.003) * glass * (0.38 * uWhole[1].w + 2.8 * stop) * (0.55 + 0.45 * bulb.x);
       alb = mix(alb, vec3(ruby, 0.004, 0.002), glass);
       level = mix(level, 0.1, glass); rough = mix(rough, 0.19, glass); f0 = mix(f0, vec3(0.055), glass);
       bent += uCar[1].xyz * (glass * flutes * 0.18);
+    }
+    // Only where a red central lens is painted on the tail, below the wing.
+    if ((uRain.x > 0.1 || uWind.w > 0.48) && G.x < -0.4 && L.x < -1.45 && across < 0.14 && L.y > 0.15 && L.y < 0.56) {
+      rearLight += vec3(6.0,0.055,0.006) * smoothstep(0.1,0.38,t.r - 1.8 * max(t.g,t.b)) * cover(L.z,0.079,px);
+    }
+    // Light on the white number panel between the wheels.
+    if (uHaze.w > 0.0 && abs(G.z) > 0.6) {
+      vec2 q = (L.xy - vec2(-0.12,0.49)) / vec2(0.54,0.34);
+      rearLight += uHaze.w * vec3(0.46,0.42,0.32) * smoothstep(0.26,0.72,min(alb.r,min(alb.g,alb.b))) * (1.0 - smoothstep(0.45,1.0,dot(q,q)));
     }
 `;
 

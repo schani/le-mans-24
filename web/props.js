@@ -1,3 +1,4 @@
+import { fittings, illuminate } from './floodlights.js';
 import { PADDOCK } from './paddock.js';
 import { STANDS, stands } from './terraces.js';
 // What stands beside a race track besides its fences: posts of the marshals, towers with television cameras, banners, loudspeakers, fire extinguishers, and behind them, in the fields, the tents and campers of the fans and bales of straw. The game has none of them.
@@ -17,7 +18,7 @@ export class Form {
     if (caps) for (const [p, m, R] of [[a, d.map(v => -v), r], [b, d, r2]]) { const o = this.put(p, m, c, what); let q = -1; for (let i = 0; i <= sides; i++) { const t = i / sides * 2 * Math.PI, e = this.put(add(p, add(x.map(v => v * Math.cos(t)), z, Math.sin(t)), R), m, c, what); if (q >= 0) this.tri.push(o, q, e); q = e; } } }
 }
 const WHITE = hex('e8e6df'), BLACK = hex('1c1d1f'), STEEL = hex('a9adb1'), DARK = hex('4a4e52'), WOOD = hex('9a7a52'), RED = hex('c2231b'), ORANGE = hex('e86a1c'), YELLOW = hex('f0c020'), GREEN = hex('2e8a44'), BLUE = hex('2850a8'), HAY = hex('d3b368'), GLAZE = hex('26313a'), SAND = hex('cfc3a8');
-const FORMS = {
+const FORMS = { ...fittings,
   // a steel stand with a roof, flags at hand, extinguishers, a board with stripes
   post: f => { const H = 0.75, R = 3.05, w = 1.35, d = 0.85; for (const x of [-w, w]) for (const z of [-d, d]) f.tube([x, -0.3, z], [x, R - (z > 0 ? 0 : 0.22), z], 0.035, STEEL, METAL); f.box(-w - 0.05, w + 0.05, H - 0.08, H, -d - 0.05, d + 0.05, WOOD); for (const y of [H + 0.55, H + 1.05]) { f.tube([-w, y, d], [w, y, d], 0.022, STEEL, METAL); for (const x of [-w, w]) f.tube([x, y, -d], [x, y, d], 0.022, STEEL, METAL); }
     for (let i = 0; i < 6; i++) f.box(-w + 0.04 + i * 0.437, -w + 0.04 + (i + 1) * 0.437, H + 0.08, H + 0.5, d + 0.02, d + 0.045, i & 1 ? WHITE : ORANGE); f.quad([[-w - 0.3, R + 0.02, d + 0.35], [w + 0.3, R + 0.02, d + 0.35], [w + 0.3, R - 0.24, -d - 0.25], [-w - 0.3, R - 0.24, -d - 0.25]], WHITE, FIRST, [0, 0.97, -0.13]); f.quad([[-w - 0.3, R - 0.27, -d - 0.25], [w + 0.3, R - 0.27, -d - 0.25], [w + 0.3, R - 0.01, d + 0.35], [-w - 0.3, R - 0.01, d + 0.35]], WHITE, FIRST, [0, -0.97, 0.13]); f.box(-w - 0.3, w + 0.3, R - 0.22, R + 0.04, d + 0.35, d + 0.38, WHITE, SECOND);
@@ -72,6 +73,7 @@ void main() { int what = int(vC.a + 0.5); vec3 n = normalize(vN), v = -normalize
   alb = mix(alb, vec3(0.13, 0.11, 0.08), 0.35 * smoothstep(0.5, 0.0, vL.y) * big.b);
   float open, nl = clamp(dot(n, uSun.xyz), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0), s = nl > 0.0 || through > 0.0 ? sunlight(vP, n) : 0.0; if (through > 0.0) { s = max(s, sunlight(vP, -n)); nl += through * clamp(-dot(n, uSun.xyz), 0.0, 1.0); } vec3 amb = around(vP, n, open), r = reflect(-v, n); if (uLamps.x > 0.5) amb += beams(vP, n); vec3 sun = uSunCol.rgb * s;
   vec3 c = alb * (sun / PI * nl + amb * ao) + (s > 0.0 ? highlight(n, v, uSun.xyz, rough, f0) * sun : vec3(0.0)) + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * open * ao; if (uHaze.w > 0.0) c += glow(what, vL, vOwn) * uHaze.w * (what == ${GLASS} ? vec3(0.055, 0.032, 0.012) : alb * vec3(0.17, 0.11, 0.05));
+  if (what == 11) c += vec3(1.4, 1.42, 1.45) * uHaze.w;
   if (vIn > 0.0) { vec3 room = uSky.rgb * vec3(0.30, 0.28, 0.25) + vec3(0.075, 0.07, 0.06) * (0.4 + 0.6 * uHaze.w); if (what == ${LAMP}) c = room * vec3(7.0, 7.4, 7.6); else if (what == ${SCREEN}) c = room * 1.6 * shown(vUv, vOwn); else c += mix(vec3(lum(alb)), alb, 0.88) * room * vIn * (0.55 + 0.4 * n.y + 0.12 * n.x) * mix(0.5, 0.95, smoothstep(0.0, 1.5, vL.y)) * (1.0 - 0.3 * smoothstep(1.6, 2.6, vL.y)); }
   o = vec4(squeeze(hazed(c, vP) * uMisc.x), 1.0); }`;
 const NEAR_VS = F + PLACE + PROP + `void main() { vec3 n; gl_Position = clip(prop(n, uEye.xyz)); }`, CAST_VS = F + PROP + `uniform mat4 uLight; uniform vec3 uFrom; void main() { vec3 n; vec4 q = uLight * vec4(prop(n, uFrom), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`, EMPTY = F + `void main() { }`;
@@ -121,6 +123,7 @@ export class Props {
         else if (kind === 'camp' || kind === 'bales') { const camp = kind === 'camp', n = camp ? 11 : 9; let got = 0; for (let i = 0; i < n * 3 && got < n; i++) { const a = chance(i, k, 31), b = chance(i, k, 32), c = chance(i, k, 33), side = (a - 0.5) * (camp ? 34 : 60), d = from + (camp ? 5 : 9) + b * (camp ? 20 : 34), x = mx + ox * d + tx * side, z = mz + oz * d + tz * side, form = !camp ? 'bale' : c < 0.5 ? 'dome' : c < 0.72 ? 'gazebo' : 'camper', r = camp ? { dome: 1.7, gazebo: 2.1, camper: 3.2 }[form] : 1.0, y = clear(x, z, r) ? room(x, z, my, r, form === 'dome' ? 0.3 : 0.6, 0.22) : null; if (y === null) continue; put(form, x, y, z, ox, oz, { r, turn: camp ? (a * 7 % 1 - 0.5) * (form === 'camper' ? 0.7 : 1.6) : a * 90, size: form === 'dome' ? 0.85 + 0.4 * c : 1 }); got++; if (camp) for (let j = 0; j < (form === 'dome' ? 1 : 3); j++) { const u = chance(i * 7 + j, k, 34) * 6.283, px = x + Math.cos(u) * (r + 0.7), pz = z + Math.sin(u) * (r + 0.7), g = floor(px, pz, my); if (g && g[1] !== 1) person(px, g[0], pz, Math.cos(u * 3), Math.sin(u * 3), 0); } } if (got) note(kind, mx, mz); } } });
     stands(T, X, I, put, PAIRS);
     furnish(T.garages ?? [], put, (x, y, z, ox, oz, team) => s.crowd?.add(x, y, z, Math.atan2(oz, ox), 3 + team / 8, 1)); s.crowd?.finish();
+    if (T.E.length !== 6160) illuminate(T, X, I, list, put, s.surround.lamps);
     const SQ = 48, sq = new Map(); for (const p of list) { p.fi = this.formId.get(p.form); p.f = new Float32Array(p.data); p.far2 = p.data[5] * p.data[5]; const k = Math.floor(p.at[0] / SQ) * 65536 + Math.floor(p.at[2] / SQ); let b = sq.get(k); if (!b) sq.set(k, b = { list: [], lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9], maxFar: 0 }); b.list.push(p); b.maxFar = Math.max(b.maxFar, p.data[5]); for (let j = 0; j < 3; j++) { const c = p.at[j] + (j === 1 ? p.r / 2 : 0); b.lo[j] = Math.min(b.lo[j], c - p.r); b.hi[j] = Math.max(b.hi[j], c + p.r); } }
     this.squares = [...sq.values()].map(b => ({ list: b.list, mx: (b.lo[0] + b.hi[0]) / 2, my: (b.lo[1] + b.hi[1]) / 2, mz: (b.lo[2] + b.hi[2]) / 2, r: Math.hypot(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2]) / 2, maxFar: b.maxFar }));
     return list.length; }
@@ -139,7 +142,7 @@ export class Props {
       const L = q.list;
       for (let i = 0, ll = L.length; i < ll; i++) {
         const p = L[i], pat = p.at, x = pat[0], y = pat[1], z = pat[2], dx = x - ex, dz = z - ez, d2 = dx * dx + dz * dz;
-        if (d2 > far2 || d2 > p.far2) continue;
+        if (d2 > far2 || d2 > p.far2 || (!this.s.night && (p.form === 'flood' || p.form === 'strip'))) continue;
         const pr = p.r, cy = y + pr * 0.5;
         if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -pr || a > fd + pr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > pr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > pr * sy) continue; }
         else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + pr) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + pr) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - pr) continue; }
