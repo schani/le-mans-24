@@ -142,7 +142,7 @@ export class Air {
     if (this.track !== s.track || dt < 0 || dt > 0.35) { this.nearest=null; this.trails = []; this.track = s.track; this.line = s.track.lineAir && curve(s.track.lineAir); }
     const step = Math.max(0,Math.min(0.1,dt));
     for (let i=0;i<3;i++) {
-      this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?14:26);
+      this.travel[i] = (this.travel[i]+step*[wx0,-9.3,wz][i])%(i===1?28:52);
       this.motion[i] += ((s.lastEye?.v?.[i] ?? 0)-this.motion[i])*(s.leapt?1:1-Math.exp(-step*23));
     }
     this.dt=step; this.time = t; this.n = this.hit = 0; this.steam(cam,wx,t); if (!W) return;
@@ -197,7 +197,7 @@ export class Air {
     if (wx.rain>0.001) {
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(p.p);
       gl.uniform3fv(p.u.uMove,this.motion); gl.uniform3fv(p.u.uTravel,this.travel);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,6900); gl.disable(gl.BLEND);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,12200); gl.disable(gl.BLEND);
     }
     const speed=sat(Math.hypot(...this.motion)/75);
     this.wall += (this.hit-this.wall)*(1-Math.exp(-this.dt*(this.hit>this.wall?16:2.7)));
@@ -311,18 +311,20 @@ void main() {
   vec2 key = vec2(gl_InstanceID & 63, gl_InstanceID >> 6);
   float a = hash12(key+7.1), b = hash12(key.yx+31.7), c = hash12(key+83.4);
   vec3 p; float life = 0.0, k; vec2 delta;
-  if (id < 5300.0) {
-    vec3 box = vec3(26,14,26);
+  if (id < 9600.0) {
+    float layer = id < 5500.0 ? 1.0 : 2.0;
+    vec3 box = vec3(26,14,26)*layer;
     p = mod(vec3(a,b,c)*box+uTravel-uEye.xyz+0.5*box,box)-0.5*box;
     float d = length(p);
-    k = smoothstep(0.5,2.1,d)*(1.0-smoothstep(7.0,13.0,d))*(1.0-smoothstep(5.5,7.0,abs(p.y)));
+    k = smoothstep(0.5,2.1,d)*(1.0-smoothstep(8.5,13.0,d/layer))*(1.0-smoothstep(5.5,7.0,abs(p.y)/layer));
     if (k < 0.001) return;
     vec3 e = mat3(uView)*p, speed = mat3(uView)*(vec3(uWind.x,-9.3,uWind.y)-uMove);
     if (e.z<0.4) return;
     vec2 path = (speed.xy-speed.z*e.xy/e.z)*uProj.xy*uSize.xy;
     vec2 n = normalize(path+0.0001);
-    delta = v.y*path*(0.002+0.0015*c) + v.x*vec2(-n.y,n.x)*max(e.z*1.66,4.5)*uSize.y/1080.0;
-    k *= (0.22+0.35*a)*(1.0-smoothstep(75.0,175.0,length(path)*0.003/e.z));
+    float span=(0.003+0.0026*c)*min(1.0,17.0/max(1.0,length(uMove)));
+    delta = v.y*path*span + v.x*vec2(-n.y,n.x)*max(e.z*(1.9+0.65*c),4.5)*uSize.y/1080.0;
+    k *= (0.29+0.46*a)*(1.0-smoothstep(60.0,154.0,length(path)*span/e.z))/layer;
   } else {
     // Impact sites are sampled on the visible surface, including car roofs
     // and barriers. Move them outwards during the short life of the crown.
@@ -336,13 +338,18 @@ void main() {
     z = uProj.z/max(1e-7,NEAR(textureLod(uNear,uv,0.0)).r);
     if (z > 26.0 || z < 0.7) return;
     p = transpose(mat3(uView))*vec3((uv*2.0-1.0)/uProj.xy,1)*z;
-    k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.18;
-    delta = vec2(v.x*((0.007+life*0.022)*(0.55+c)),(v.y+0.6)*life*(1.0-life)*0.078*(0.38+a))*uProj.xy*uSize.xy;
+    k = (1.0-smoothstep(10.0,26.0,z))*life*(1.0-life)*1.68;
+    delta = vec2(v.x*((0.011+life*0.036)*(0.55+c)),(v.y+0.6)*life*(1.0-life)*0.122*(0.38+a))*uProj.xy*uSize.xy;
   }
   vec3 e = mat3(uView)*p, cellAt = cell(p);
   float open = skyShare(textureLod(uVolumeMap,cellAt,0.0),vec3(0,1,0));
   float lamp = lum(textureLod(uLampMap,cellAt,0.0).rgb)*uMisc.x;
-  k *= smoothstep(0.12,0.64,open)*uRain.x;
+  if (uHaze.w>0.01) for (int i=0;i<int(uLamps.x);i++) {
+    vec3 d=p-uLamp[i*3].xyz;
+    float beam=smoothstep(0.94,0.998,dot(normalize(d),uLamp[i*3+1].xyz));
+    lamp+=beam*lum(uLamp[i*3+2].rgb)*uMisc.x*0.028/(4.0+dot(d,d));
+  }
+  k *= smoothstep(0.08,0.51,open)*uRain.x;
   info = vec4(e.z,k,life,clamp(lamp,0.0,1.0));
   gl_Position = vec4(e.xy*uProj.xy+delta*uSize.zw,0.0,e.z);
 }`;
@@ -350,15 +357,15 @@ const WATER = F + `uniform sampler2D uPicture, uNear; in vec2 v; flat in vec4 in
 void main() {
   vec2 uv = gl_FragCoord.xy*uSize.zw*uMisc.w;
   float z = uProj.z/max(1e-7,NEAR(texture(uNear,uv)).r), a;
-  if (info.z == 0.0) a = (1.0-abs(v.x))*(1.0-v.y*v.y)*smoothstep(-0.1,0.1,z-info.x);
+  if (info.z == 0.0) a = (1.0-v.x*v.x)*(1.0-v.y*v.y)*smoothstep(-0.1,0.1,z-info.x);
   else {
     float r = abs(v.x), arc = -0.45+1.37*r*r;
     float jet = 0.5+0.5*cos(v.x*18.0+info.z*4.0+info.x*9.0);
-    a = (1.0-smoothstep(0.04,0.54,abs(v.y-arc)))*(1.0-r*r)*jet;
+    a = (1.0-smoothstep(0.04,0.54,abs(v.y-arc)))*(1.0-r*r)*jet + 0.14*max(0.0,1.0-dot(v,v));
   }
   vec3 behind = texture(uPicture,uv).rgb;
-  float light = 0.7+0.95*lum(behind)+info.w-0.5*uHaze.w;
-  o = vec4(mix(vec3(0.79,0.87,0.96),vec3(1.0),info.w), a*info.y*light);
+  float light = 1.22-0.67*lum(behind)+1.28*info.w-0.76*uHaze.w;
+  o = vec4(mix(vec3(0.79,0.87,0.96),vec3(1.0),info.w), min(0.86,a*info.y*light));
 }`;
 
 // A few flattened drops, pinpricks, and two runners with satellite beads.
