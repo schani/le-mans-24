@@ -164,7 +164,7 @@ export class Wheels {
     this.letters = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.texStorage2D(gl.TEXTURE_2D, 12, gl.R8, 2048, 128); if (s.aniso) gl.texParameterf(gl.TEXTURE_2D, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.bindTexture(gl.TEXTURE_2D, null); this._lettersReady = false; }
   // finds the wheels in the picture; marks what they replace (`skip` in the lists of scene.js)
   find(pic, lists, cars, cam, time) {
-    const R = pic.recs, C = pic.corners, X = this.floats?.buffer === C.buffer && this.floats.byteOffset === C.byteOffset && this.floats.length === C.length ? this.floats : this.floats = new Float32Array(C.buffer, C.byteOffset, C.length);
+    const R = pic.recs, C = pic.corners, X = pic.cornersF ?? (this.floats?.buffer === C.buffer && this.floats.byteOffset === C.byteOffset && this.floats.length === C.length ? this.floats : this.floats = new Float32Array(C.buffer, C.byteOffset, C.length));
     const M = cam.M, m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8], gx = 1 / cam.px, gy = 1 / cam.py, gz = 1 / cam.w, idx = pic.idx;
     this.n = 0; this.frames = null;
     const near = this._near; near.length = 0;
@@ -518,6 +518,16 @@ export class Wheels {
   // for the body of car `id`
   body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (u.uFlow) gl.uniform2f(u.uFlow, f?.speed ?? 0, f?.run ?? 0); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
   clear() { this.known.clear(); this.cars.clear(); this._rimTex.clear(); this.shapes?.clear(); this._framePool.clear(); }
+  prepare() {
+    if (this._lettersReady) return;
+    this._lettersReady = true;
+    const { gl } = this.s;
+    gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, makeLetters());
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE0);
+  }
   draw() {
     const order = this._order, data = this.data, { gl } = this.s, n = this.n; if (!n) return;
     let close = 0, mid = 0;
@@ -531,8 +541,9 @@ export class Wheels {
       data[o + 12] = w.angle; data[o + 13] = Math.min(6, Math.abs(this.still ?? k.spin) / 110); data[o + 14] = look.kind * 64 + look.count; data[o + 15] = this.hot ?? k.heat;
       const col = look.col; data[o + 16] = col[0]; data[o + 17] = col[1]; data[o + 18] = col[2]; data[o + 19] = look.paint * k.side;
     }
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters);
-    if (!this._lettersReady) { this._lettersReady = true; gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, makeLetters()); gl.generateMipmap(gl.TEXTURE_2D); }
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, n * WORDS);
+    if (!this._lettersReady) this.prepare();
+    gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters);
     gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE);
     const cuts = this._cuts; cuts[1] = close; cuts[2] = mid; cuts[3] = n;
     gl.useProgram(this.p.p);

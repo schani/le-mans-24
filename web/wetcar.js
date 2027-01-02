@@ -51,6 +51,8 @@ void main() {
   o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (2.0*fract(uWhole[2].w)) * (1.0-smoothstep(10.0,17.0,length(vP)));
 }`;
 
+const CMP_NUM = (x, y) => x - y;
+const CMP_LIST = (x, y) => x.bi - y.bi || x.ci - y.ci || x.cu - y.cu || (x.tex ? x.tcw : -1) - (y.tex ? y.tcw : -1) || (x.tex ? x.tp : 0) - (y.tex ? y.tp : 0) || x.c - y.c || x.mode - y.mode || x.base - y.base || x.first - y.first;
 export class Inverted {
   constructor(s) {
     this.s = s; const { gl } = s;
@@ -87,7 +89,7 @@ export class Inverted {
         planes.set(p, d); distance.push(d);
       }
     }
-    distance.sort((x, y) => x - y);
+    distance.sort(CMP_NUM);
     const limit = Math.min(17, distance[2] ?? 17);
     // Fade towards the fourth car's distance before exchanging places.
     const edge = Math.min(19, distance[3] ?? 19);
@@ -155,7 +157,7 @@ export class Inverted {
     box[1] = Math.max(0, box[1] - 0.09); box[3] = Math.min(1, box[3] + 0.09);
     // Sort within each batch (solid, stickers, glass) by car and material state to batch draws.
     list.length = ln;
-    list.sort((x, y) => x.bi - y.bi || x.ci - y.ci || x.cu - y.cu || (x.tex ? x.tcw : -1) - (y.tex ? y.tcw : -1) || (x.tex ? x.tp : 0) - (y.tex ? y.tp : 0) || x.c - y.c || x.mode - y.mode || x.base - y.base || x.first - y.first);
+    list.sort(CMP_LIST);
     if (s.control) s.control.clipControlEXT(s.control.LOWER_LEFT_EXT, s.control.ZERO_TO_ONE_EXT);
     s.plain(); gl.viewport(0,0,a,b); gl.clearColor(0,0,0,0); gl.clearDepth(s.farthest); gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.nearer);
@@ -163,14 +165,13 @@ export class Inverted {
     const p = this.car, u = p.u; gl.useProgram(p.p);
     let lcu = -1, lc = -1, lmode = -1, lbase = -1, lplace = null, ltcw = -1, ltsp = -1, lcar = -1;
     let rStart = 0, rCount = 0, rM = null;
-    const flush = () => { if (!rCount) return; gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; rCount = 0; };
     for (let i = 0; i < ln; i++) {
       const e = list[i], isCar = e.c < 5 ? 1 : 0;
       const needTex = e.tex && (ltcw !== e.tcw || ltsp !== e.tp || lcar !== isCar);
       if (lcu === e.cu && !needTex && lc === e.c && lmode === e.mode && lbase === e.base && lplace === e.place && rM === e.m && rCount && rStart + rCount === e.first) {
         rCount += e.count; continue;
       }
-      flush();
+      if (rCount) { gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; rCount = 0; }
       if (lcu !== e.cu) { lcu = e.cu; if (e.cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(e.cu === 2 ? gl.BACK : gl.FRONT); } }
       if (needTex) { ltcw = e.tcw; ltsp = e.tp; lcar = isCar; if (e.c < 5 && s.textures.car(e.tsp, e.tcw)) { if (e.t !== 4) { const k = e.tcw * 64 + (e.tsp & 63), x = s.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); s.tex.delete(k); } } } else s.texture(e.tsp, e.tcw); }
       if (lc !== e.c) gl.uniform1i(u.uKind, lc = e.c);
@@ -180,7 +181,8 @@ export class Inverted {
       if (rM !== e.m) gl.bindVertexArray((rM = e.m).vao);
       rStart = e.first; rCount = e.count;
     }
-    flush(); gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
+    if (rCount) { gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; }
+    gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
     wheels.reflect(this.tyres, limit, this.opacity);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]);
     if (s.control) s.control.clipControlEXT(s.control.LOWER_LEFT_EXT, s.control.NEGATIVE_ONE_TO_ONE_EXT);
