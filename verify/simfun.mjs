@@ -92,4 +92,40 @@ const drive = (r, raw) => { r.hands.step({ steer: 0, throttle: 0, brake: 0, hand
   ok(gt.mr > 0.12 && gt.mr < 0.28 && gt.mp > 0.08 && gt.mp < 0.16 && gt.landSq > 0.07 && gt.swings >= 2, 'jelly gt', `roll=${(gt.mr * 57.3).toFixed(1)}° pitch=${(gt.mp * 57.3).toFixed(1)}° sq=${(gt.landSq * 100).toFixed(1)}% swings=${gt.swings}`);
   ok(pr.mr > 0.08 && pr.mr < gt.mr && pr.landSq < gt.landSq * 0.85 && pr.mp < gt.mp * 0.92, 'jelly proto', `roll=${(pr.mr * 57.3).toFixed(1)}° < ${(gt.mr * 57.3).toFixed(1)}° sq=${(pr.landSq * 100).toFixed(1)}% < ${(gt.landSq * 100).toFixed(1)}%`);
   ok(gt.mdr < 3.6 && gt.mds < 2.6 && pr.mdr < 2.4, 'jelly smooth', `dRoll=${(gt.mdr * 57.3).toFixed(0)}°/s dSq=${(gt.mds * 100).toFixed(0)}%/s`); }
+// noise: computed bananas audio and gamepad haptics (determinism, zero clipping, pause/reset silence, rate limit)
+{ const { FunSound, FunTouch } = await import('../web/funsound.js');
+  const mkC = () => ({ pos: [0, 0, 0], q: [1, 0, 0, 0], speed: 50, wheel: [0, 1, 2, 3].map(() => ({ travel_speed: 0, surface: 1, touching: 1 })) });
+  const mkF = () => ({ drift: 0, angle: 0, hop: 0, charge: 0, level: 0, boost: 0, boost_of: 0, push: 0, tow: 0, tow_car: -1, start: 0, bounce: 0, bounce_x: 0, bounce_y: 0 });
+  const runNoise = () => {
+    const snd = new FunSound(), tch = new FunTouch(), car = mkC(), fun = mkF();
+    snd.masterGain = 1;
+    const sim = { cars: [car], funs: [fun] }, meta = [{ slot: 0, isPlayer: true }];
+    const bL = new Float32Array(368), bR = new Float32Array(368), out = [];
+    let peak = 0, badF = 0, orders = 0, maxS = 0, maxW = 0, pauseRms = 0, pauseN = 0;
+    for (let k = 0; k < 360; k++) {
+      const t = k / 120;
+      fun.bounce = 0; fun.hop = (t >= 0.1 && t < 0.3) ? 0.2 * 4 * ((t - 0.1) / 0.2) * (1 - (t - 0.1) / 0.2) : 0;
+      if (t >= 0.3 && t < 1.8) { fun.drift = 1; fun.charge = t - 0.3; fun.level = t >= 1.5 ? 3 : t >= 1.0 ? 2 : t >= 0.6 ? 1 : 0; }
+      else { fun.drift = 0; fun.charge = 0; fun.level = 0; }
+      if (t >= 1.8 && t < 2.4) { fun.boost = 2.4 - t; fun.boost_of = 3; fun.push = (2.4 - t) / 0.6; }
+      else { fun.boost = 0; fun.boost_of = 0; fun.push = 0; }
+      if (k === 180) { fun.bounce = 10; fun.bounce_y = 0.6; }
+      const paused = t >= 2.5 && t < 2.8;
+      snd.step(sim, meta, k, paused);
+      snd.renderBlock(bL, bR, 368, false);
+      if (!paused) { tch.step(car, fun); const o = tch.order(t * 1000); if (o) { orders++; maxS = Math.max(maxS, o[0]); maxW = Math.max(maxW, o[1]); } }
+      else tch.still();
+      for (let i = 0; i < 368; i++) {
+        const l = bL[i], r = bR[i];
+        if (!Number.isFinite(l) || !Number.isFinite(r)) badF++;
+        peak = Math.max(peak, Math.abs(l), Math.abs(r));
+        if (t >= 2.55 && t < 2.78) { pauseRms += l * l + r * r; pauseN += 2; }
+      }
+      out.push(bL[0], bR[100]);
+    }
+    return { peak, badF, orders, maxS, maxW, pauseRms: Math.sqrt(pauseRms / Math.max(1, pauseN)), sig: out.join(',') };
+  };
+  const a = runNoise(), b = runNoise();
+  ok(a.sig === b.sig && a.badF === 0 && a.peak > 0.05 && a.peak < 0.7 && a.pauseRms < 1e-3, 'noise sound', `peak=${a.peak.toFixed(3)} pauseRms=${a.pauseRms.toExponential(1)}`);
+  ok(a.orders > 5 && a.orders / 3.0 < 22 && a.maxS > 0.5 && a.maxW > 0.25, 'noise pad', `orders=${a.orders} (${(a.orders / 3).toFixed(1)}/s) strong=${a.maxS.toFixed(2)} weak=${a.maxW.toFixed(2)}`); }
 process.exitCode = bad ? 1 : 0;

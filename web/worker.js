@@ -120,15 +120,17 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     const [{ openSim }, { openSimData, parseIni }, { Bridge, SIM_RING_BYTES }, simMod] = await Promise.all([import('./sim.js'), import('./simdata.js'), import('./bridge.js'), simModP ??= fetch(new URL('./data/sim.wasm', import.meta.url)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`sim.wasm could not be loaded (${r.status}).`))).then(b => WebAssembly.compile(b))]);
     const iniCfg = parseIni(ini), wetRace = graphics === 'new' && iniCfg.weather && iniCfg.weather.kind !== 'dry';
     const [sim, sd] = await Promise.all([openSim(simMod), simDataP ??= openSimData(disc)]);
-    const [bundle, shMod] = await Promise.all([
+    const [bundle, shMod, , funMod] = await Promise.all([
       sd.preload(iniCfg.trackPath, iniCfg.trackModel, iniCfg.carModel),
       wetRace ? import('./showers.js') : null,
       wetRace ? import('./weather.js').then(m => m.hollows()) : null,
+      iniCfg.bananas ? import('./funsound.js') : null,
     ]);
     if (graphics !== 'new') iniCfg.weather = null;
     simRing = new SharedArrayBuffer(SIM_RING_BYTES);
     bridge = new Bridge({ sim, bundle, ini: iniCfg, ring: simRing });
     if (shMod) showers = shMod.Showers;
+    if (funMod) { bridge.funTouch = new funMod.FunTouch(); bridge.funSound = new funMod.FunSound(); }
     delay = 6;
   })() : Promise.resolve();
   const _rawIn = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: 1 };
@@ -163,7 +165,7 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
   const fillSnap = (which, state, game, due, wide) => { _slim.metaSeq = state.metaSeq; _slim.cwd = state.cwd; _slim.packReply = state.packReply; _slim.handler = state.handler; _slim.pending = state.pending; _slim.ticks = state.ticks; _slim.base = state.base; _slim.vblanks = state.vblanks; _slim.renders = state.renders; _slim.soundAt = state.soundAt; _slim.soundDone = state.soundDone; _snap.seq = seq; _snap.which = which; _snap.state = state; _snap.slim = _slim; _snap.game = game; _snap.due = due; _snap.pack = pack; _snap.wide = wide; return _snap; };
   const snap = () => { stepped = false; const which = ++seq % bases.length; Atomics.store(seqs, which, 0); const t0 = performance.now(), state = save(e, bases[which]); stat.copy += performance.now() - t0; Atomics.store(seqs, which, seq); return fillSnap(which, state, lastGame, test ? 0 : at + abs + delay, C[CTL.WIDE] / 10000 || 1); };
   const settle = () => { const S = hand.state, m = Atomics.exchange(S, S.length - 1, 0) / 100; if (!m) return; if (m < 1.2) delay += Math.min(4, 2.2 - m); else if (m > 3.6) delay -= 0.5; delay = Math.max(bridge ? 4 : 5, Math.min(25, delay)); }; // m: how early almost all pictures of the last second were ready
-  const sound = () => { const x = e.x, t = e.u32[x.soundSamples.value >> 2], b = x.soundOut() >> 1; if (got < t - 32768) got = t - 32768; const on = Atomics.load(C, CTL.AUDIO); let w = C[CTL.WPOS]; const free = RING - (w - Atomics.load(C, CTL.RPOS)); if (!on || !racing) { got = t; return; } if (t - got > free) got = t - free; for (; got < t; got++, w++) { const i = got % 32768 * 2, o = w % RING * 2; R[o] = e.i16[b + i]; R[o + 1] = e.i16[b + i + 1]; } if (bridge?.rain) (bridge.sound ??= new showers(bridge.rain)).mix(R, C[CTL.WPOS], w, bridge, e); Atomics.store(C, CTL.WPOS, w); };
+  const sound = () => { const x = e.x, t = e.u32[x.soundSamples.value >> 2], b = x.soundOut() >> 1; if (got < t - 32768) got = t - 32768; const on = Atomics.load(C, CTL.AUDIO); let w = C[CTL.WPOS]; const free = RING - (w - Atomics.load(C, CTL.RPOS)); if (!on || !racing) { got = t; return; } if (t - got > free) got = t - free; for (; got < t; got++, w++) { const i = got % 32768 * 2, o = w % RING * 2; R[o] = e.i16[b + i]; R[o + 1] = e.i16[b + i + 1]; } if (bridge?.rain) (bridge.sound ??= new showers(bridge.rain)).mix(R, C[CTL.WPOS], w, bridge, e); if (bridge?.funSound) bridge.funSound.mix(R, C[CTL.WPOS], w, bridge, e); Atomics.store(C, CTL.WPOS, w); };
   // samples of sound in store. If the simulated motors were late, this computer is busy with other things: some more, and less again after half a minute without trouble
   const lates = shared && new Int32Array(shared); let ahead = 2600, late = lates?.[M.LATE], calm = 0; const store = () => { const l = lates?.[M.LATE]; if (l !== late) { late = l; calm = 0; ahead = Math.min(5000, ahead + 600); } else if (++calm > 30 && ahead > 2600) ahead -= 100; };
   // one vertical blank: hand over the sound, then sleep until it is due. The sound card's clock leads: the speed is trimmed to keep its queue at a constant length
