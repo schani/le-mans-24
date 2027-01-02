@@ -95,6 +95,95 @@ static inline v128_t exp_x2(v128_t x) {
   const v128_t p2 = wasm_i64x2_shl(wasm_i64x2_add(wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n)), wasm_i64x2_const_splat(1023)), 52);
   return wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), wasm_f64x2_mul(a, p2), under);
 }
+// Fast realistic-mode transcendentals (< 2e-14 error, division-free Estrin polynomials; Arcade keeps exact originals above)
+static inline v128_t atan2_x2_fast(v128_t x) {
+  const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
+  const v128_t minus = wasm_f64x2_lt(x, wasm_f64x2_const_splat(0.0));
+  x = wasm_v128_bitselect(wasm_f64x2_neg(x), x, minus);
+  const v128_t one = wasm_f64x2_const_splat(1.0);
+  const v128_t big = wasm_f64x2_gt(x, one);
+  const bool any_big = wasm_v128_any_true(big);
+  if (any_big) x = wasm_v128_bitselect(wasm_f64x2_div(one, x), x, big);
+  const v128_t far = wasm_f64x2_gt(x, wasm_f64x2_const_splat(0.2679491924311227));
+  const bool any_far = wasm_v128_any_true(far);
+  if (any_far) {
+    const v128_t s3 = wasm_f64x2_const_splat(1.7320508075688773);
+    x = wasm_v128_bitselect(wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(x, s3), one), wasm_f64x2_add(x, s3)), x, far);
+  }
+  const v128_t q = wasm_f64x2_mul(x, x), q2 = wasm_f64x2_mul(q, q), q4 = wasm_f64x2_mul(q2, q2);
+  const v128_t p0 = wasm_f64x2_add(wasm_f64x2_const_splat(0.99999999999993539), wasm_f64x2_mul(q, wasm_f64x2_const_splat(-0.33333333324523801)));
+  const v128_t p1 = wasm_f64x2_add(wasm_f64x2_const_splat(0.19999998030461053), wasm_f64x2_mul(q, wasm_f64x2_const_splat(-0.14285548626168010)));
+  const v128_t p2 = wasm_f64x2_add(wasm_f64x2_const_splat(0.11104442572811381), wasm_f64x2_mul(q, wasm_f64x2_const_splat(-0.089518046118699471)));
+  const v128_t p3 = wasm_f64x2_add(p2, wasm_f64x2_mul(q2, wasm_f64x2_const_splat(0.062203255575709104)));
+  v128_t a = wasm_f64x2_mul(x, wasm_f64x2_add(wasm_f64x2_add(p0, wasm_f64x2_mul(q2, p1)), wasm_f64x2_mul(q4, p3)));
+  if (any_far) a = wasm_v128_bitselect(wasm_f64x2_add(a, wasm_f64x2_const_splat(PI / 6.0)), a, far);
+  if (any_big) a = wasm_v128_bitselect(wasm_f64x2_sub(wasm_f64x2_const_splat(PI / 2.0), a), a, big);
+  return wasm_v128_xor(a, wasm_v128_and(minus, sign_bit));
+}
+static inline f64 atan_fast(f64 x) {
+  const bool minus = x < 0; if (minus) x = -x;
+  const bool big = x > 1; if (big) x = 1 / x;
+  const bool far = x > 0.2679491924311227;
+  if (far) x = (x * 1.7320508075688773 - 1) / (x + 1.7320508075688773);
+  const f64 q = x * x, q2 = q * q, q4 = q2 * q2;
+  const f64 p0 = 0.99999999999993539 + q * -0.33333333324523801;
+  const f64 p1 = 0.19999998030461053 + q * -0.14285548626168010;
+  const f64 p2 = 0.11104442572811381 + q * -0.089518046118699471;
+  f64 a = x * ((p0 + q2 * p1) + q4 * (p2 + q2 * 0.062203255575709104));
+  if (far) a += PI / 6;
+  if (big) a = PI / 2 - a;
+  return minus ? -a : a;
+}
+static inline v128_t exp_x2_fast(v128_t x) {
+  const v128_t under = wasm_f64x2_lt(x, wasm_f64x2_const_splat(-700.0));
+  const v128_t over = wasm_f64x2_gt(x, wasm_f64x2_const_splat(700.0));
+  x = wasm_v128_bitselect(wasm_f64x2_const_splat(700.0), x, over);
+  x = wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), x, under);
+  const v128_t n = wasm_f64x2_floor(wasm_f64x2_add(wasm_f64x2_mul(x, wasm_f64x2_const_splat(1.4426950408889634)), wasm_f64x2_const_splat(0.5)));
+  const v128_t r = wasm_f64x2_sub(wasm_f64x2_sub(x, wasm_f64x2_mul(n, wasm_f64x2_const_splat(0.6931471805521448))), wasm_f64x2_mul(n, wasm_f64x2_const_splat(7.8005210291298475e-12)));
+  const v128_t r2 = wasm_f64x2_mul(r, r), r4 = wasm_f64x2_mul(r2, r2), r8 = wasm_f64x2_mul(r4, r4);
+  const v128_t p0 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0), r);
+  const v128_t p1 = wasm_f64x2_add(wasm_f64x2_const_splat(0.5), wasm_f64x2_mul(r, wasm_f64x2_const_splat(1.0 / 6.0)));
+  const v128_t p2 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0 / 24.0), wasm_f64x2_mul(r, wasm_f64x2_const_splat(1.0 / 120.0)));
+  const v128_t p3 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0 / 720.0), wasm_f64x2_mul(r, wasm_f64x2_const_splat(1.0 / 5040.0)));
+  const v128_t p4 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0 / 40320.0), wasm_f64x2_mul(r, wasm_f64x2_const_splat(1.0 / 362880.0)));
+  const v128_t p5 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0 / 3628800.0), wasm_f64x2_mul(r, wasm_f64x2_const_splat(1.0 / 39916800.0)));
+  const v128_t a = wasm_f64x2_add(
+                   wasm_f64x2_add(wasm_f64x2_add(p0, wasm_f64x2_mul(r2, p1)),
+                                  wasm_f64x2_mul(r4, wasm_f64x2_add(p2, wasm_f64x2_mul(r2, p3)))),
+                   wasm_f64x2_mul(r8, wasm_f64x2_add(p4, wasm_f64x2_mul(r2, p5))));
+  const v128_t p2s = wasm_i64x2_shl(wasm_i64x2_add(wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n)), wasm_i64x2_const_splat(1023)), 52);
+  return wasm_v128_bitselect(wasm_f64x2_const_splat(0.0), wasm_f64x2_mul(a, p2s), under);
+}
+static inline f64 exp_fast(f64 x) {
+  if (x > 700) x = 700; if (x < -700) return 0;
+  const f64 n = floor(x * 1.4426950408889634 + 0.5), r = x - n * 0.6931471805521448 - n * 7.8005210291298475e-12;
+  const f64 r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;
+  const f64 a = (1.0 + r + r2 * (0.5 + r * (1.0 / 6.0)))
+              + r4 * ((1.0 / 24.0 + r * (1.0 / 120.0)) + r2 * (1.0 / 720.0 + r * (1.0 / 5040.0)))
+              + r8 * ((1.0 / 40320.0 + r * (1.0 / 362880.0)) + r2 * (1.0 / 3628800.0 + r * (1.0 / 39916800.0)));
+  return power2(a, (int)n);
+}
+static inline SinCos2 sincos2_iso(v128_t x) {
+  const v128_t n = wasm_f64x2_floor(wasm_f64x2_add(wasm_f64x2_mul(x, wasm_f64x2_const_splat(2.0 / PI)), wasm_f64x2_const_splat(0.5)));
+  const v128_t r = wasm_f64x2_sub(x, wasm_f64x2_mul(n, wasm_f64x2_const_splat(1.5707963267948966)));
+  const v128_t q = wasm_f64x2_mul(r, r), q2 = wasm_f64x2_mul(q, q);
+  const v128_t s0 = wasm_f64x2_add(wasm_f64x2_const_splat(-1.6666666666666667e-1), wasm_f64x2_mul(q, wasm_f64x2_const_splat(8.3333333333333333e-3)));
+  const v128_t s1 = wasm_f64x2_add(wasm_f64x2_const_splat(-1.9841269841269841e-4), wasm_f64x2_mul(q, wasm_f64x2_const_splat(2.7557319223985891e-6)));
+  const v128_t s = wasm_f64x2_add(r, wasm_f64x2_mul(wasm_f64x2_mul(r, q), wasm_f64x2_add(s0, wasm_f64x2_mul(q2, s1))));
+  const v128_t c0 = wasm_f64x2_add(wasm_f64x2_const_splat(1.0), wasm_f64x2_mul(q, wasm_f64x2_const_splat(-0.5)));
+  const v128_t c1 = wasm_f64x2_add(wasm_f64x2_const_splat(4.1666666666666667e-2), wasm_f64x2_mul(q, wasm_f64x2_const_splat(-1.3888888888888889e-3)));
+  const v128_t c = wasm_f64x2_add(c0, wasm_f64x2_mul(q2, wasm_f64x2_add(c1, wasm_f64x2_mul(q2, wasm_f64x2_const_splat(2.4801587301587302e-5)))));
+  const v128_t q64 = wasm_i64x2_extend_low_i32x4(wasm_i32x4_trunc_sat_f64x2_zero(n));
+  const v128_t swap = wasm_i64x2_shr(wasm_i64x2_shl(q64, 63), 63);
+  const v128_t sign_bit = wasm_i64x2_const_splat((int64_t)0x8000000000000000ULL);
+  const v128_t neg_s = wasm_v128_and(wasm_i64x2_shl(q64, 62), sign_bit);
+  const v128_t neg_c = wasm_i64x2_shl(wasm_v128_xor(q64, wasm_i64x2_shr(q64, 1)), 63);
+  return {
+    wasm_v128_xor(wasm_v128_bitselect(c, s, swap), neg_s),
+    wasm_v128_xor(wasm_v128_bitselect(s, c, swap), neg_c)
+  };
+}
 // vectors
 struct V3 { f64 x = 0, y = 0, z = 0; };
 static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; } static inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; } static inline V3 operator-(V3 a) { return {-a.x, -a.y, -a.z}; } static inline V3 operator*(V3 a, f64 k) { return {a.x * k, a.y * k, a.z * k}; } static inline V3 operator*(f64 k, V3 a) { return a * k; }

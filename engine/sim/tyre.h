@@ -68,6 +68,7 @@ struct SimTyreState {
 };
 
 void sim_tyre_fit(const SimTyre &, SimTyreState &, f64 temperature, int compound); // fit compound 1..4
+void sim_tyre_pair(const SimTyre &t, SimTyreState &st0, SimTyreState &st1, const SimWheelIn &in0, const SimWheelIn &in1, f64 h, SimWheelOut &out0, SimWheelOut &out1);
 
 // Internal barrier primitives exposed by ground.cpp to contact.cpp (read-only after sim_track)
 struct TrackFace {
@@ -98,6 +99,7 @@ void sim_road_deposit(int car_id, int si, int i0, int wi, f64 dt, f64 p_fric, f6
                       f64 water_base, f64 drain, f64 pickup_take, f64 T_s,
                       int outward_dir, f64 &dirt_pickup_out);
 bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal); // fast height+normal query (no ISO, no racing line)
+bool sim_ground_floor(f64 x, f64 y, f64 pw_z, f64 z_above, int &area, f64 &hz, V3 &normal); // exact floor penetration test (skips patch+unit when well above ground)
 // Living road lattice along the racing line (pointer-free POD inside SimWorld, ~340 KB)
 static constexpr int ROAD_S = 1024, ROAD_W = 16, ROAD_CARS = CARS, ROAD_PEND = 16;
 

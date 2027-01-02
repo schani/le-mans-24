@@ -76,7 +76,7 @@ static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact
   for (int i = 0; i < sk; i++) {
     const V3 pw = b.pos + out(bc.m, b.skid[i]);
     f64 gz; V3 gn;
-    if (!sim_ground_z(pw.x, pw.y, pw.z + 0.5, area, gz, gn)) continue;
+    if (!sim_ground_floor(pw.x, pw.y, pw.z, 0.5, area, gz, gn)) continue;
     const f64 pen = (gz - pw.z) * max(0.3, gn.z);
     if (pen > 0.0) {
       push_contact(cs, nc, idx, -2, {pw.x, pw.y, gz}, gn, pen, 0.35, 0.05);
@@ -91,7 +91,7 @@ static void detect_floor(const SimBody &b, const BodyCache &bc, int idx, Contact
                       c_loc.z + bc.half_ext.z};
       const V3 pw = b.pos + out(bc.m, loc);
       f64 gz; V3 gn;
-      if (!sim_ground_z(pw.x, pw.y, pw.z + 0.8, area, gz, gn)) continue;
+      if (!sim_ground_floor(pw.x, pw.y, pw.z, 0.8, area, gz, gn)) continue;
       const f64 pen = (gz - pw.z) * max(0.3, gn.z);
       if (pen > 0.0) {
         push_contact(cs, nc, idx, -2, {pw.x, pw.y, gz}, gn, pen, 0.42, 0.05);

@@ -438,11 +438,14 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
 
   // Turbocharger boost lag dynamics
   if (s.turbo_max_boost > 1e-6) {
-    f64 p_tgt = s.turbo_max_boost * smooth(s.turbo_rpm_lo, s.turbo_rpm_hi, rpm) * pow(c.throttle_eff, 0.85);
+    const f64 u = c.throttle_eff;
+    const f64 thr_t = u <= 0.0 ? 0.0 : u >= 1.0 ? 1.0 : (sim_weather.style == 0.0 ? exp_fast(0.85 * log(u)) : pow(u, 0.85));
+    f64 p_tgt = s.turbo_max_boost * smooth(s.turbo_rpm_lo, s.turbo_rpm_hi, rpm) * thr_t;
     f64 tau = (p_tgt >= c.boost)
       ? s.turbo_tau_spool * (1.0 + 0.6 * (4500.0 / max(rpm, s.rpm_idle)))
       : s.turbo_tau_bov;
-    c.boost += (p_tgt - c.boost) * (1.0 - exp(-h / max(tau, 0.01)));
+    const f64 ex = sim_weather.style == 0.0 ? exp_fast(-h / max(tau, 0.01)) : exp(-h / max(tau, 0.01));
+    c.boost += (p_tgt - c.boost) * (1.0 - ex);
     c.boost = clamp(c.boost, 0.0, s.turbo_max_boost * 1.05);
   } else {
     c.boost = 0.0;
@@ -454,7 +457,10 @@ void drive_step(const CarSpec &s, CarState &c, const SimInput &in, f64 h) {
   f64 we = c.engine_omega;
   f64 t_fric = (s.eng_fric[0] + s.eng_fric[1] * we + s.eng_fric[2] * we * we) * smooth(0.0, 40.0, we);
   if (sim_weather.style == 0.0) t_fric *= c.eng_fric_mult;
-  f64 f_thr = pow(c.throttle_eff, s.throttle_exp);
+  const f64 u_t = c.throttle_eff;
+  f64 f_thr = u_t <= 0.0 ? 0.0
+            : u_t >= 1.0 ? 1.0
+            : (sim_weather.style == 0.0 ? (s.throttle_exp == 1.0 ? u_t : exp_fast(s.throttle_exp * log(u_t))) : pow(u_t, s.throttle_exp));
   f64 t_eng = f_thr * t_wot - (1.0 - c.throttle_eff) * t_fric;
   if (c.limiter_cut > 0.5) t_eng = -t_fric;
   if (c.fuel <= 0.0) t_eng = -t_fric;

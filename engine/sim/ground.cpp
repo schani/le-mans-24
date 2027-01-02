@@ -144,6 +144,26 @@ static void init_iso_waves() {
 
 static void eval_iso(f64 x, f64 y, f64 scale, f64 &dz, f64 &gx, f64 &gy) {
   const v128_t vx = wasm_f64x2_splat(x), vy = wasm_f64x2_splat(y);
+  if (sim_weather.style == 0.0) {
+    v128_t vz = wasm_f64x2_const_splat(0.0), vdx = wasm_f64x2_const_splat(0.0), vdy = wasm_f64x2_const_splat(0.0);
+    for (int i = 0; i < 12; i += 2) {
+      const v128_t kx = wasm_v128_load(&g_iso.kx[i]);
+      const v128_t ky = wasm_v128_load(&g_iso.ky[i]);
+      const v128_t amp = wasm_v128_load(&g_iso.amp[i]);
+      const v128_t ph = wasm_v128_load(&g_iso.phase[i]);
+      const v128_t sw = wasm_v128_load(&g_iso.slope_w[i]);
+      const v128_t arg = wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_mul(kx, vx), wasm_f64x2_mul(ky, vy)), ph);
+      const SinCos2 sc = sincos2_iso(arg);
+      vz = wasm_f64x2_add(vz, wasm_f64x2_mul(amp, sc.c));
+      const v128_t d = wasm_f64x2_mul(wasm_f64x2_mul(wasm_f64x2_neg(amp), sc.s), sw);
+      vdx = wasm_f64x2_add(vdx, wasm_f64x2_mul(d, kx));
+      vdy = wasm_f64x2_add(vdy, wasm_f64x2_mul(d, ky));
+    }
+    dz += (wasm_f64x2_extract_lane(vz, 0) + wasm_f64x2_extract_lane(vz, 1)) * scale;
+    gx += (wasm_f64x2_extract_lane(vdx, 0) + wasm_f64x2_extract_lane(vdx, 1)) * scale;
+    gy += (wasm_f64x2_extract_lane(vdy, 0) + wasm_f64x2_extract_lane(vdy, 1)) * scale;
+    return;
+  }
   f64 z = 0, dx = 0, dy = 0;
   for (int i = 0; i < 12; i += 2) {
     const v128_t kx = wasm_v128_load(&g_iso.kx[i]);
@@ -465,6 +485,19 @@ static void build_road_smoothing(Track &t) {
     a.patch_idx = t.n_patches;
     t.patches[t.n_patches++] = rp;
   }
+}
+
+static void eval_patch_fast(const RoadPatch &rp, f64 u, f64 v, f64 &z, f64 &gx, f64 &gy) {
+  const f64 w = 1.0 - u - v;
+  const f64 w2 = w * w, u2 = u * u, v2 = v * v;
+  const f64 wu2 = 2.0 * w * u, wv2 = 2.0 * w * v, uv2 = 2.0 * u * v;
+  const f64 dw0 = w2*rp.b300 + wu2*rp.b210 + u2*rp.b120 + wv2*rp.b201 + v2*rp.b102 + uv2*rp.b111;
+  const f64 du0 = u2*rp.b030 + wu2*rp.b120 + w2*rp.b210 + uv2*rp.b021 + v2*rp.b012 + wv2*rp.b111;
+  const f64 dv0 = v2*rp.b003 + uv2*rp.b012 + u2*rp.b021 + wv2*rp.b102 + w2*rp.b201 + wu2*rp.b111;
+  z = w * dw0 + u * du0 + v * dv0;
+  const f64 gu = 3.0 * (du0 - dw0), gv = 3.0 * (dv0 - dw0);
+  gx = (gu * rp.dy2 - gv * rp.dy1) * rp.det_inv;
+  gy = (-gu * rp.dx2 + gv * rp.dx1) * rp.det_inv;
 }
 
 static void eval_patch(const RoadPatch &rp, f64 u, f64 v, f64 &z, f64 &gx, f64 &gy) {
@@ -1161,6 +1194,70 @@ bool sim_ground_z(f64 x, f64 y, f64 z, int &area, f64 &hz, V3 &normal) {
   return true;
 }
 
+// Exact floor-penetration check for contact.cpp:detect_floor(): skips eval_patch & unit() whenever pw_z is strictly above ground.
+bool sim_ground_floor(f64 x, f64 y, f64 pw_z, f64 z_above, int &area_io, f64 &hz_out, V3 &n_out) {
+  const Track &t = g_track;
+  const f64 z = pw_z + z_above;
+  if (!t.loaded) {
+    area_io = 0;
+    if (z < -2.0 || pw_z >= 0.0) return false;
+    hz_out = 0.0; n_out = {0, 0, 1};
+    return true;
+  }
+  int best_i = -1;
+  f64 best_z = t.def_height, best_u = 0, best_v = 0;
+  if (area_io >= 0 && area_io < t.n_areas) {
+    const Area &a = t.areas[area_io];
+    if ((a.flags & 0x30000000u) == 0) {
+      f64 u, v;
+      if (area_contains(a, x, y, u, v)) {
+        const V3 s = t.surfaces[a.surf_idx];
+        const f64 hz = s.x * x + s.y * y + s.z;
+        if (z - hz >= -t.snap_up) { best_i = area_io; best_z = hz; best_u = u; best_v = v; }
+      }
+    }
+  }
+  if (best_i < 0) {
+    const int cx = (int)floor((x - t.hm_grid.min_c.x) * t.hm_grid.inv.x);
+    const int cy = (int)floor((y - t.hm_grid.min_c.y) * t.hm_grid.inv.y);
+    int pos = t.hm_grid.cell_list(cx, cy);
+    if (pos) {
+      while (pos < t.hm_grid.n_idx) {
+        const uint16_t raw = t.hm_grid.index_list[pos++];
+        if (!raw) break;
+        const int idx = (int)raw - 1;
+        if (idx < 0 || idx >= t.n_areas) continue;
+        const Area &a = t.areas[idx];
+        f64 u, v;
+        if (!area_contains(a, x, y, u, v)) continue;
+        const V3 s = t.surfaces[a.surf_idx];
+        const f64 hz = s.x * x + s.y * y + s.z;
+        if (z - hz < -t.snap_up) continue;
+        if (hz >= best_z) {
+          best_z = hz; best_i = idx; best_u = u; best_v = v;
+          if ((a.flags & 0x20000000u) == 0 && (a.flags & 0x10000000u) == 0) break;
+        }
+      }
+    }
+  }
+  if (best_i < 0) { area_io = -1; return false; }
+  const Area &a = t.areas[best_i];
+  area_io = (a.flags & 0x10000000u) ? -1 : best_i;
+  if (a.patch_idx >= 0) {
+    // Fast conservative reject: cubic Bezier deviation from triangle chord is bounded by smooth_max_dev + margin
+    if (pw_z > best_z + t.smooth_max_dev + 0.015) return false;
+    f64 hz = best_z, gx = 0, gy = 0;
+    eval_patch(t.patches[a.patch_idx], clamp(best_u, 0.0, 1.0), clamp(best_v, 0.0, 1.0), hz, gx, gy);
+    if (hz <= pw_z) return false;
+    hz_out = hz; n_out = unit(V3{-gx, -gy, 1.0});
+    return true;
+  }
+  if (best_z <= pw_z) return false;
+  const V3 s = t.surfaces[a.surf_idx];
+  hz_out = best_z; n_out = unit(V3{-s.x, -s.y, 1.0});
+  return true;
+}
+
 // Fast 4-cam contact-patch query for tyre.cpp: shares one ISO 8608 evaluation and one cached sim_line lookup across all 4 cams,
 // and takes a single-triangle fast path when all 4 cams lie cleanly inside one smooth road triangle.
 int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &line_seg, bool fine, SimGround out[4], f64 &off, RoadSample *road_io, bool refresh_road) {
@@ -1201,16 +1298,30 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
     const Area &a = g_track.areas[a0];
     if ((a.flags & 0x30000000u) == 0 && a.surface == ROAD && !a.edge_paint) {
       f64 uc, vc, u_tmp, v_tmp;
-      if (area_contains(a, hub.x, hub.y, uc, vc) &&
-          area_contains(a, px[0], py[0], u_tmp, v_tmp) &&
-          area_contains(a, px[1], py[1], u_tmp, v_tmp) &&
-          area_contains(a, px[2], py[2], u_tmp, v_tmp) &&
-          area_contains(a, px[3], py[3], u_tmp, v_tmp)) {
+      bool inside = false;
+      if (sim_weather.style == 0.0 && (a.flags & 0x08000000u) == 0) {
+        if (area_contains(a, hub.x, hub.y, uc, vc)) {
+          const f64 du = abs(a.ux * xw.x + a.uy * xw.y) * a_s + abs(a.ux * yw.x + a.uy * yw.y) * b_s;
+          const f64 dv = abs(a.vx * xw.x + a.vy * xw.y) * a_s + abs(a.vx * yw.x + a.vy * yw.y) * b_s;
+          const f64 dw = abs((a.ux + a.vx) * xw.x + (a.uy + a.vy) * xw.y) * a_s + abs((a.ux + a.vx) * yw.x + (a.uy + a.vy) * yw.y) * b_s;
+          inside = (uc - du >= -1e-6) && (vc - dv >= -1e-6) && (uc + vc + dw <= 1.0 + 1e-6);
+        }
+      } else {
+        inside = area_contains(a, hub.x, hub.y, uc, vc) &&
+                 area_contains(a, px[0], py[0], u_tmp, v_tmp) &&
+                 area_contains(a, px[1], py[1], u_tmp, v_tmp) &&
+                 area_contains(a, px[2], py[2], u_tmp, v_tmp) &&
+                 area_contains(a, px[3], py[3], u_tmp, v_tmp);
+      }
+      if (inside) {
         const V3 s = g_track.surfaces[a.surf_idx];
         f64 hzc = s.x * hub.x + s.y * hub.y + s.z;
         if (hub.z - hzc >= -g_track.snap_up) {
           f64 gxc = s.x, gyc = s.y;
-          if (a.patch_idx >= 0) eval_patch(g_track.patches[a.patch_idx], clamp(uc, 0.0, 1.0), clamp(vc, 0.0, 1.0), hzc, gxc, gyc);
+          if (a.patch_idx >= 0) {
+            if (sim_weather.style == 0.0) eval_patch_fast(g_track.patches[a.patch_idx], clamp(uc, 0.0, 1.0), clamp(vc, 0.0, 1.0), hzc, gxc, gyc);
+            else eval_patch(g_track.patches[a.patch_idx], clamp(uc, 0.0, 1.0), clamp(vc, 0.0, 1.0), hzc, gxc, gyc);
+          }
           const f64 gx_tot = gxc + iso_gx, gy_tot = gyc + iso_gy;
           const V3 n = unit(V3{-gx_tot, -gy_tot, 1.0});
           const f64 grip = SURF[ROAD].grip * (1.0 - SURF[ROAD].wet_drop * wet);
@@ -1227,7 +1338,83 @@ int sim_ground_patch(V3 hub, V3 xw, V3 yw, f64 a_s, f64 b_s, int area[4], int &l
 
   // General 4-cam path (seams, kerbs, painted lines, off-road, overpasses)
   if (n_hit == 0) {
+    const Track &t = g_track;
     for (int i = 0; i < 4; i++) {
+      if (sim_weather.style == 0.0) {
+        // Direct lookup returning raw (gx, gy) to avoid redundant unit() -> divide-by-nz -> unit()
+        int best_i = -1;
+        f64 best_z = t.def_height, best_u = 0, best_v = 0;
+        int &area_io = area[i];
+        const f64 x = px[i], y = py[i], z = hub.z;
+        if (area_io >= 0 && area_io < t.n_areas) {
+          const Area &a = t.areas[area_io];
+          if ((a.flags & 0x30000000u) == 0) {
+            f64 u, v;
+            if (area_contains(a, x, y, u, v)) {
+              const V3 s = t.surfaces[a.surf_idx];
+              const f64 hz = s.x * x + s.y * y + s.z;
+              if (z - hz >= -t.snap_up) { best_i = area_io; best_z = hz; best_u = u; best_v = v; }
+            }
+          }
+        }
+        if (best_i < 0) {
+          const int cx = (int)floor((x - t.hm_grid.min_c.x) * t.hm_grid.inv.x);
+          const int cy = (int)floor((y - t.hm_grid.min_c.y) * t.hm_grid.inv.y);
+          int pos = t.hm_grid.cell_list(cx, cy);
+          if (pos) {
+            while (pos < t.hm_grid.n_idx) {
+              const uint16_t raw = t.hm_grid.index_list[pos++];
+              if (!raw) break;
+              const int idx = (int)raw - 1;
+              if (idx < 0 || idx >= t.n_areas) continue;
+              const Area &a = t.areas[idx];
+              f64 u, v;
+              if (!area_contains(a, x, y, u, v)) continue;
+              const V3 s = t.surfaces[a.surf_idx];
+              const f64 hz = s.x * x + s.y * y + s.z;
+              if (z - hz < -t.snap_up) continue;
+              if (hz >= best_z) {
+                best_z = hz; best_i = idx; best_u = u; best_v = v;
+                if ((a.flags & 0x20000000u) == 0 && (a.flags & 0x10000000u) == 0) break;
+              }
+            }
+          }
+        }
+        if (best_i < 0) { area_io = -1; out[i] = {}; continue; }
+        const Area &a = t.areas[best_i];
+        area_io = (a.flags & 0x10000000u) ? -1 : best_i;
+        const f64 u_hit = clamp(best_u, 0.0, 1.0), v_hit = clamp(best_v, 0.0, 1.0);
+        f64 hz = best_z, gx = 0, gy = 0;
+        if (a.patch_idx >= 0) eval_patch_fast(t.patches[a.patch_idx], u_hit, v_hit, hz, gx, gy);
+        else { const V3 s = t.surfaces[a.surf_idx]; gx = s.x; gy = s.y; }
+        uint8_t surf = a.surface;
+        if (surf == ROAD && a.edge_paint) {
+          const f64 w = max(0.0, 1.0 - u_hit - v_hit);
+          if (((a.edge_paint & 1u) && a.g_v > 1e-9 && v_hit / a.g_v < 0.25) ||
+              ((a.edge_paint & 2u) && a.g_w > 1e-9 && w / a.g_w < 0.25) ||
+              ((a.edge_paint & 4u) && a.g_u > 1e-9 && u_hit / a.g_u < 0.25)) surf = PAINT;
+        }
+        n_hit++;
+        z_ref = hz;
+        if (surf == ROAD) has_road = true;
+        if (fine) {
+          const f64 rm = SURF[surf].rough_mult;
+          hz += (iso_z + iso_gx * dx[i] + iso_gy * dy[i]) * rm;
+          gx += iso_gx * rm; gy += iso_gy * rm;
+          if (surf == KERB) {
+            const f64 sk = x * a.kerb_tx + y * a.kerb_ty;
+            const f64 k1 = 2.0 * PI / 0.42;
+            const SinCos2 sc12 = sincos2(wasm_f64x2_make(k1 * sk, 2.0 * k1 * sk));
+            const f64 amp = 0.006;
+            hz += amp * (1.0 + wasm_f64x2_extract_lane(sc12.s, 0) + 0.28 * wasm_f64x2_extract_lane(sc12.s, 1));
+            const f64 ddz = amp * k1 * (wasm_f64x2_extract_lane(sc12.c, 0) + 0.56 * wasm_f64x2_extract_lane(sc12.c, 1)) * 0.45;
+            gx += ddz * a.kerb_tx; gy += ddz * a.kerb_ty;
+          }
+        }
+        const f64 grip = SURF[surf].grip * (1.0 - SURF[surf].wet_drop * wet);
+        out[i] = {1.0, hz, unit(V3{-gx, -gy, 1.0}), grip, SURF[surf].drag, (f64)surf};
+        continue;
+      }
       f64 uh, vh;
       if (!query_hm_raw(g_track, px[i], py[i], hub.z, area[i], false, out[i], uh, vh)) continue;
       n_hit++;
