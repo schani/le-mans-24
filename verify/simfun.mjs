@@ -194,4 +194,88 @@ const drive = (r, raw) => { r.hands.step({ steer: 0, throttle: 0, brake: 0, hand
   ok(Buffer.compare(Buffer.from(sa), Buffer.from(sb)) === 0, 'drift replay', 'identical bits across hop, drift, ess and boost');
 }
 
+// ---- rivals: drift & boost at Suzuka, 24-car crowd never stands still > 2 s, and bit-exact replay
+{
+  const c0 = B.cars.get('porsche64');
+  // 1. Solo rival drifts through Suzuka Turn 1 & Esses and earns drift boosts
+  const sim1 = await openSim(wasm);
+  sim1.clear(8); sim1.weather.style = 2;
+  sim1.track(B.track.collision, B.track.line);
+  sim1.car(0, c0.physics, c0.name, { trim: 1, fuel: 30 });
+  const l0 = sim1.line(0, 0, 0);
+  sim1.place(0, l0.x, l0.y, l0.z + 0.05, l0.heading, 50);
+  sim1.inputs[0].mode = 3; sim1.inputs[0].skill = 0.8;
+  let driftSteps = 0, maxLv = 0, driftBoosts = 0, prevB = 0;
+  for (let k = 0; k < 120 * 22; k++) {
+    sim1.step();
+    const f = sim1.funs[0];
+    if (f.drift !== 0) driftSteps++;
+    if (f.level > maxLv) maxLv = f.level;
+    if (f.boost > 0 && prevB <= 0 && f.boost_of >= 1 && f.boost_of <= 3) driftBoosts++;
+    prevB = f.boost;
+  }
+  ok(driftSteps >= 240 && maxLv >= 1 && driftBoosts >= 1, 'rivals drift & boost', `drift=${(driftSteps / 120).toFixed(2)}s maxLv=${maxLv} boosts=${driftBoosts}`);
+
+  // 2. 24-car Suzuka start + Turn 1 crowd: rocket starts, drifts, no car stands still > 2 s, and bit-exact replay
+  const sim2 = await openSim(wasm);
+  sim2.clear(8); sim2.weather.style = 2;
+  sim2.track(B.track.collision, B.track.line);
+  const walk = (from, dist) => {
+    let q = { x: from.x, y: from.y, z: from.z, heading: from.heading };
+    let rem = Math.abs(dist), sgn = dist >= 0 ? 1 : -1;
+    while (rem > 0.1) {
+      const d = Math.min(4.0, rem);
+      const a = sim2.line(q.x + sgn * d * Math.cos(q.heading), q.y + sgn * d * Math.sin(q.heading), q.z);
+      if (!a.found) break;
+      q = { x: a.x, y: a.y, z: a.z, heading: a.heading };
+      rem -= d;
+    }
+    return q;
+  };
+  const pole = walk(sim2.line(0, 0, 0), +160);
+  for (let i = 0; i < 24; i++) {
+    sim2.car(i, c0.physics, c0.name, { trim: 1, fuel: 40 });
+    const row = Math.floor(i / 2), q = walk(pole, -(row * 8.0 + (i % 2) * 3.5));
+    const side = (i % 2 === 0) ? 2.2 : -2.2, nx = -Math.sin(q.heading), ny = Math.cos(q.heading);
+    sim2.place(i, q.x + side * nx, q.y + side * ny, q.z + 0.05, q.heading, 0);
+    sim2.inputs[i].mode = 3; sim2.inputs[i].skill = 0.8;
+  }
+  const stuckCur = new Int32Array(24), stuckMax = new Int32Array(24);
+  let rPerf = 0, rBurn = 0, packDrift = 0, packBoosts = 0;
+  const pB = new Float64Array(24);
+  let snap = null;
+  for (let k = 0; k < 120 * 18; k++) {
+    const rem = Math.max(0, (240 - k) / 120);
+    for (let i = 0; i < 24; i++) sim2.inputs[i].lights = rem;
+    sim2.step();
+    const dtG = k - 240;
+    if (dtG === 5) {
+      for (let i = 0; i < 24; i++) {
+        if (sim2.funs[i].start >= 0.85) rPerf++;
+        else if (sim2.funs[i].start < -0.5) rBurn++;
+      }
+    }
+    if (dtG > 0) {
+      for (let i = 0; i < 24; i++) {
+        const c = sim2.cars[i], f = sim2.funs[i];
+        if (f.drift !== 0) packDrift++;
+        if (f.boost > 0 && pB[i] <= 0 && f.boost_of >= 1 && f.boost_of <= 5) packBoosts++;
+        pB[i] = f.boost;
+        if (dtG > 240) {
+          if (c.speed < 2.0) { stuckCur[i]++; if (stuckCur[i] > stuckMax[i]) stuckMax[i] = stuckCur[i]; }
+          else stuckCur[i] = 0;
+        }
+      }
+    }
+    if (k === 120 * 15 - 1) snap = sim2.save();
+  }
+  const maxStuckSec = Math.max(...stuckMax) / 120;
+  const sa = sim2.save();
+  sim2.restore(snap);
+  for (let k = 0; k < 120 * 3; k++) sim2.step();
+  const sb = sim2.save();
+  ok(rPerf >= 2 && rBurn >= 1 && packDrift > 0 && packBoosts >= 10 && maxStuckSec <= 2.0, 'rivals 24-car crowd', `starts=${rPerf}perf/${rBurn}burn boosts=${packBoosts} maxStuck=${maxStuckSec.toFixed(2)}s`);
+  ok(Buffer.compare(Buffer.from(sa), Buffer.from(sb)) === 0, 'rivals replay', '24 mode-3 cars identical bits after restore');
+}
+
 process.exitCode = bad ? 1 : 0;
