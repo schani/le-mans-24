@@ -188,9 +188,11 @@ export function injectSim(e, f32, u32, off) {
   const game = U32[H4 + ((0x8c23dab0 & 0xffffff) >> 2)], race = ptr(game) ? U32[H4 + (((game + 0x48) & 0xffffff) >> 2)] : 0;
   const list = ptr(race) ? U32[H4 + (((race + 0x04) & 0xffffff) >> 2)] : 0, nList = ptr(race) ? (U32[H4 + (((race + 0x0c) & 0xffffff) >> 2)] >>> 0) : 0;
 
+  const hasFun = u32[off + SIM_FUN_OFF] > 0;
   let wrote = 0;
   for (let i = 0; i < nCars; i++) {
     const b = off + SIM_HEAD + i * SIM_CAR_WORDS;
+    const inDrift = hasFun && f32[off + SIM_FUN_OFF + 1 + i * SIM_FUN_WORDS] !== 0;
     const rIdx = (u32[b + 23] >>> 8) & 0xff;
     let car = (ptr(list) && rIdx < nList) ? U32[H4 + (((list + rIdx * 4) & 0xffffff) >> 2)] : u32[b + 24];
     if (!ptr(car)) car = u32[b + 24];
@@ -265,7 +267,7 @@ export function injectSim(e, f32, u32, off) {
       else { F32[w4 + 11] = r20; F32[w4 + 12] = r21; F32[w4 + 13] = r22; }
       F32[w4 + 14] = f32[q]; F32[w4 + 15] = f32[q + 1]; F32[w4 + 16] = f32[q + 2];
       F32[w4 + 21] = f32[q + 12];
-      const slip = f32[q + 11];
+      const slip = inDrift ? Math.min(f32[q + 11], 1.32) : f32[q + 11];
       F32[w4 + 22] = slip; U8[HEAP + ((w + 0x68) & 0xffffff)] = slip > 2.0 ? 1 : 0;
       F32[w4 + 29] = f32[q + 10]; F32[w4 + 37] = f32[q + 14];
     }
@@ -405,7 +407,8 @@ export class Bridge {
     const wet = this.rain ? sim.weather.wet : readWetness(e);
     sim.weather.wet = wet; sim.weather.style = ini.bananas ? 2 : ini.arcade ? 1 : 0; // (the cars are built accordingly)
     this.climate = ini.arcade || !ini.trackModel ? null : new Climate(ini.trackModel, ini.seconds, ini.day, this.rain); this.climate?.update(0, sim.weather);
-    this.touch = ini.arcade ? null : new Touch(); // (arcade: the original's own orders to the pad)
+    this.touch = ini.bananas ? (this.funTouch ?? null) : ini.arcade ? null : new Touch(); // (arcade: the original's own orders to the pad)
+    this.touch?.still(); this.funSound?.reset();
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
 
     // Place trackside cones from lmCollidablesManager (parsed from disc *_WITCHESHATS.VTXT)
@@ -464,6 +467,7 @@ export class Bridge {
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
     this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
+    this.touch?.still(); this.funSound?.reset();
     packSim(sim, meta.length, meta, this.ringF, this.ringU, 0, this.seq, this.tick, conesMeta);
     injectSim(e, this.ringF, this.ringU, 0);
     return true;
@@ -478,6 +482,7 @@ export class Bridge {
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
     this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
+    this.touch?.still(); this.funSound?.reset();
     for (const m of this.meta) {
       m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
       m.pitCrewActive = false; m.pitCrewStarted = false; m.pitCrewSteps = 0; m.pitStepToggle = 0;
@@ -575,7 +580,7 @@ export class Bridge {
   // Advance simulation by one 1/120 s step and pack into simRing. Returns { slot, seq, tick, paused }.
   step120(e, game, rawInput) {
     if (!this.isLive(e, game)) return null;
-    if (this.isPaused(e, game)) { const o = this._stepOut; o.slot = this.lastSlot; o.seq = this.seq; o.tick = this.tick; o.paused = true; return o; }
+    if (this.isPaused(e, game)) { this.funSound?.pause(true); const o = this._stepOut; o.slot = this.lastSlot; o.seq = this.seq; o.tick = this.tick; o.paused = true; return o; }
     this.syncCarPtrs(e);
 
     const race = this.race, { sim, meta, ini } = this;
@@ -805,7 +810,8 @@ export class Bridge {
 
     sim.step();
     this.tick++;
-    if (this.touch && pCar) if (this.inReplay) this.touch.still(); else this.touch.step(pCar);
+    if (this.touch && pCar) if (this.inReplay) this.touch.still(); else this.touch.step(pCar, sim.funs?.[pMeta.slot]);
+    if (this.funSound) this.funSound.step(sim, meta, this.clock, false);
 
     // Collect collision events for rumble, damage & crash audio on next 30 Hz engine step
     const nEv = sim.eventCount();
@@ -969,8 +975,8 @@ export class Bridge {
           else if (ly < e.rf(m.pd + 0x3c4) * 0.75) dmg |= 16;
           if (dmg) e.w32(m.carPtr + 0x1f4, e.r32(m.carPtr + 0x1f4) | dmg);
         }
-        // Crash audio for player or any opponent within 70 m (fn_8c052400; bananas: only hard hits, lighter thump)
-        if (ev.other !== -3 && ev.speed > (this.ini.bananas ? 14.0 : 2.5)) {
+        // Crash audio for player or any opponent within 70 m (fn_8c052400; bananas uses rubber bounce sound in funsound.js)
+        if (!this.ini.bananas && ev.other !== -3 && ev.speed > 2.5) {
           const c = sim.cars[m.slot];
           const near = m.isPlayer || (pCar && Math.hypot(c.pos[0] - pCar.pos[0], c.pos[1] - pCar.pos[1]) < 70);
           if (near && (!bestSound || (m.isPlayer && !bestSound.isPlayer) || ev.speed > bestSound.speed)) {
