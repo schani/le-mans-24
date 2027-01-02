@@ -18,45 +18,39 @@ for (let i = 0; i <= CELLS; i++) {
 // Reusable scratch buffers and module-level state (avoids per-call closures and GC pressure)
 const pow2 = n => { let c = 64; while (c < n) c <<= 1; return c; };
 const gridStamp = new Int32Array(289), gridX = new Float32Array(289), gridY = new Float32Array(289), gridZ = new Float32Array(289);
-const ownStamp0 = new Int32Array(289), ownVal0 = new Int32Array(289);
-const ownStamp1 = new Int32Array(289), ownVal1 = new Int32Array(289);
-const ownStamp2 = new Int32Array(289), ownVal2 = new Int32Array(289);
+const ownStamp = new Int32Array(289), ownVal = new Int32Array(289);
 let gStamp = 0, partStamp = 0;
 
-function makeLodOut() {
-  const capV = 8192, capI = 32768, buf = new ArrayBuffer(capV * WORDS * 4);
-  return {
-    buf, F: new Float32Array(buf), U: new Uint32Array(buf), nv: 0, capV,
-    I: new Int32Array(capI), ni: 0, capI,
-    cVert: new Int32Array(1024), cStamp: new Int32Array(1024),
-    rKeyLo: new Int32Array(2048), rKeyHi: new Int32Array(2048), rSlot: new Int32Array(2048), rStamp: new Int32Array(2048), rCap: 2048,
-    rData: new Int32Array(2048 * 15), rCount: 0, rDataCap: 2048,
-  };
-}
-const lodOuts = [makeLodOut(), makeLodOut(), makeLodOut()];
-function growV(o, need) {
-  let c = o.capV; while (c < need) c <<= 1;
+// Shared vertex pool across all 3 LOD levels (L1 and L2 reuse L0 vertices instead of duplicating them)
+let vCap = 8192, vBuf = new ArrayBuffer(vCap * WORDS * 4), vF = new Float32Array(vBuf), vU = new Uint32Array(vBuf), vNv = 0;
+let cVert = new Int32Array(1024), cStamp = new Int32Array(1024);
+let rCap = 2048, rKeyLo = new Int32Array(rCap), rKeyHi = new Int32Array(rCap), rSlot = new Int32Array(rCap), rStamp = new Int32Array(rCap);
+let rDataCap = 2048, rData = new Int32Array(rDataCap * 15), rCount = 0;
+const idxOuts = [0, 1, 2].map(() => ({ I: new Int32Array(32768), ni: 0, capI: 32768 }));
+
+function growV(need) {
+  let c = vCap; while (c < need) c <<= 1;
   const b = new ArrayBuffer(c * WORDS * 4), u = new Uint32Array(b);
-  u.set(o.U.subarray(0, o.nv * WORDS));
-  o.buf = b; o.F = new Float32Array(b); o.U = u; o.capV = c;
+  u.set(vU.subarray(0, vNv * WORDS));
+  vBuf = b; vF = new Float32Array(b); vU = u; vCap = c;
 }
 function growI(o, need) {
   let c = o.capI; while (c < need) c <<= 1;
   const a = new Int32Array(c); a.set(o.I.subarray(0, o.ni));
   o.I = a; o.capI = c;
 }
-function ensureRows(o, needSeen) {
-  if (needSeen > o.cVert.length) { const c = pow2(needSeen); o.cVert = new Int32Array(c); o.cStamp = new Int32Array(c); }
+function ensureRows(needSeen) {
+  if (needSeen > cVert.length) { const c = pow2(needSeen); cVert = new Int32Array(c); cStamp = new Int32Array(c); }
   const rNeed = pow2(needSeen * 6 + 64);
-  if (rNeed > o.rCap) {
-    o.rCap = rNeed; o.rKeyLo = new Int32Array(rNeed); o.rKeyHi = new Int32Array(rNeed);
-    o.rSlot = new Int32Array(rNeed); o.rStamp = new Int32Array(rNeed);
+  if (rNeed > rCap) {
+    rCap = rNeed; rKeyLo = new Int32Array(rNeed); rKeyHi = new Int32Array(rNeed);
+    rSlot = new Int32Array(rNeed); rStamp = new Int32Array(rNeed);
   }
 }
-function growRowData(o, need) {
-  let c = o.rDataCap; while (c < need) c <<= 1;
-  const a = new Int32Array(c * 15); a.set(o.rData.subarray(0, o.rCount * 15));
-  o.rData = a; o.rDataCap = c;
+function growRowData(need) {
+  let c = rDataCap; while (c < need) c <<= 1;
+  const a = new Int32Array(c * 15); a.set(rData.subarray(0, rCount * 15));
+  rData = a; rDataCap = c;
 }
 
 let sAt = new Int32Array(8192), sP = new Float64Array(8192 * 3), sTriE = new Int32Array(8192);
@@ -94,13 +88,12 @@ let n0x = 0, n0y = 0, n0z = 0, n1x = 0, n1y = 0, n1z = 0, n2x = 0, n2y = 0, n2z 
 let b0x = 0, b0y = 0, b0z = 0, b1x = 0, b1y = 0, b1z = 0, b2x = 0, b2y = 0, b2z = 0;
 let u0 = 0, v0t = 0, u1 = 0, v1t = 0, u2 = 0, v2t = 0, col0 = 0, col1 = 0, col2 = 0;
 let id0 = 0, id1 = 0, id2 = 0, curStamp = 0, curPStamp = 0, curTol2 = 0;
-let curLod = lodOuts[0], curOwnS = ownStamp0, curOwnV = ownVal0;
+let curOut = idxOuts[0];
 
 function packNormal(nx, ny, nz) {
   const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
   if (l < 0.1) return 0;
-  const inv = 511 / l;
-  return ((Math.round(nx * inv) & 1023) | (Math.round(ny * inv) & 1023) << 10 | (Math.round(nz * inv) & 1023) << 20 | 0x40000000) >>> 0;
+  return ((Math.round(nx / l * 511) & 1023) | (Math.round(ny / l * 511) & 1023) << 10 | (Math.round(nz / l * 511) & 1023) << 20 | 0x40000000) >>> 0;
 }
 
 function computePoint(i, j, g) {
@@ -139,60 +132,60 @@ function computePoint(i, j, g) {
   gridZ[g] = paz * u * u * u + pbz * v * v * v + pcz * w * w * w + 3 * (ab1z * u * u * v + ab2z * u * v * v + bc1z * v * v * w + bc2z * v * w * w + ca1z * w * w * u + ca2z * w * u * u) + 6 * midz * u * v * w;
 }
 
-function emitVertex(o, x, y, z, nx, ny, nz, tu, tv, col) {
-  const n = o.nv++;
-  if (o.nv > o.capV) growV(o, o.nv);
+function emitVertex(x, y, z, nx, ny, nz, tu, tv, col) {
+  const n = vNv++;
+  if (vNv > vCap) growV(vNv);
   const w = n * WORDS;
-  o.F[w] = x; o.F[w + 1] = y; o.F[w + 2] = z; o.F[w + 3] = tu; o.F[w + 4] = tv;
-  o.U[w + 5] = col;
+  vF[w] = x; vF[w + 1] = y; vF[w + 2] = z; vF[w + 3] = tu; vF[w + 4] = tv;
+  vU[w + 5] = col;
   const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-  o.U[w + 6] = l < 0.1 ? 0 : ((Math.round(nx / l * 511) & 1023) | (Math.round(ny / l * 511) & 1023) << 10 | (Math.round(nz / l * 511) & 1023) << 20 | 0x40000000) >>> 0;
+  vU[w + 6] = l < 0.1 ? 0 : ((Math.round(nx / l * 511) & 1023) | (Math.round(ny / l * 511) & 1023) << 10 | (Math.round(nz / l * 511) & 1023) << 20 | 0x40000000) >>> 0;
   return n;
 }
 
 function corner(i, j) {
-  const k = CELLS - i - j, o = curLod;
+  const k = CELLS - i - j;
   if (k && i && j) {
     const g = i * 17 + j;
-    if (curOwnS[g] === curStamp) return curOwnV[g];
-    curOwnS[g] = curStamp;
+    if (ownStamp[g] === curStamp) return ownVal[g];
+    ownStamp[g] = curStamp;
     if (gridStamp[g] !== curStamp) computePoint(i, j, g);
     const u = U1[i], w1 = U1[j], w = U1[k], u2s = U2[i], w12 = U2[j], w2 = U2[k], uw1 = u * w1, w1w = w1 * w, wu = w * u;
-    const n = emitVertex(o, gridX[g], gridY[g], gridZ[g],
+    const n = emitVertex(gridX[g], gridY[g], gridZ[g],
       n0x * u2s + n1x * w12 + n2x * w2 + 2 * (b0x * uw1 + b1x * w1w + b2x * wu),
       n0y * u2s + n1y * w12 + n2y * w2 + 2 * (b0y * uw1 + b1y * w1w + b2y * wu),
       n0z * u2s + n1z * w12 + n2z * w2 + 2 * (b0z * uw1 + b1z * w1w + b2z * wu),
       u0 * u + u1 * w1 + u2 * w, v0t * u + v1t * w1 + v2t * w,
       i >= j && i >= k ? col0 : j >= k ? col1 : col2);
-    curOwnV[g] = n;
+    ownVal[g] = n;
     return n;
   }
   let x, y, s;
   if (!k) { x = id0; y = id1; s = j; } else if (!i) { x = id1; y = id2; s = k; } else { x = id2; y = id0; s = i; }
   if (s === 0 || s === CELLS) {
     const id = s ? y : x;
-    if (o.cStamp[id] === curPStamp) return o.cVert[id];
-    o.cStamp[id] = curPStamp;
+    if (cStamp[id] === curPStamp) return cVert[id];
+    cStamp[id] = curPStamp;
     let n;
-    if (i === CELLS) n = emitVertex(o, Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0);
-    else if (j === CELLS) n = emitVertex(o, Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1);
-    else n = emitVertex(o, Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2);
-    o.cVert[id] = n;
+    if (i === CELLS) n = emitVertex(Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0);
+    else if (j === CELLS) n = emitVertex(Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1);
+    else n = emitVertex(Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2);
+    cVert[id] = n;
     return n;
   }
   const lo = x < y ? x : y, hi = x < y ? y : x, es = (x < y ? s : CELLS - s) - 1;
-  const mask = o.rCap - 1, rSt = o.rStamp, rKL = o.rKeyLo, rKH = o.rKeyHi;
+  const mask = rCap - 1;
   let slot = ((Math.imul(lo, 0x9e3779b1) ^ Math.imul(hi, 0x85ebca6b)) >>> 0) & mask;
-  while (rSt[slot] === curPStamp && (rKL[slot] !== lo || rKH[slot] !== hi)) slot = (slot + 1) & mask;
+  while (rStamp[slot] === curPStamp && (rKeyLo[slot] !== lo || rKeyHi[slot] !== hi)) slot = (slot + 1) & mask;
   let ri;
-  if (rSt[slot] !== curPStamp) {
-    rSt[slot] = curPStamp; rKL[slot] = lo; rKH[slot] = hi; ri = o.rCount++;
-    o.rSlot[slot] = ri;
-    if (o.rCount > o.rDataCap) growRowData(o, o.rCount);
-    const rd = o.rData, base = ri * 15;
-    for (let q = 0; q < 15; q++) rd[base + q] = -1;
-  } else ri = o.rSlot[slot];
-  const di = ri * 15 + es, existing = o.rData[di];
+  if (rStamp[slot] !== curPStamp) {
+    rStamp[slot] = curPStamp; rKeyLo[slot] = lo; rKeyHi[slot] = hi; ri = rCount++;
+    rSlot[slot] = ri;
+    if (rCount > rDataCap) growRowData(rCount);
+    const base = ri * 15;
+    for (let q = 0; q < 15; q++) rData[base + q] = -1;
+  } else ri = rSlot[slot];
+  const di = ri * 15 + es, existing = rData[di];
   if (existing >= 0) return existing;
   const g = i * 17 + j;
   if (gridStamp[g] !== curStamp) computePoint(i, j, g);
@@ -210,8 +203,8 @@ function corner(i, j) {
     nx = n0x * u2s + n2x * w2 + b2x * wu; ny = n0y * u2s + n2y * w2 + b2y * wu; nz = n0z * u2s + n2z * w2 + b2z * wu;
     tu = u0 * u + u2 * w; tv = v0t * u + v2t * w; col = i >= k ? col0 : col2;
   }
-  const n = emitVertex(o, gridX[g], gridY[g], gridZ[g], nx, ny, nz, tu, tv, col);
-  o.rData[di] = n;
+  const n = emitVertex(gridX[g], gridY[g], gridZ[g], nx, ny, nz, tu, tv, col);
+  rData[di] = n;
   return n;
 }
 
@@ -242,7 +235,7 @@ function open(i, j, m, n) {
 function cut(ai, aj, bi, bj, ci, cj) {
   const ab = open(ai, aj, bi, bj), bc = open(bi, bj, ci, cj), ca = open(ci, cj, ai, aj), n = ab + bc + ca;
   if (!n) {
-    const o = curLod, i0 = corner(ai, aj), i1 = corner(bi, bj), i2 = corner(ci, cj);
+    const o = curOut, i0 = corner(ai, aj), i1 = corner(bi, bj), i2 = corner(ci, cj);
     const ni = o.ni; if (ni + 3 > o.capI) growI(o, ni + 3);
     o.I[ni] = i0; o.I[ni + 1] = i1; o.I[ni + 2] = i2; o.ni = ni + 3;
     return;
@@ -269,14 +262,7 @@ function cut(ai, aj, bi, bj, ci, cj) {
   cut(pi, pj, xi, xj, yi, yj); cut(xi, xj, qi, qj, ri, rj); cut(xi, xj, ri, rj, yi, yj);
 }
 
-function emitOneTri(o) {
-  let v0, v1, v2;
-  if (o.cStamp[id0] === curPStamp) v0 = o.cVert[id0];
-  else { o.cStamp[id0] = curPStamp; v0 = o.cVert[id0] = emitVertex(o, Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0); }
-  if (o.cStamp[id1] === curPStamp) v1 = o.cVert[id1];
-  else { o.cStamp[id1] = curPStamp; v1 = o.cVert[id1] = emitVertex(o, Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1); }
-  if (o.cStamp[id2] === curPStamp) v2 = o.cVert[id2];
-  else { o.cStamp[id2] = curPStamp; v2 = o.cVert[id2] = emitVertex(o, Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2); }
+function pushTri(o, v0, v1, v2) {
   const ni = o.ni; if (ni + 3 > o.capI) growI(o, ni + 3);
   o.I[ni] = v0; o.I[ni + 1] = v1; o.I[ni + 2] = v2; o.ni = ni + 3;
 }
@@ -488,17 +474,17 @@ export function rounded(parts, { needEdges = true } = {}) {
     }
     eStraight[ei] = straight;
   }
-  // division of the triangles, as fine as their curves need it
-  const L0 = lodOuts[0], L1 = lodOuts[1], L2 = lodOuts[2];
-  L0.nv = L0.ni = L1.nv = L1.ni = L2.nv = L2.ni = 0;
+  // division of the triangles, as fine as their curves need it (all 3 LODs share one vertex buffer)
+  const I0 = idxOuts[0], I1 = idxOuts[1], I2 = idxOuts[2];
+  vNv = I0.ni = I1.ni = I2.ni = 0;
   const ranges0 = new Array(parts.length), ranges1 = new Array(parts.length), ranges2 = new Array(parts.length);
 
   for (let pi = 0; pi < parts.length; pi++) {
     const p = parts[pi], pv = p.v, pn = p.n, pfrom = p.from, pFlat = !!p.flat;
-    const s0 = L0.ni, s1 = L1.ni, s2 = L2.ni;
-    curPStamp = ++partStamp; if (curPStamp === 0x7fffffff) { L0.cStamp.fill(0); L1.cStamp.fill(0); L2.cStamp.fill(0); L0.rStamp.fill(0); L1.rStamp.fill(0); L2.rStamp.fill(0); curPStamp = partStamp = 1; }
-    ensureRows(L0, pn); ensureRows(L1, pn); ensureRows(L2, pn);
-    L0.rCount = L1.rCount = L2.rCount = 0;
+    const s0 = I0.ni, s1 = I1.ni, s2 = I2.ni;
+    curPStamp = ++partStamp; if (curPStamp === 0x7fffffff) { cStamp.fill(0); rStamp.fill(0); curPStamp = partStamp = 1; }
+    ensureRows(pn);
+    rCount = 0;
     const sn = pow2(pn * 2 + 16);
     if (sn > seenCap) { seenCap = sn; seenHt = new Int32Array(sn); seenStamp = new Int32Array(sn); seenGen = 0; }
     if (pn > seenAt.length) { const nc = pow2(pn); seenAt = new Int32Array(nc); seenOff = new Int32Array(nc); seenCol = new Float64Array(nc); }
@@ -520,7 +506,6 @@ export function rounded(parts, { needEdges = true } = {}) {
       n0x = pv[O0 + 3]; n0y = pv[O0 + 4]; n0z = pv[O0 + 5]; u0 = pv[O0 + 6]; v0t = pv[O0 + 7];
       n1x = pv[O1 + 3]; n1y = pv[O1 + 4]; n1z = pv[O1 + 5]; u1 = pv[O1 + 6]; v1t = pv[O1 + 7];
       n2x = pv[O2 + 3]; n2y = pv[O2 + 4]; n2z = pv[O2 + 5]; u2 = pv[O2 + 6]; v2t = pv[O2 + 7];
-      // Inline corner deduplication (id0, id1, id2)
       for (let j = 0; j < 3; j++) {
         const av = j === 0 ? ta : j === 1 ? tb : tc;
         const o = j === 0 ? O0 : j === 1 ? O1 : O2;
@@ -542,7 +527,14 @@ export function rounded(parts, { needEdges = true } = {}) {
       pcx = P[c3]; pcy = P[c3 + 1]; pcz = P[c3 + 2];
       // Fast path: all three edges are straight -> open() is always false for all 3 LODs
       if (eStraight[te0] && eStraight[te1] && eStraight[te2]) {
-        emitOneTri(L0); emitOneTri(L1); emitOneTri(L2);
+        let v0, v1, v2;
+        if (cStamp[id0] === curPStamp) v0 = cVert[id0];
+        else { cStamp[id0] = curPStamp; v0 = cVert[id0] = emitVertex(Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0); }
+        if (cStamp[id1] === curPStamp) v1 = cVert[id1];
+        else { cStamp[id1] = curPStamp; v1 = cVert[id1] = emitVertex(Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1); }
+        if (cStamp[id2] === curPStamp) v2 = cVert[id2];
+        else { cStamp[id2] = curPStamp; v2 = cVert[id2] = emitVertex(Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2); }
+        pushTri(I0, v0, v1, v2); pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2);
         continue;
       }
       const e03 = te0 * 3, e13 = te1 * 3, e23 = te2 * 3;
@@ -558,7 +550,6 @@ export function rounded(parts, { needEdges = true } = {}) {
       midx = (eHa[e03] + eHb[e03] + eHa[e13] + eHb[e13] + eHa[e23] + eHb[e23]) / 4 - (pax + pbx + pcx) / 6;
       midy = (eHa[e03 + 1] + eHb[e03 + 1] + eHa[e13 + 1] + eHb[e13 + 1] + eHa[e23 + 1] + eHb[e23 + 1]) / 4 - (pay + pby + pcy) / 6;
       midz = (eHa[e03 + 2] + eHb[e03 + 2] + eHa[e13 + 2] + eHb[e13 + 2] + eHa[e23 + 2] + eHb[e23 + 2]) / 4 - (paz + pbz + pcz) / 6;
-      // the normal in the middle of an edge
       for (let j = 0; j < 3; j++) {
         const ei = j === 0 ? te0 : j === 1 ? te1 : te2;
         const oa = (j === 0 ? O0 : j === 1 ? O1 : O2) + 3, ob = (j === 0 ? O1 : j === 1 ? O2 : O0) + 3;
@@ -579,28 +570,27 @@ export function rounded(parts, { needEdges = true } = {}) {
         }
         if (j === 0) { b0x = rx; b0y = ry; b0z = rz; } else if (j === 1) { b1x = rx; b1y = ry; b1z = rz; } else { b2x = rx; b2y = ry; b2z = rz; }
       }
-      curStamp = ++gStamp; if (curStamp === 0x7fffffff) { gridStamp.fill(0); ownStamp0.fill(0); ownStamp1.fill(0); ownStamp2.fill(0); curStamp = gStamp = 1; }
-      // Seed the 3 corners directly into the grid cache
+      curStamp = ++gStamp; if (curStamp === 0x7fffffff) { gridStamp.fill(0); ownStamp.fill(0); curStamp = gStamp = 1; }
       gridStamp[272] = curStamp; gridX[272] = pax; gridY[272] = pay; gridZ[272] = paz;
       gridStamp[16] = curStamp; gridX[16] = pbx; gridY[16] = pby; gridZ[16] = pbz;
       gridStamp[0] = curStamp; gridX[0] = pcx; gridY[0] = pcy; gridZ[0] = pcz;
-      const pre0 = L0.ni;
-      curLod = L0; curOwnS = ownStamp0; curOwnV = ownVal0; curTol2 = TOL2_0; cut(CELLS, 0, 0, CELLS, 0, 0);
-      if (L0.ni === pre0 + 3) {
-        // Did not split at finest tolerance -> cannot split at coarser tolerances
-        emitOneTri(L1); emitOneTri(L2);
+      const pre0 = I0.ni;
+      curOut = I0; curTol2 = TOL2_0; cut(CELLS, 0, 0, CELLS, 0, 0);
+      if (I0.ni === pre0 + 3) {
+        const v0 = I0.I[pre0], v1 = I0.I[pre0 + 1], v2 = I0.I[pre0 + 2];
+        pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2);
       } else {
-        const pre1 = L1.ni;
-        curLod = L1; curOwnS = ownStamp1; curOwnV = ownVal1; curTol2 = TOL2_1; cut(CELLS, 0, 0, CELLS, 0, 0);
-        if (L1.ni === pre1 + 3) emitOneTri(L2);
-        else { curLod = L2; curOwnS = ownStamp2; curOwnV = ownVal2; curTol2 = TOL2_2; cut(CELLS, 0, 0, CELLS, 0, 0); }
+        const pre1 = I1.ni;
+        curOut = I1; curTol2 = TOL2_1; cut(CELLS, 0, 0, CELLS, 0, 0);
+        if (I1.ni === pre1 + 3) pushTri(I2, I1.I[pre1], I1.I[pre1 + 1], I1.I[pre1 + 2]);
+        else { curOut = I2; curTol2 = TOL2_2; cut(CELLS, 0, 0, CELLS, 0, 0); }
       }
     }
-    ranges0[pi] = [s0, L0.ni - s0];
-    ranges1[pi] = [s1, L1.ni - s1];
-    ranges2[pi] = [s2, L2.ni - s2];
+    ranges0[pi] = [s0, I0.ni - s0];
+    ranges1[pi] = [s1, I1.ni - s1];
+    ranges2[pi] = [s2, I2.ni - s2];
   }
-  const offI1 = L0.ni, offI2 = L0.ni + L1.ni;
+  const offI1 = I0.ni, offI2 = I0.ni + I1.ni;
   for (let pi = 0; pi < parts.length; pi++) { ranges1[pi][0] += offI1; ranges2[pi][0] += offI2; }
   const levels = [ranges0, ranges1, ranges2];
 
@@ -614,15 +604,13 @@ export function rounded(parts, { needEdges = true } = {}) {
     for (let i = 0, o = 0; i < pn; i++, o += 11) { T[to++] = pv[o]; T[to++] = pv[o + 1]; T[to++] = pv[o + 2]; }
   }
   const own = fittings(T);
-  const nv0 = L0.nv, nv1 = L1.nv, nv2 = L2.nv, nvOwn = own.V.length / 9, nvRear = rear.V.length / 9;
-  const firstOwn = nv0 + nv1 + nv2, firstRear = firstOwn + nvOwn, totalV = firstRear + nvRear;
-  const totalI = offI2 + L2.ni + own.I.length + rear.I.length;
-  const extra = [offI2 + L2.ni, own.I.length + rear.I.length];
+  const nvOwn = own.V.length / 9, nvRear = rear.V.length / 9;
+  const firstOwn = vNv, firstRear = firstOwn + nvOwn, totalV = firstRear + nvRear;
+  const totalI = offI2 + I2.ni + own.I.length + rear.I.length;
+  const extra = [offI2 + I2.ni, own.I.length + rear.I.length];
 
   const B = new ArrayBuffer(totalV * WORDS * 4), F = new Float32Array(B), U = new Uint32Array(B);
-  U.set(L0.U.subarray(0, nv0 * WORDS), 0);
-  U.set(L1.U.subarray(0, nv1 * WORDS), nv0 * WORDS);
-  U.set(L2.U.subarray(0, nv2 * WORDS), (nv0 + nv1) * WORDS);
+  U.set(vU.subarray(0, vNv * WORDS), 0);
   let vo = firstOwn * WORDS;
   for (const src of [own.V, rear.V]) {
     for (let i = 0; i < src.length; i += 9, vo += WORDS) {
@@ -632,10 +620,10 @@ export function rounded(parts, { needEdges = true } = {}) {
     }
   }
   const index = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
-  let io = 0;
-  for (let i = 0, n = L0.ni, src = L0.I; i < n; i++) index[io++] = src[i];
-  for (let i = 0, n = L1.ni, src = L1.I; i < n; i++) index[io++] = src[i] + nv0;
-  for (let i = 0, n = L2.ni, src = L2.I, off = nv0 + nv1; i < n; i++) index[io++] = src[i] + off;
+  index.set(I0.I.subarray(0, I0.ni), 0);
+  index.set(I1.I.subarray(0, I1.ni), offI1);
+  index.set(I2.I.subarray(0, I2.ni), offI2);
+  let io = offI2 + I2.ni;
   for (let i = 0, n = own.I.length, src = own.I; i < n; i++) index[io++] = src[i] + firstOwn;
   for (let i = 0, n = rear.I.length, src = rear.I; i < n; i++) index[io++] = src[i] + firstRear;
 
