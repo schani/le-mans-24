@@ -29,4 +29,33 @@ struct SimDriverState {
   f64 style_pace;        // deterministic per-slot slight corner-vs-brake style offset
   f64 launch_timer;      // time since placement/start [s]
   f64 look_clear_timer;  // safety hold before rejoining into oncoming traffic [s]
+  // Per-rival character (fixed by slot + seed; active in realistic mode only)
+  f64 trait_pace;        // [-1..1] natural raw pace offset
+  f64 trait_steady;      // [0..1]  consistency & composure under pressure
+  f64 trait_courage;     // [0..1]  overtaking boldness & defensive resolve
+  f64 trait_tyre;        // [0..1]  feeling for tyres & brakes
+  f64 trait_rain;        // [0..1]  feeling for rain & wet lines
+  f64 trait_line;        // [-1..1] personal cornering/apex line preference
+  // Delayed grip perception & wind/gust feel (realistic mode; never reads wheel.grip or wind)
+  f64 grip_raw;          // instantaneous grip inferred from car motion (slip/accel)
+  f64 lat_trim;          // steady lateral disturbance steering trim (crosswinds)
+  f64 gust_feel;         // [0..1] perceived high-speed aero/gust disturbance
+  f64 aero_feel;         // perceived aero ratio (v_air/v)^2 from straight-line pull/braking
+  f64 wet_vis;           // smoothed visual road wetness prior [0..1]
+  f64 rub_vis;           // smoothed visual road rubber level [0..1]
+  // Stint thermal/wear management (realistic mode)
+  f64 tyre_manage;       // [0..1] tyre heat/wear/blister conservation level
+  f64 brk_manage;        // [0..1] brake temperature lift-and-coast level
+  // Human mistakes & catches (realistic mode; deterministic PRNG inside SimWorld)
+  uint32_t rng;          // xorshift32 state
+  int mistake_kind;      // 0 none, 1 brake late, 2 lock wheel, 3 run wide, 4 miss gear
+  f64 mistake_timer;     // remaining time in active mistake [s]
+  f64 mistake_dur;       // initial duration of active mistake [s]
+  f64 mistake_cd;        // cooldown between mistakes [s]
+  f64 mistake_mag;       // intensity/offset of current mistake
+  f64 pressure;          // [0..1] rival battle pressure
+  // Racecraft defence state (realistic mode: FIA one-move rule, never under braking)
+  int defend_state;      // 0 ready, 1 holding one defensive move, 2 corner cooldown
+  f64 defend_side;       // lateral offset of defensive move [m]
+  f64 defend_timer;      // remaining time in current defence phase [s]
 };
