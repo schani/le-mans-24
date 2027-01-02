@@ -1,6 +1,6 @@
 // Reads models from the disc and makes them ready for drawing, for the choice of circuit and car, so that the pictures of stage.js never have to wait. In a worker of its own.
-import { openDisc, openKept } from './disc.js'; import { openData } from './models.js'; import { circuit, lap } from './circuit.js'; import { prepare } from './scenery.js'; import { pose, HIGH } from './view.js'; import { car } from './car.js';
-let data; const pt2s = new Map();
+import { openDisc, openKept } from './disc.js'; import { openData } from './models.js'; import { circuit, lap } from './circuit.js'; import { prepare } from './scenery.js'; import { pose, HIGH } from './view.js';
+let data, carMod; const pt2s = new Map(), loadCar = () => carMod ??= import('./car.js');
 const files = (files, remote) => files.map(f => ({ name: f.name, size: f.size, read: remote ? async (o, n) => new Uint8Array(await (await fetch('/disc/' + encodeURIComponent(f.name), { headers: { Range: `bytes=${o}-${Math.min(f.size, o + n) - 1}` } })).arrayBuffer()) : async (o, n) => new Uint8Array(await f.slice(o, o + n).arrayBuffer()) }));
 // a lap as a small drawing, turned so that it lies flat: points from -1 to 1 along its longer side
 function small(line) {
@@ -31,9 +31,10 @@ const jobs = { async open({ source, tracks, first }) { pt2s.clear(); const l = f
     const maps = rawPt2.map(d => small(lap(d).line));
     let track = null;
     if (first && v) { const q = pt2s.get(first.path.toUpperCase()) ?? await data.load(first.path.toUpperCase() + '/GTPTRACK.PT2'), c = circuit(v, q), p = pose(c, first.aspect, ...first.room); track = { pose: p, line: c.line, ...prepare(c, p.turn, HIGH) }; }
+    setTimeout(() => loadCar().catch(() => {}), 80);
     return { maps, track }; },
   async track({ path, model, aspect, room }) { const K = path.toUpperCase(), F = K + '/', qP = pt2s.get(K) ?? data.load(F + 'GTPTRACK.PT2'), [v, q] = await Promise.all([data.load(`${F}MODEL/${model.toUpperCase()}.VBIN`), qP]); if (q && !pt2s.has(K)) pt2s.set(K, q); const c = circuit(v, q), p = pose(c, aspect, ...room); return { pose: p, line: c.line, ...prepare(c, p.turn, HIGH) }; },
-  car: ({ info, whole }) => car(data, info, whole) };
+  async car({ info, whole }) { return (await loadCar()).car(data, info, whole); } };
 // Priority queue: foreground track and hero car loads run before background prefetches and portraits.
 const hi = [], lo = []; let runningLo = 0;
 async function run(m) {
