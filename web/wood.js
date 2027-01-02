@@ -20,11 +20,11 @@ float h1(float n) { return fract(sin(n * 127.1 + 311.7) * 43758.5453); } float h
 float value(vec2 p, float n) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); vec2 j = mod(i + 1.0, n); i = mod(i, n); return mix(mix(h2(i), h2(vec2(j.x, i.y)), f.x), mix(h2(vec2(i.x, j.y)), h2(j), f.x), f.y); }
 void put(vec4 c) { o = mix(o, vec4(c.rgb, 1.0), clamp(c.a, 0.0, 1.0)); } float E;
 float line(vec2 p, vec2 a, vec2 b) { vec2 d = b - a; return length(p - a - d * clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0)); }
-void leaf(vec2 p, vec2 at, float a, float len, float wide, float light) { vec2 q = p - at, d = vec2(cos(a), sin(a)); q = vec2(dot(q, d), dot(q, vec2(-d.y, d.x))); float t = q.x / len; if (t < 0.0 || t > 1.0) return; float w = wide * pow(max(sin(PI * pow(t, 0.75)), 0.0), 0.8) * (1.0 + 0.08 * sin(t * 40.0)), y = abs(q.y); float c = 0.34 + 0.2 * light + 0.10 * sign(q.y) * light + 0.10 * t - 0.12 * smoothstep(0.004, 0.0, y); put(vec4(c * vec3(0.98 + 0.12 * light, 1.0, 0.92), smoothstep(E, -E, y - w))); }
+void leaf(vec2 p, vec2 at, float a, float len, float wide, float light) { vec2 q = p - at; float mw = wide * 1.08 + E; if (dot(q, q) > len * len + mw * mw) return; vec2 d = vec2(cos(a), sin(a)); q = vec2(dot(q, d), dot(q, vec2(-d.y, d.x))); float t = q.x / len; if (t < 0.0 || t > 1.0) return; float w = wide * pow(max(sin(PI * pow(t, 0.75)), 0.0), 0.8) * (1.0 + 0.08 * sin(t * 40.0)), y = abs(q.y); if (y - w >= E) return; float c = 0.34 + 0.2 * light + 0.10 * sign(q.y) * light + 0.10 * t - 0.12 * smoothstep(0.004, 0.0, y); put(vec4(c * vec3(0.98 + 0.12 * light, 1.0, 0.92), smoothstep(E, -E, y - w))); }
 void main() { E = 1.2 / 512.0; o = vec4(0.36, 0.40, 0.30, 0.0); vec2 p = uv; const vec3 WOOD = vec3(0.42, 0.34, 0.26);
   if (uLayer == 0) { put(vec4(WOOD, smoothstep(0.009, 0.004, line(p, vec2(0.5, 0.0), vec2(0.5, 0.8))))); for (int j = 0; j < 7; j++) { float s = j % 2 == 0 ? 1.0 : -1.0, y = 0.06 + 0.115 * float(j), a = j == 6 ? PI * 0.5 : PI * 0.5 - s * (0.95 - 0.06 * float(j)), l = j == 6 ? 0.22 : 0.44 - 0.03 * float(j); vec2 b = vec2(0.5, y), d = vec2(cos(a), sin(a)); put(vec4(WOOD, smoothstep(0.006, 0.002, line(p, b, b + d * l)))); }
-    for (int i = 0; i < 238; i++) { float f = float(i), j = floor(f / 34.0), k = mod(f, 34.0), m = floor(k / 2.0) / 16.0, s = mod(j, 2.0) == 0.0 ? 1.0 : -1.0, y = 0.06 + 0.115 * j, a = j == 6.0 ? PI * 0.5 : PI * 0.5 - s * (0.95 - 0.06 * j), l = j == 6.0 ? 0.24 : 0.46 - 0.03 * j, t = mod(k, 2.0) * 2.0 - 1.0; vec2 d = vec2(cos(a), sin(a)), at = vec2(0.5, y) + d * l * (0.12 + 0.88 * m) + vec2(-d.y, d.x) * t * 0.05 * h1(f + 11.0) * (1.2 - m); leaf(p, at, a + t * (m > 0.98 ? 0.1 : 0.95) + 0.9 * (h1(f) - 0.5), 0.062 + 0.030 * h1(f + 9.0), 0.0145 + 0.007 * h1(f + 5.0), h1(f + 3.0)); } }
-  else if (uLayer == 1) for (int i = 0; i < 420; i++) { float f = float(i), a = f * 2.39996, r = 0.44 * sqrt(1.0 - f / 420.0) * (0.72 + 0.36 * h1(f)); vec2 at = vec2(0.5) + r * vec2(cos(a), sin(a)); if (h1(floor(at.x * 7.0) + 13.0 * floor(at.y * 7.0)) < 0.16) continue; leaf(p, at, a + 2.6 * (h1(f + 1.0) - 0.5), 0.055 + 0.028 * h1(f + 2.0), 0.013 + 0.007 * h1(f + 4.0), h1(f + 6.0) * (0.35 + 0.65 * f / 420.0)); }
+    for (int i = 0; i < 238; i++) { float f = float(i), j = floor(f / 34.0), k = mod(f, 34.0), m = floor(k / 2.0) / 16.0, s = mod(j, 2.0) == 0.0 ? 1.0 : -1.0, y = 0.06 + 0.115 * j, a = j == 6.0 ? PI * 0.5 : PI * 0.5 - s * (0.95 - 0.06 * j), l = j == 6.0 ? 0.24 : 0.46 - 0.03 * j, t = mod(k, 2.0) * 2.0 - 1.0; vec2 d = vec2(cos(a), sin(a)), at = vec2(0.5, y) + d * l * (0.12 + 0.88 * m) + vec2(-d.y, d.x) * t * 0.05 * h1(f + 11.0) * (1.2 - m), pq = p - at; if (dot(pq, pq) > 0.0094) continue; leaf(p, at, a + t * (m > 0.98 ? 0.1 : 0.95) + 0.9 * (h1(f) - 0.5), 0.062 + 0.030 * h1(f + 9.0), 0.0145 + 0.007 * h1(f + 5.0), h1(f + 3.0)); } }
+  else if (uLayer == 1) for (int i = 0; i < 420; i++) { float f = float(i), a = f * 2.39996, r = 0.44 * sqrt(1.0 - f / 420.0) * (0.72 + 0.36 * h1(f)); vec2 at = vec2(0.5) + r * vec2(cos(a), sin(a)), pq = p - at; if (dot(pq, pq) > 0.0078 || h1(floor(at.x * 7.0) + 13.0 * floor(at.y * 7.0)) < 0.16) continue; leaf(p, at, a + 2.6 * (h1(f + 1.0) - 0.5), 0.055 + 0.028 * h1(f + 2.0), 0.013 + 0.007 * h1(f + 4.0), h1(f + 6.0) * (0.35 + 0.65 * f / 420.0)); }
   else if (uLayer == 2) { for (int i = 0; i < 26; i++) { float f = float(i), s = i % 2 == 0 ? 1.0 : -1.0, y = 0.03 + 0.034 * f, l = 0.46 * pow(1.0 - y, 0.8) * (0.8 + 0.3 * h1(f)), a = PI * 0.5 - s * (0.98 + 0.12 * h1(f + 3.0)); vec2 b = vec2(0.5, y), d = vec2(cos(a), sin(a)), q = p - b; float t = dot(q, d), n = abs(dot(q, vec2(-d.y, d.x))), saw = abs(fract(t * 46.0 + n * 24.0) - 0.5) * 2.0, w = 0.030 * smoothstep(l + 0.02, l - 0.05, t) * smoothstep(-0.01, 0.02, t); float light = h1(f + 8.0); put(vec4(vec3(0.30 + 0.22 * light + 0.16 * t / l - 0.12 * smoothstep(0.006, 0.0, n)) * vec3(0.96, 1.0, 0.98), smoothstep(E, -E, n - w) * smoothstep(0.62, 0.3, saw * smoothstep(0.004, 0.03, n)))); }
     put(vec4(WOOD, smoothstep(0.008, 0.004, line(p, vec2(0.5, 0.0), vec2(0.5, 0.93))))); }
   else if (uLayer == 3) for (int c = 0; c < 9; c++) { float g = float(c); vec2 b = c == 8 ? vec2(0.5) : vec2(0.5) + 0.27 * vec2(cos(g * 0.785 + 0.3 * h1(g)), sin(g * 0.785 + 0.3 * h1(g))), q = p - b; float a = atan(q.y, q.x), r = length(q), k = 26.0, id = floor(a / 6.28319 * k + 0.5 + g * 0.3), off = abs(a / 6.28319 * k + 0.5 + g * 0.3 - id - 0.5) / k * 6.28319 * r, l = 0.17 * (0.7 + 0.45 * h1(id + g * 31.0)); put(vec4(vec3(0.30 + 0.30 * h1(id * 3.0 + g * 7.0) + 0.6 * r) * vec3(0.97, 1.0, 0.94), smoothstep(0.0065, 0.003, off) * smoothstep(l, l - 0.02, r))); }
@@ -72,51 +72,329 @@ const FARNEAR_VS = HEAD + FRAME + COMMON + PLACE + PANEL + `void main() { gl_Pos
 void main() { vec3 p = panel(); float g = float(gl_VertexID >> 1), a = 0.4 * iForm.x, w = 0.85 * iForm.y, c = length(uSun.xz), s = max(uSun.y, 0.05), back = max(length(vec2(a * c, w * s)) - a * c, 0.0) / s; if (g > 0.5) p.xz -= uSun.xz / max(c, 0.05) * back * (mix(${LOW}, ${TOP}, g / 3.0) - 0.62) / 0.4; vec4 q = uLight * vec4(p, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`, FARCAST_FS = HEAD + SEEN + `void main() { if (both(uTrees).a < 0.42) discard; }`;
 // ---- how trees grow
 const HALF = [0.42, 0.26, 0.24, 0.32, 0.11, 0.6]; // half width of each kind, for a height of 1
-const dice = a => { const next = () => { a = a + 0x6d2b79f5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; next.in = (a, b) => a + (b - a) * next(); next.ball = () => { for (;;) { const v = [next() * 2 - 1, next() * 2 - 1, next() * 2 - 1], l = Math.hypot(...v); if (l < 1 && l > 0.05) return v.map(x => x / l); } }; return next; };
-const unit = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); }, cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], add = (a, b, k = 1) => a.map((x, i) => x + b[i] * k), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
-// one form of a kind: corners and triangles, wood first. W: half width for a height of 1, to keep lengths right while it grows; places are divided by it at the end
-function grow(kind, form) { const r = dice(kind * 100 + form + 7), W = HALF[kind], corners = [], index = [], twigs = [];
-  const corner = (at, off, n, light, u, v, k, layer) => corners.push({ at: [at[0] / W, at[1], at[2] / W], off, n, light, u, v, k, layer }) - 1;
-  // a piece of wood from a to b
-  const limb = (a, b, ra, rb, sides = 5, light = 0.7) => { const d = unit(add(b, a, -1)), x = unit(cross(Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0], d)), y = cross(d, x), first = corners.length, l = Math.hypot(...add(b, a, -1)); for (let i = 0; i <= sides; i++) { const w = i / sides * 6.28319, n = add(x.map(q => q * Math.cos(w)), y, Math.sin(w)); corner(a, n.map(q => q * ra), n, light, i / sides, 0, 0, 5); corner(b, n.map(q => q * rb), n, light, i / sides, l * 6, 0, 5); if (i) index.push(first + i * 2 - 2, first + i * 2 - 1, first + i * 2, first + i * 2, first + i * 2 - 1, first + i * 2 + 1); } };
-  // a twig: along: the way it grows, face: where it looks, out: direction for the light
-  const twig = (at, along, face, size, out, light, layer, wide = 1) => twigs.push({ at, along: unit(along), face, size, out: unit(out), light, layer, wide });
-  // a cloud of leaves around c
-  const puff = (c, rx, ry, n, size, layer, middle) => { for (let i = 0; i < n; i++) { const d = r.ball(); if (d[1] < -0.35 && r() < 0.6) d[1] = -d[1]; const s = r.in(0.72, 1.05), at = [c[0] + d[0] * rx * s, c[1] + d[1] * ry * s, c[2] + d[2] * rx * s], out = add(add(d, unit(add(at, middle, -1)), 0.8), [0, 0.25, 0]), light = clamp(0.42 + 0.34 * d[1] + 0.34 * clamp(Math.hypot(...add(at, middle, -1)) / W * 0.9)); twig(at, add(add(d, r.ball(), 0.75), [0, -0.15, 0]), r.ball(), size * r.in(0.8, 1.25), out, light, layer ?? (r() < 0.5 ? 0 : 1)); } };
-  const trunk = (h, r0, bend = 0.03) => { let p = [0, -0.03, 0]; const P = [p], n = 5; for (let i = 1; i <= n; i++) { const q = [p[0] + r.in(-bend, bend), h * i / n, p[2] + r.in(-bend, bend)]; limb(p, q, r0 * (1 - 0.75 * (i - 1) / n) * (i === 1 ? 1.5 : 1), r0 * (1 - 0.75 * i / n), 7, 0.75); P.push(p = q); } return y => { const f = clamp(y / h * n, 0, n - 0.001), i = Math.floor(f); return P[i].map((x, j) => x + (P[i + 1][j] - x) * (f - i)); }; };
-  if (kind === OAK || kind === FOREST) { const low = kind === OAK ? 0.3 : 0.4, at = trunk(0.8, kind === OAK ? 0.026 : 0.017), mid = [0, kind === OAK ? 0.62 : 0.68, 0], n = kind === OAK ? 13 : 11; for (let i = 0; i < n; i++) { const a = i * 2.39996 + r.in(-0.4, 0.4), t = (i + 0.5) / n, y = low + (0.9 - low) * t, wide = Math.sqrt(Math.max(0.05, 1 - ((y - mid[1]) / (kind === OAK ? 0.40 : 0.36)) ** 2)), R = W * 0.68 * wide * r.in(0.75, 1.1) * (i === n - 1 ? 0.1 : 1), c = [Math.cos(a) * R, y + r.in(-0.02, 0.02), Math.sin(a) * R], size = W * (kind === OAK ? 0.42 : 0.46) * r.in(0.85, 1.15); limb(at(Math.max(low * 0.7, y - 0.16)), add(c, mid, 0).map((x, j) => j === 1 ? x - 0.02 : x * 0.85), 0.010, 0.004, 4, 0.5); puff(c, size, size * 0.82, 52, 0.062, undefined, mid); } }
-  else if (kind === SPRUCE) { trunk(0.97, 0.018, 0.004); const rows = 25; for (let i = 0; i < rows; i++) { const y = 0.07 + 0.88 * i / rows, R = W * Math.pow(1 - (y - 0.05) / 0.97, 0.82) * r.in(0.86, 1.1), n = Math.max(5, Math.round(8 * R / W) + 3), a0 = r.in(0, 6.28); for (let j = 0; j < n; j++) { const a = a0 + j / n * 6.28319 + r.in(-0.15, 0.15), o = [Math.cos(a), 0, Math.sin(a)], s = [-o[2], 0, o[0]], len = R * r.in(0.8, 1.12), m = len > 0.13 ? 3 : 2; for (let k = 0; k < m; k++) { const f = (k + 0.45) / m, p = [o[0] * len * f, y - len * f * 0.30 + len * f * f * 0.12, o[2] * len * f]; twig(p, add(add(o, s, r.in(-0.6, 0.6)), [0, r.in(-0.45, -0.1), 0]), add([0, 1, 0], r.ball(), r.in(0.5, 1.6)), Math.max(0.034, len * 0.34) * r.in(0.9, 1.25), add(add(o, [0, 0.75, 0]), r.ball(), 0.25), clamp(0.28 + 0.62 * f + 0.15 * y), 2, 1.0); if (r() < 0.75) twig([o[0] * len * 0.5, y - len * 0.16, o[2] * len * 0.5], add(o, [0, -0.9, 0]), add([-o[0], 0, -o[2]], r.ball(), 0.5), Math.max(0.03, len * 0.26), add(o, [0, 0.5, 0]), 0.5, 2, 1.1); } for (let j = 0; j < 4; j++) { const a = r.in(0, 6.28), o = [Math.cos(a), 0, Math.sin(a)]; twig([o[0] * R * 0.36, y - R * 0.12, o[2] * R * 0.36], add(o, [0, r.in(-1.1, -0.5), 0]), add([-o[2], 0, o[0]], r.ball(), 0.4), Math.max(0.036, R * 0.42), add(o, [0, 0.4, 0]), 0.2, 2, 1.25); } } } for (let j = 0; j < 5; j++) twig([0, 0.965, 0], [r.in(-0.3, 0.3), 1, r.in(-0.3, 0.3)], r.ball(), 0.035, [0, 1, 0], 1, 2, 0.8); }
-  else if (kind === PINE) { const at = trunk(0.9, 0.015, 0.016), n = 9, mid = [0, 0.72, 0]; for (let i = 0; i < n; i++) { const a = i * 2.39996 + r.in(-0.5, 0.5), y = i === n - 1 ? 0.92 : r.in(0.66, 0.88), R = i === n - 1 ? 0.02 : W * r.in(0.45, 0.72), c = [Math.cos(a) * R, y, Math.sin(a) * R], size = W * r.in(0.34, 0.48); limb(at(y - 0.10), c.map((x, j) => j === 1 ? x - 0.015 : x), 0.008, 0.004, 4, 0.55); puff(c, size, size * 0.52, 62, 0.055, 3, mid); } for (let i = 0; i < 5; i++) { const a = r.in(0, 6.28), y = r.in(0.35, 0.62), l = r.in(0.04, 0.10), p = at(y); limb(p, [p[0] + Math.cos(a) * l, y + 0.01, p[2] + Math.sin(a) * l], 0.004, 0.0015, 3, 0.5); } }
-  else if (kind === CYPRESS) { trunk(0.5, 0.012, 0.003); for (let i = 0; i < 520; i++) { const y = 0.03 + 0.93 * Math.pow(r(), 0.9), a = r.in(0, 6.28), R = W * Math.pow(Math.sin(Math.PI * Math.pow(clamp(y, 0.02, 0.985), 0.62)), 0.75) * r.in(0.72, 1.0), o = [Math.cos(a), 0, Math.sin(a)]; twig([o[0] * R, y, o[2] * R], add([0, 1, 0], o, 0.22), add(o, r.ball(), 0.5), 0.045 * r.in(0.8, 1.2), add(o, [0, 0.35, 0]), clamp(0.45 + 0.4 * y + 0.2 * r()), 4, 0.8); } }
-  else { const mid = [0, 0.15, 0]; for (let i = 0; i < 9; i++) { const a = i * 2.39996, R = i ? W * r.in(0.25, 0.62) : 0, size = W * r.in(0.36, 0.5), c = [Math.cos(a) * R, r.in(0.3, 0.62) - R * 0.25, Math.sin(a) * R]; limb([0, 0, 0], c, 0.012, 0.005, 4, 0.4); puff(c, size, size * 0.85, 50, 0.13, undefined, mid); } }
-  // how much light gets to a twig: the less, the more others are above and outside of it
-  { const N = twigs.length, tx = new Float64Array(N), ty = new Float64Array(N), tz = new Float64Array(N), ox = new Float64Array(N), oy = new Float64Array(N), oz = new Float64Array(N), tw = new Float64Array(N);
+const dice = a => { const next = () => { a = a + 0x6d2b79f5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; next.in = (a, b) => a + (b - a) * next(); return next; };
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+let WOOD_MESH = null;
+function packGrid(N, tx, ty, tz, x0, y0, z0, x1, y1, z1, far, count, off, idx, cellOf) {
+  const inv = 1 / far, nx = Math.floor((x1 - x0) / far) + 2, ny = Math.floor((y1 - y0) / far) + 2, nz = Math.floor((z1 - z0) / far) + 2, tot = nx * ny * nz;
+  if (tot + 1 > count.length) { count = new Int32Array(tot + 1); off = new Int32Array(tot + 1); }
+  count.fill(0, 0, tot);
+  for (let i = 0; i < N; i++) {
+    const c = (Math.floor((tz[i] - z0) * inv) * ny + Math.floor((ty[i] - y0) * inv)) * nx + Math.floor((tx[i] - x0) * inv);
+    cellOf[i] = c; count[c]++;
+  }
+  let s = 0;
+  for (let c = 0; c < tot; c++) { off[c] = s; s += count[c]; count[c] = off[c]; }
+  off[tot] = s;
+  for (let i = 0; i < N; i++) idx[count[cellOf[i]]++] = i;
+  return { nx, ny, nz, count, off };
+}
+const FWD = [1, 0, 0, -1, 1, 0, 0, 1, 0, 1, 1, 0, -1, -1, 1, 0, -1, 1, 1, -1, 1, -1, 0, 1, 0, 0, 1, 1, 0, 1, -1, 1, 1, 0, 1, 1, 1, 1, 1];
+function calcCover(N, tx, ty, tz, ox, oy, oz, tw, x0, y0, z0, far, nx, ny, nz, off, idx, px, py, pz, pdx, pdy, pdz, ptw, pcov, cover, perm) {
+  const far2 = far * far, invF = 1 / far;
+  for (let k = 0; k < N; k++) {
+    const i = idx[k];
+    px[k] = tx[i]; py[k] = ty[i]; pz[k] = tz[i]; ptw[k] = tw[i]; pcov[k] = 0;
+    let dx = ox[i], dy = oy[i] + 0.9, dz = oz[i];
+    const dl = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    pdx[k] = dx / dl; pdy[k] = dy / dl; pdz[k] = dz / dl;
+  }
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    const c = (z * ny + y) * nx + x, s0 = off[c], e0 = off[c + 1];
+    if (s0 === e0) continue;
+    for (let i = s0; i < e0; i++) {
+      const ax = px[i], ay = py[i], az = pz[i], dxi = pdx[i], dyi = pdy[i], dzi = pdz[i], twi = ptw[i];
+      let ci = pcov[i];
+      for (let j = i + 1; j < e0; j++) {
+        const vx = px[j] - ax, vy = py[j] - ay, vz = pz[j] - az, l2 = vx * vx + vy * vy + vz * vz;
+        if (l2 > far2 || l2 < 1e-9) continue;
+        const dp1 = vx * dxi + vy * dyi + vz * dzi, dp2 = -(vx * pdx[j] + vy * pdy[j] + vz * pdz[j]);
+        if (dp1 > 0 || dp2 > 0) {
+          const l = Math.sqrt(l2), f = (1 - l * invF) / l;
+          if (dp1 > 0) ci += dp1 * f * ptw[j];
+          if (dp2 > 0) pcov[j] += dp2 * f * twi;
+        }
+      }
+      pcov[i] = ci;
+    }
+    for (let d = 0; d < 39; d += 3) {
+      const x2 = x + FWD[d], y2 = y + FWD[d + 1], z2 = z + FWD[d + 2];
+      if (x2 < 0 || x2 >= nx || y2 < 0 || y2 >= ny || z2 >= nz) continue;
+      const c2 = (z2 * ny + y2) * nx + x2, s1 = off[c2], e1 = off[c2 + 1];
+      if (s1 === e1) continue;
+      for (let i = s0; i < e0; i++) {
+        const ax = px[i], ay = py[i], az = pz[i], dxi = pdx[i], dyi = pdy[i], dzi = pdz[i], twi = ptw[i];
+        let ci = pcov[i];
+        for (let j = s1; j < e1; j++) {
+          const vx = px[j] - ax, vy = py[j] - ay, vz = pz[j] - az, l2 = vx * vx + vy * vy + vz * vz;
+          if (l2 > far2 || l2 < 1e-9) continue;
+          const dp1 = vx * dxi + vy * dyi + vz * dzi, dp2 = -(vx * pdx[j] + vy * pdy[j] + vz * pdz[j]);
+          if (dp1 > 0 || dp2 > 0) {
+            const l = Math.sqrt(l2), f = (1 - l * invF) / l;
+            if (dp1 > 0) ci += dp1 * f * ptw[j];
+            if (dp2 > 0) pcov[j] += dp2 * f * twi;
+          }
+        }
+        pcov[i] = ci;
+      }
+    }
+  }
+  for (let k = 0; k < N; k++) { cover[idx[k]] = pcov[k]; perm[k] = k; }
+}
+function calcSoft(N, tx, ty, tz, ox, oy, oz, tli, sf, nx, ny, nz, off, idx, px, py, pz, pox, poy, poz, pli, rnx, rny, rnz, rl, rsum, sx, sy, sz, sl, perm) {
+  const invSf2 = 1 / (sf * sf);
+  for (let k = 0; k < N; k++) {
+    const i = idx[k];
+    px[k] = tx[i]; py[k] = ty[i]; pz[k] = tz[i];
+    const oxi = ox[i], oyi = oy[i], ozi = oz[i], lii = tli[i];
+    pox[k] = oxi; poy[k] = oyi; poz[k] = ozi; pli[k] = lii;
+    rnx[k] = oxi; rny[k] = oyi; rnz[k] = ozi; rl[k] = lii; rsum[k] = 1;
+  }
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    const c = (z * ny + y) * nx + x, s0 = off[c], e0 = off[c + 1];
+    if (s0 === e0) continue;
+    for (let i = s0; i < e0; i++) {
+      const ax = px[i], ay = py[i], az = pz[i], oxi = pox[i], oyi = poy[i], ozi = poz[i], lii = pli[i];
+      let anx = rnx[i], any = rny[i], anz = rnz[i], al = rl[i], as = rsum[i];
+      for (let j = i + 1; j < e0; j++) {
+        const vx = px[j] - ax, vy = py[j] - ay, vz = pz[j] - az, q = (vx * vx + vy * vy + vz * vz) * invSf2;
+        if (q > 1) continue;
+        const u = 1 - q, w = u * u;
+        anx += pox[j] * w; any += poy[j] * w; anz += poz[j] * w; al += pli[j] * w; as += w;
+        rnx[j] += oxi * w; rny[j] += oyi * w; rnz[j] += ozi * w; rl[j] += lii * w; rsum[j] += w;
+      }
+      rnx[i] = anx; rny[i] = any; rnz[i] = anz; rl[i] = al; rsum[i] = as;
+    }
+    for (let d = 0; d < 39; d += 3) {
+      const x2 = x + FWD[d], y2 = y + FWD[d + 1], z2 = z + FWD[d + 2];
+      if (x2 < 0 || x2 >= nx || y2 < 0 || y2 >= ny || z2 >= nz) continue;
+      const c2 = (z2 * ny + y2) * nx + x2, s1 = off[c2], e1 = off[c2 + 1];
+      if (s1 === e1) continue;
+      for (let i = s0; i < e0; i++) {
+        const ax = px[i], ay = py[i], az = pz[i], oxi = pox[i], oyi = poy[i], ozi = poz[i], lii = pli[i];
+        let anx = rnx[i], any = rny[i], anz = rnz[i], al = rl[i], as = rsum[i];
+        for (let j = s1; j < e1; j++) {
+          const vx = px[j] - ax, vy = py[j] - ay, vz = pz[j] - az, q = (vx * vx + vy * vy + vz * vz) * invSf2;
+          if (q > 1) continue;
+          const u = 1 - q, w = u * u;
+          anx += pox[j] * w; any += poy[j] * w; anz += poz[j] * w; al += pli[j] * w; as += w;
+          rnx[j] += oxi * w; rny[j] += oyi * w; rnz[j] += ozi * w; rl[j] += lii * w; rsum[j] += w;
+        }
+        rnx[i] = anx; rny[i] = any; rnz[i] = anz; rl[i] = al; rsum[i] = as;
+      }
+    }
+  }
+  for (let k = 0; k < N; k++) {
+    const i = idx[k], anx = rnx[k], any = rny[k], anz = rnz[k], nl = Math.sqrt(anx * anx + any * any + anz * anz) || 1;
+    sx[i] = anx / nl; sy[i] = any / nl; sz[i] = anz / nl; sl[i] = rl[k] / rsum[k]; perm[k] = k;
+  }
+}
+// all 18 forms grown once into flat vertex/index buffers (same on every track and look)
+function buildWood() {
+  if (WOOD_MESH) return WOOD_MESH;
+  const B = 44; let vCap = 60000, iCap = 92000, vLen = 0, iLen = 0;
+  let data = new ArrayBuffer(vCap * B), F = new Float32Array(data), I8 = new Int8Array(data), U16 = new Uint16Array(data), tri = new Uint32Array(iCap);
+  const growV = need => { if (vLen + need <= vCap) return; while (vLen + need > vCap) vCap *= 2; const nd = new ArrayBuffer(vCap * B); new Uint8Array(nd).set(new Uint8Array(data, 0, vLen * B)); data = nd; F = new Float32Array(data); I8 = new Int8Array(data); U16 = new Uint16Array(data); };
+  const growI = need => { if (iLen + need <= iCap) return; while (iLen + need > iCap) iCap *= 2; const nt = new Uint32Array(iCap); nt.set(tri.subarray(0, iLen)); tri = nt; };
+  // reusable flat twig scratch buffers across the 18 forms
+  let tCap = 2048;
+  let tx = new Float64Array(tCap), ty = new Float64Array(tCap), tz = new Float64Array(tCap);
+  let alx = new Float64Array(tCap), aly = new Float64Array(tCap), alz = new Float64Array(tCap);
+  let fx = new Float64Array(tCap), fy = new Float64Array(tCap), fz = new Float64Array(tCap);
+  let ox = new Float64Array(tCap), oy = new Float64Array(tCap), oz = new Float64Array(tCap);
+  let tsz = new Float64Array(tCap), twide = new Float64Array(tCap), tli = new Float64Array(tCap), tw = new Float64Array(tCap);
+  let sx = new Float64Array(tCap), sy = new Float64Array(tCap), sz = new Float64Array(tCap), sl = new Float64Array(tCap);
+  let cover = new Float64Array(tCap), tlay = new Uint8Array(tCap), cellOf = new Int32Array(tCap), gIdx = new Int32Array(tCap), perm = new Int32Array(tCap);
+  let px = new Float64Array(tCap), py = new Float64Array(tCap), pz = new Float64Array(tCap), pdx = new Float64Array(tCap), pdy = new Float64Array(tCap), pdz = new Float64Array(tCap), ptw = new Float64Array(tCap), pcov = new Float64Array(tCap);
+  let rnx = new Float64Array(tCap), rny = new Float64Array(tCap), rnz = new Float64Array(tCap), rl = new Float64Array(tCap), rsum = new Float64Array(tCap);
+  let gCnt = new Int32Array(4097), gOff = new Int32Array(4097);
+  const ensureT = n => {
+    if (n <= tCap) return;
+    tCap *= 2;
+    const growF = a => { const b = new Float64Array(tCap); b.set(a); return b; };
+    tx = growF(tx); ty = growF(ty); tz = growF(tz); alx = growF(alx); aly = growF(aly); alz = growF(alz);
+    fx = growF(fx); fy = growF(fy); fz = growF(fz); ox = growF(ox); oy = growF(oy); oz = growF(oz);
+    tsz = growF(tsz); twide = growF(twide); tli = growF(tli); tw = growF(tw);
+    sx = growF(sx); sy = growF(sy); sz = growF(sz); sl = growF(sl); cover = growF(cover);
+    px = new Float64Array(tCap); py = new Float64Array(tCap); pz = new Float64Array(tCap); pdx = new Float64Array(tCap); pdy = new Float64Array(tCap); pdz = new Float64Array(tCap); ptw = new Float64Array(tCap); pcov = new Float64Array(tCap);
+    rnx = new Float64Array(tCap); rny = new Float64Array(tCap); rnz = new Float64Array(tCap); rl = new Float64Array(tCap); rsum = new Float64Array(tCap);
+    const nl = new Uint8Array(tCap); nl.set(tlay); tlay = nl;
+    cellOf = new Int32Array(tCap); gIdx = new Int32Array(tCap); perm = new Int32Array(tCap);
+  };
+  const Px = new Float64Array(6), Py = new Float64Array(6), Pz = new Float64Array(6);
+  const forms = [];
+  for (let kind = 0; kind < KINDS; kind++) for (let form = 0; form < FORMS; form++) {
+    const r = dice(kind * 100 + form + 7), W = HALF[kind], invW = 1 / W;
+    const firstI = iLen; let N = 0, r1 = 0, rS = 0, t1 = 0, tS = 0;
+    let bx = 0, by = 0, bz = 0;
+    const ball = () => { for (;;) { const x = r() * 2 - 1, y = r() * 2 - 1, z = r() * 2 - 1, l = Math.sqrt(x * x + y * y + z * z); if (l < 1 && l > 0.05) { bx = x / l; by = y / l; bz = z / l; return; } } };
+    const putV = (ax, ay, az, ofx, ofy, ofz, nx, ny, nz, light, u, v, k, layer, snx, sny, snz, slt) => {
+      const vi = vLen++, f = vi * 11, b = vi * 44, u16 = vi * 22;
+      F[f] = ax * invW; F[f + 1] = ay; F[f + 2] = az * invW; F[f + 3] = ofx; F[f + 4] = ofy; F[f + 5] = ofz;
+      I8[b + 24] = Math.round(nx * 127); I8[b + 25] = Math.round(ny * 127); I8[b + 26] = Math.round(nz * 127); I8[b + 27] = Math.round(clamp(light) * 127);
+      F[f + 7] = u; F[f + 8] = v; U16[u16 + 18] = k; U16[u16 + 19] = layer;
+      I8[b + 40] = Math.round(snx * 127); I8[b + 41] = Math.round(sny * 127); I8[b + 42] = Math.round(snz * 127); I8[b + 43] = Math.round(slt * 127);
+    };
+    const limb = (ax, ay, az, px, py, pz, ra, rb, sides = 5, light = 0.7) => {
+      growV((sides + 1) * 2); growI(sides * 6);
+      const dx0 = px - ax, dy0 = py - ay, dz0 = pz - az, l = Math.sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0), il = l || 1;
+      const dx = dx0 / il, dy = dy0 / il, dz = dz0 / il;
+      let xx, xy, xz;
+      if (Math.abs(dy) > 0.9) { xx = 0; xy = 0 - dz; xz = dy; } else { xx = dz; xy = 0; xz = 0 - dx; }
+      const xl = Math.sqrt(xx * xx + xy * xy + xz * xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+      const yx = dy * xz - dz * xy, yy = dz * xx - dx * xz, yz = dx * xy - dy * xx;
+      const first = vLen, cl = clamp(light);
+      for (let i = 0; i <= sides; i++) {
+        const w = i / sides * 6.28319, cw = Math.cos(w), sw = Math.sin(w);
+        const nx = xx * cw + yx * sw, ny = xy * cw + yy * sw, nz = xz * cw + yz * sw;
+        const oaX = nx * ra, oaY = ny * ra, oaZ = nz * ra, obX = nx * rb, obY = ny * rb, obZ = nz * rb;
+        putV(ax, ay, az, oaX, oaY, oaZ, nx, ny, nz, light, i / sides, 0, 0, 5, nx, ny, nz, cl);
+        putV(px, py, pz, obX, obY, obZ, nx, ny, nz, light, i / sides, l * 6, 0, 5, nx, ny, nz, cl);
+        const ra1 = Math.hypot(ax + oaX, az + oaZ), rb1 = Math.hypot(px + obX, pz + obZ);
+        if (ra1 > r1) r1 = ra1; if (rb1 > r1) r1 = rb1; if (ra1 > rS) rS = ra1; if (rb1 > rS) rS = rb1;
+        const ta1 = ay + oaY, tb1 = py + obY;
+        if (ta1 > t1) t1 = ta1; if (tb1 > t1) t1 = tb1; if (ta1 > tS) tS = ta1; if (tb1 > tS) tS = tb1;
+        if (i) { const k = first + i * 2; tri[iLen++] = k - 2; tri[iLen++] = k - 1; tri[iLen++] = k; tri[iLen++] = k; tri[iLen++] = k - 1; tri[iLen++] = k + 1; }
+      }
+    };
+    const twig = (ax, ay, az, lx, ly, lz, ffx, ffy, ffz, size, oox, ooy, ooz, light, layer, wide = 1) => {
+      ensureT(N + 1);
+      const ll = Math.sqrt(lx * lx + ly * ly + lz * lz) || 1, ol = Math.sqrt(oox * oox + ooy * ooy + ooz * ooz) || 1;
+      tx[N] = ax; ty[N] = ay; tz[N] = az;
+      alx[N] = lx / ll; aly[N] = ly / ll; alz[N] = lz / ll;
+      fx[N] = ffx; fy[N] = ffy; fz[N] = ffz;
+      ox[N] = oox / ol; oy[N] = ooy / ol; oz[N] = ooz / ol;
+      tsz[N] = size; twide[N] = wide; tli[N] = light; tlay[N] = layer; N++;
+    };
+    const puff = (cx, cy, cz, rx, ry, n, size, layer, my) => {
+      for (let i = 0; i < n; i++) {
+        ball(); let dx = bx, dy = by, dz = bz;
+        if (dy < -0.35 && r() < 0.6) dy = -dy;
+        const s = r.in(0.72, 1.05), ax = cx + dx * rx * s, ay = cy + dy * ry * s, az = cz + dz * rx * s;
+        const myy = ay - my, ml = Math.sqrt(ax * ax + myy * myy + az * az), iml = ml || 1;
+        const oox = dx + ax / iml * 0.8, ooy = dy + myy / iml * 0.8 + 0.25, ooz = dz + az / iml * 0.8;
+        const light = clamp(0.42 + 0.34 * dy + 0.34 * clamp(ml / W * 0.9));
+        ball(); const lx = dx + bx * 0.75, ly = dy + by * 0.75 - 0.15, lz = dz + bz * 0.75;
+        ball(); const ffx = bx, ffy = by, ffz = bz;
+        const sz = size * r.in(0.8, 1.25), lay = layer ?? (r() < 0.5 ? 0 : 1);
+        twig(ax, ay, az, lx, ly, lz, ffx, ffy, ffz, sz, oox, ooy, ooz, light, lay);
+      }
+    };
+    const trunk = (h, r0, bend = 0.03) => {
+      Px[0] = 0; Py[0] = -0.03; Pz[0] = 0; const n = 5;
+      for (let i = 1; i <= n; i++) {
+        const px = Px[i - 1], py = Py[i - 1], pz = Pz[i - 1];
+        const qx = px + r.in(-bend, bend), qy = h * i / n, qz = pz + r.in(-bend, bend);
+        limb(px, py, pz, qx, qy, qz, r0 * (1 - 0.75 * (i - 1) / n) * (i === 1 ? 1.5 : 1), r0 * (1 - 0.75 * i / n), 7, 0.75);
+        Px[i] = qx; Py[i] = qy; Pz[i] = qz;
+      }
+      return h;
+    };
+    let trH = 0;
+    const trAt = (y, out) => { const f = clamp(y / trH * 5, 0, 4.999), i = Math.floor(f), g = f - i; out[0] = Px[i] + (Px[i + 1] - Px[i]) * g; out[1] = Py[i] + (Py[i + 1] - Py[i]) * g; out[2] = Pz[i] + (Pz[i + 1] - Pz[i]) * g; };
+    const pt = [0, 0, 0];
+    if (kind === OAK || kind === FOREST) {
+      const low = kind === OAK ? 0.3 : 0.4, my = kind === OAK ? 0.62 : 0.68, n = kind === OAK ? 13 : 11, span = kind === OAK ? 0.40 : 0.36, sf = kind === OAK ? 0.42 : 0.46;
+      trH = trunk(0.8, kind === OAK ? 0.026 : 0.017);
+      for (let i = 0; i < n; i++) {
+        const a = i * 2.39996 + r.in(-0.4, 0.4), t = (i + 0.5) / n, y = low + (0.9 - low) * t, wide = Math.sqrt(Math.max(0.05, 1 - ((y - my) / span) ** 2)), R = W * 0.68 * wide * r.in(0.75, 1.1) * (i === n - 1 ? 0.1 : 1);
+        const cx = Math.cos(a) * R, cy = y + r.in(-0.02, 0.02), cz = Math.sin(a) * R, size = W * sf * r.in(0.85, 1.15);
+        trAt(Math.max(low * 0.7, y - 0.16), pt); limb(pt[0], pt[1], pt[2], cx * 0.85, cy - 0.02, cz * 0.85, 0.010, 0.004, 4, 0.5);
+        puff(cx, cy, cz, size, size * 0.82, 52, 0.062, undefined, my);
+      }
+    } else if (kind === SPRUCE) {
+      trunk(0.97, 0.018, 0.004); const rows = 25;
+      for (let i = 0; i < rows; i++) {
+        const y = 0.07 + 0.88 * i / rows, R = W * Math.pow(1 - (y - 0.05) / 0.97, 0.82) * r.in(0.86, 1.1), n = Math.max(5, Math.round(8 * R / W) + 3), a0 = r.in(0, 6.28);
+        for (let j = 0; j < n; j++) {
+          const a = a0 + j / n * 6.28319 + r.in(-0.15, 0.15), ox0 = Math.cos(a), oz0 = Math.sin(a), sx0 = -oz0, sz0 = ox0, len = R * r.in(0.8, 1.12), m = len > 0.13 ? 3 : 2;
+          for (let k = 0; k < m; k++) {
+            const f = (k + 0.45) / m, px = ox0 * len * f, py = y - len * f * 0.30 + len * f * f * 0.12, pz = oz0 * len * f;
+            const rs = r.in(-0.6, 0.6), ry = r.in(-0.45, -0.1);
+            ball(); const f1x = bx, f1y = by, f1z = bz, fr = r.in(0.5, 1.6), sz = Math.max(0.034, len * 0.34) * r.in(0.9, 1.25);
+            ball();
+            twig(px, py, pz, ox0 + sx0 * rs, ry, oz0 + sz0 * rs, f1x * fr, 1 + f1y * fr, f1z * fr, sz, ox0 + bx * 0.25, 0.75 + by * 0.25, oz0 + bz * 0.25, clamp(0.28 + 0.62 * f + 0.15 * y), 2, 1.0);
+            if (r() < 0.75) { ball(); twig(ox0 * len * 0.5, y - len * 0.16, oz0 * len * 0.5, ox0, -0.9, oz0, -ox0 + bx * 0.5, by * 0.5, -oz0 + bz * 0.5, Math.max(0.03, len * 0.26), ox0, 0.5, oz0, 0.5, 2, 1.1); }
+          }
+          for (let j2 = 0; j2 < 4; j2++) {
+            const a2 = r.in(0, 6.28), o2x = Math.cos(a2), o2z = Math.sin(a2), ry2 = r.in(-1.1, -0.5);
+            ball(); twig(o2x * R * 0.36, y - R * 0.12, o2z * R * 0.36, o2x, ry2, o2z, -o2z + bx * 0.4, by * 0.4, o2x + bz * 0.4, Math.max(0.036, R * 0.42), o2x, 0.4, o2z, 0.2, 2, 1.25);
+          }
+        }
+      }
+      for (let j = 0; j < 5; j++) { const lx = r.in(-0.3, 0.3), lz = r.in(-0.3, 0.3); ball(); twig(0, 0.965, 0, lx, 1, lz, bx, by, bz, 0.035, 0, 1, 0, 1, 2, 0.8); }
+    } else if (kind === PINE) {
+      trH = trunk(0.9, 0.015, 0.016); const n = 9, my = 0.72;
+      for (let i = 0; i < n; i++) {
+        const a = i * 2.39996 + r.in(-0.5, 0.5), y = i === n - 1 ? 0.92 : r.in(0.66, 0.88), R = i === n - 1 ? 0.02 : W * r.in(0.45, 0.72);
+        const cx = Math.cos(a) * R, cz = Math.sin(a) * R, size = W * r.in(0.34, 0.48);
+        trAt(y - 0.10, pt); limb(pt[0], pt[1], pt[2], cx, y - 0.015, cz, 0.008, 0.004, 4, 0.55);
+        puff(cx, y, cz, size, size * 0.52, 62, 0.055, 3, my);
+      }
+      for (let i = 0; i < 5; i++) { const a = r.in(0, 6.28), y = r.in(0.35, 0.62), l = r.in(0.04, 0.10); trAt(y, pt); limb(pt[0], pt[1], pt[2], pt[0] + Math.cos(a) * l, y + 0.01, pt[2] + Math.sin(a) * l, 0.004, 0.0015, 3, 0.5); }
+    } else if (kind === CYPRESS) {
+      trunk(0.5, 0.012, 0.003);
+      for (let i = 0; i < 520; i++) {
+        const y = 0.03 + 0.93 * Math.pow(r(), 0.9), a = r.in(0, 6.28), R = W * Math.pow(Math.sin(Math.PI * Math.pow(clamp(y, 0.02, 0.985), 0.62)), 0.75) * r.in(0.72, 1.0), ox0 = Math.cos(a), oz0 = Math.sin(a);
+        ball(); const ffx = ox0 + bx * 0.5, ffy = by * 0.5, ffz = oz0 + bz * 0.5, sz = 0.045 * r.in(0.8, 1.2), li = clamp(0.45 + 0.4 * y + 0.2 * r());
+        twig(ox0 * R, y, oz0 * R, ox0 * 0.22, 1, oz0 * 0.22, ffx, ffy, ffz, sz, ox0, 0.35, oz0, li, 4, 0.8);
+      }
+    } else {
+      const my = 0.15;
+      for (let i = 0; i < 9; i++) {
+        const a = i * 2.39996, R = i ? W * r.in(0.25, 0.62) : 0, size = W * r.in(0.36, 0.5), cx = Math.cos(a) * R, cy = r.in(0.3, 0.62) - R * 0.25, cz = Math.sin(a) * R;
+        limb(0, 0, 0, cx, cy, cz, 0.012, 0.005, 4, 0.4); puff(cx, cy, cz, size, size * 0.85, 50, 0.13, undefined, my);
+      }
+    }
+    // how much light gets to a twig: the less, the more others are above and outside of it
     let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
-    for (let i = 0; i < N; i++) { const t = twigs[i], a = t.at, o = t.out; tx[i] = a[0]; ty[i] = a[1]; tz[i] = a[2]; ox[i] = o[0]; oy[i] = o[1]; oz[i] = o[2]; const s = t.size / 0.05; tw[i] = s * s; if (a[0] < x0) x0 = a[0]; if (a[0] > x1) x1 = a[0]; if (a[1] < y0) y0 = a[1]; if (a[1] > y1) y1 = a[1]; if (a[2] < z0) z0 = a[2]; if (a[2] > z1) z1 = a[2]; }
-    const grid = far => { const nx = Math.floor((x1 - x0) / far) + 2, ny = Math.floor((y1 - y0) / far) + 2, nz = Math.floor((z1 - z0) / far) + 2, head = new Int32Array(nx * ny * nz).fill(-1), next = new Int32Array(N); for (let i = 0; i < N; i++) { const c = (Math.floor((tz[i] - z0) / far) * ny + Math.floor((ty[i] - y0) / far)) * nx + Math.floor((tx[i] - x0) / far); next[i] = head[c]; head[c] = i; } return { nx, ny, nz, head, next }; };
-    const far = kind === BUSH ? 0.3 : kind === SPRUCE ? 0.11 : 0.17, far2 = far * far, invF = 1 / far, G = grid(far), cover = new Float64Array(N);
-    for (let i = 0; i < N; i++) { const ax = tx[i], ay = ty[i], az = tz[i]; let dx = ox[i], dy = oy[i] + 0.9, dz = oz[i]; const dl = Math.hypot(dx, dy, dz) || 1; dx /= dl; dy /= dl; dz /= dl; const cx = Math.floor((ax - x0) / far), cy = Math.floor((ay - y0) / far), cz = Math.floor((az - z0) / far), ix0 = Math.max(0, cx - 1), ix1 = Math.min(G.nx - 1, cx + 1), iy0 = Math.max(0, cy - 1), iy1 = Math.min(G.ny - 1, cy + 1), iz0 = Math.max(0, cz - 1), iz1 = Math.min(G.nz - 1, cz + 1);
-      let c = 0; for (let z = iz0; z <= iz1; z++) for (let y = iy0; y <= iy1; y++) for (let x = ix0; x <= ix1; x++) for (let j = G.head[(z * G.ny + y) * G.nx + x]; j >= 0; j = G.next[j]) { const vx = tx[j] - ax, vy = ty[j] - ay, vz = tz[j] - az, l2 = vx * vx + vy * vy + vz * vz; if (l2 > far2 || l2 < 1e-9) continue; const l = Math.sqrt(l2), dp = vx * dx + vy * dy + vz * dz; if (dp > 0) c += (dp / l) * (1 - l * invF) * tw[j]; } cover[i] = c; }
-    const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => cover[a] - cover[b]), li = new Float64Array(N);
-    for (let k = 0; k < N; k++) { const i = order[k]; twigs[i].light = li[i] = clamp(0.10 + 0.72 * (1 - k / N) ** 1.15 + 0.28 * twigs[i].light); }
+    for (let i = 0; i < N; i++) { const ax = tx[i], ay = ty[i], az = tz[i], s = tsz[i] / 0.05; tw[i] = s * s; if (ax < x0) x0 = ax; if (ax > x1) x1 = ax; if (ay < y0) y0 = ay; if (ay > y1) y1 = ay; if (az < z0) z0 = az; if (az > z1) z1 = az; }
+    const far = kind === BUSH ? 0.3 : kind === SPRUCE ? 0.11 : 0.17;
+    const G = packGrid(N, tx, ty, tz, x0, y0, z0, x1, y1, z1, far, gCnt, gOff, gIdx, cellOf); gCnt = G.count; gOff = G.off;
+    calcCover(N, tx, ty, tz, ox, oy, oz, tw, x0, y0, z0, far, G.nx, G.ny, G.nz, gOff, gIdx, px, py, pz, pdx, pdy, pdz, ptw, pcov, cover, perm);
+    const order = perm.subarray(0, N); order.sort((a, b) => cover[a] - cover[b]);
+    for (let k = 0; k < N; k++) { const i = order[k]; tli[i] = clamp(0.10 + 0.72 * (1 - k / N) ** 1.15 + 0.28 * tli[i]); }
     // light and direction on average over what grows around a twig
-    const sf = 2 * (0.1 * W / 0.42 + 0.05), sf2 = sf * sf, H = grid(sf);
-    for (let i = 0; i < N; i++) { const ax = tx[i], ay = ty[i], az = tz[i], cx = Math.floor((ax - x0) / sf), cy = Math.floor((ay - y0) / sf), cz = Math.floor((az - z0) / sf), ix0 = Math.max(0, cx - 1), ix1 = Math.min(H.nx - 1, cx + 1), iy0 = Math.max(0, cy - 1), iy1 = Math.min(H.ny - 1, cy + 1), iz0 = Math.max(0, cz - 1), iz1 = Math.min(H.nz - 1, cz + 1);
-      let nx = 0, ny = 0, nz = 0, l = 0, sum = 0; for (let z = iz0; z <= iz1; z++) for (let y = iy0; y <= iy1; y++) for (let x = ix0; x <= ix1; x++) for (let j = H.head[(z * H.ny + y) * H.nx + x]; j >= 0; j = H.next[j]) { const vx = tx[j] - ax, vy = ty[j] - ay, vz = tz[j] - az, q = (vx * vx + vy * vy + vz * vz) / sf2; if (q > 1) continue; const w = (1 - q) * (1 - q); nx += ox[j] * w; ny += oy[j] * w; nz += oz[j] * w; l += li[j] * w; sum += w; } const nl = Math.hypot(nx, ny, nz) || 1; twigs[i].soft = [nx / nl, ny / nl, nz / nl, l / sum]; } }
-  // twigs in random order, each a square
-  const wood = index.length; for (let i = twigs.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [twigs[i], twigs[j]] = [twigs[j], twigs[i]]; }
-  twigs.forEach((t, i) => { const x = unit(cross(t.along, t.face)), first = corners.length; for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const off = add(x.map(q => q * (u * 2 - 1) * t.size * t.wide), t.along, (v * 2 - 1) * t.size), n = unit(add(t.out, off, 0.35 / t.size)); corners[corner(t.at, off, n, t.light, u, v, i + 1, t.layer)].soft = t.soft; } index.push(first, first + 1, first + 2, first + 2, first + 1, first + 3); });
-  const left = twigs.length * Math.min(1, (NEAR / ((SWAP[0] + SWAP[1]) / 2)) ** 1.25), size = (twigs.length / left) ** 0.44; // (where the picture takes over)
-  // how far the tree reaches to the sides and up when its twigs are s times as large
-  const reach = s => corners.reduce((m, c) => c.k > left * 1.04 ? m : Math.max(m, Math.hypot(c.at[0] * W + c.off[0] * (c.k ? s : 1), c.at[2] * W + c.off[2] * (c.k ? s : 1))), 0), top = s => corners.reduce((m, c) => c.k > left * 1.04 ? m : Math.max(m, c.at[1] + c.off[1] * (c.k ? s : 1)), 0);
-  return { corners, index, wood, twigs: twigs.length, left, size, W, reach: reach(size) * 1.02, small: [top(1) / top(size), reach(1) / reach(size)] }; }
+    const sf = 2 * (0.1 * W / 0.42 + 0.05);
+    const H = packGrid(N, tx, ty, tz, x0, y0, z0, x1, y1, z1, sf, gCnt, gOff, gIdx, cellOf); gCnt = H.count; gOff = H.off;
+    calcSoft(N, tx, ty, tz, ox, oy, oz, tli, sf, H.nx, H.ny, H.nz, gOff, gIdx, px, py, pz, pdx, pdy, pdz, ptw, rnx, rny, rnz, rl, rsum, sx, sy, sz, sl, perm);
+    // twigs in random order, each a square
+    const wood = iLen - firstI;
+    for (let i = N - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)), tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp; }
+    const left = N * Math.min(1, (NEAR / ((SWAP[0] + SWAP[1]) / 2)) ** 1.25), size = (N / left) ** 0.44, cutK = left * 1.04;
+    growV(N * 4); growI(N * 6);
+    for (let i = 0; i < N; i++) {
+      const p = perm[i], ax = tx[p], ay = ty[p], az = tz[p], lx = alx[p], ly = aly[p], lz = alz[p];
+      const ffx = fx[p], ffy = fy[p], ffz = fz[p], oox = ox[p], ooy = oy[p], ooz = oz[p];
+      const tSize = tsz[p], tW = tSize * twide[p], li = tli[p], lay = tlay[p], snx = sx[p], sny = sy[p], snz = sz[p], slt = sl[p];
+      const cxx = ly * ffz - lz * ffy, cxy = lz * ffx - lx * ffz, cxz = lx * ffy - ly * ffx, cl = Math.sqrt(cxx * cxx + cxy * cxy + cxz * cxz) || 1;
+      const xx = cxx / cl, xy = cxy / cl, xz = cxz / cl, invT = 0.35 / tSize, first = vLen, k1 = i + 1, keep = k1 <= cutK;
+      for (let c = 0; c < 4; c++) {
+        const u = c & 1, v = c >> 1, su = (u * 2 - 1) * tW, sv = (v * 2 - 1) * tSize;
+        const ofx = xx * su + lx * sv, ofy = xy * su + ly * sv, ofz = xz * su + lz * sv;
+        const nx0 = oox + ofx * invT, ny0 = ooy + ofy * invT, nz0 = ooz + ofz * invT, nl = Math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0) || 1;
+        putV(ax, ay, az, ofx, ofy, ofz, nx0 / nl, ny0 / nl, nz0 / nl, li, u, v, k1, lay, snx, sny, snz, slt);
+        if (keep) {
+          const rx1 = Math.hypot((ax / W) * W + ofx, (az / W) * W + ofz), rxS = Math.hypot((ax / W) * W + ofx * size, (az / W) * W + ofz * size);
+          if (rx1 > r1) r1 = rx1; if (rxS > rS) rS = rxS;
+          const ty1 = ay + ofy, tyS = ay + ofy * size;
+          if (ty1 > t1) t1 = ty1; if (tyS > tS) tS = tyS;
+        }
+      }
+      tri[iLen++] = first; tri[iLen++] = first + 1; tri[iLen++] = first + 2; tri[iLen++] = first + 2; tri[iLen++] = first + 1; tri[iLen++] = first + 3;
+    }
+    const reach = rS * 1.02, small = [t1 / tS, r1 / rS];
+    forms.push({ idx: forms.length, kind, first: firstI, wood, twigs: N, left, size, invSize1: 1 / (size - 1), count: iLen - firstI, W, reach, rw: reach / W, small, s0: small[0], s1: small[1] });
+  }
+  return WOOD_MESH = { data: data.slice(0, vLen * B), tri: tri.slice(0, iLen), forms };
+}
 export class Wood {
   constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 });
-    // the forms, all in one buffer
-    this.forms = []; const all = [], tri = []; for (let k = 0; k < KINDS; k++) for (let j = 0; j < FORMS; j++) { const g = grow(k, j), base = all.length; for (const c of g.corners) all.push(c); this.forms.push({ idx: this.forms.length, kind: k, first: tri.length, wood: g.wood, twigs: g.twigs, left: g.left, size: g.size, invSize1: 1 / (g.size - 1), count: g.index.length, W: g.W, reach: g.reach, rw: g.reach / g.W, small: g.small, s0: g.small[0], s1: g.small[1] }); for (const i of g.index) tri.push(base + i); }
+    // the forms, all in one buffer (grown once per worker)
+    const { data, tri, forms } = buildWood(), B = 44;
+    this.forms = forms.map(f => ({ ...f }));
     this.groups = []; for (let f = 0; f < this.forms.length; f++) for (let l = 0; l < 10; l++) this.groups.push({ form: this.forms[f], level: l, n: 0, most: 0, at: 0, a: new Float32Array(64) }); this._near = []; this.active = [];
-    const B = 44, data = new ArrayBuffer(all.length * B), F = new Float32Array(data), I8 = new Int8Array(data), U8 = new Uint8Array(data), U16 = new Uint16Array(data); all.forEach((c, i) => { const o = i * B; F.set([...c.at, ...c.off], o / 4); I8.set(c.n.map(x => Math.round(x * 127)), o + 24); U8[o + 27] = 0; I8[o + 27] = Math.round(clamp(c.light) * 127); F.set([c.u, c.v], o / 4 + 7); U16.set([c.k, c.layer], o / 2 + 18); I8.set((c.soft ?? [...c.n, clamp(c.light)]).map(x => Math.round(x * 127)), o + 40); });
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(tri), gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, 64, gl.STREAM_DRAW); for (const k of [5, 6]) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, 0); gl.bindVertexArray(null); this.room = 0; this.trees = [];
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, 64, gl.STREAM_DRAW); for (const k of [5, 6]) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, 0); gl.bindVertexArray(null); this.room = 0; this.trees = [];
     this.farAt = gl.createBuffer(); this.farVao = gl.createVertexArray(); gl.bindVertexArray(this.farVao); gl.bindBuffer(gl.ARRAY_BUFFER, this.farAt); for (const k of [0, 1]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); }
   bake() { const { s } = this, { gl } = s, T = gl.TEXTURE_2D_ARRAY, p = this.leafP, f = gl.createFramebuffer();
     // the twigs
@@ -125,18 +403,19 @@ export class Wood {
     const rf = gl.createFramebuffer(), rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 2560, 768); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, rf); gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f);
     for (let k = 0; k < 5; k++) for (let l = 0; l < 7; l++) { const n = 512 >> l, ox = k * 512 + (l ? 512 - (n << 1) : 0), oy = l ? 512 : 0; gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, l, k); gl.blitFramebuffer(0, 0, n, n, ox, oy, ox + n, oy + n, gl.COLOR_BUFFER_BIT, gl.NEAREST); }
     const all = new Uint8Array(2560 * 768 * 4); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rf); gl.readPixels(0, 0, 2560, 768, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.deleteFramebuffer(rf); gl.deleteRenderbuffer(rb);
-    const count = new Uint32Array(256);
+    const count = new Uint32Array(256), dBuf = new ArrayBuffer(256 * 256 * 4);
     for (let k = 0; k < 5; k++) {
       let full = 0; for (let y = 0; y < 512; y++) for (let i = (y * 2560 + k * 512) * 4 + 3, e = i + 2048; i < e; i += 4) if (all[i] >= 113) full++;
       full /= 512 * 512;
       for (let l = 1; l < 7; l++) {
-        const n = 512 >> l, ox = k * 512 + 512 - (n << 1), d = new Uint8Array(n * n * 4); count.fill(0);
-        for (let y = 0; y < n; y++) { const s0 = ((512 + y) * 2560 + ox) * 4, d0 = y * n * 4; d.set(all.subarray(s0, s0 + n * 4), d0); for (let i = d0 + 3, e = d0 + n * 4; i < e; i += 4) count[d[i]]++; }
+        const n = 512 >> l, ox = k * 512 + 512 - (n << 1), bytes = n * n * 4, d = new Uint8Array(dBuf, 0, bytes), row = n * 4; count.fill(0);
+        for (let y = 0; y < n; y++) { const s0 = ((512 + y) * 2560 + ox) * 4, d0 = y * row; for (let i = 0; i < row; i++) d[d0 + i] = all[s0 + i]; for (let i = d0 + 3, e = d0 + row; i < e; i += 4) count[d[i]]++; }
         let t = 256, sum = 0; while (t > 1 && sum < full * n * n) sum += count[--t]; const more = clamp(112 / t, 1, 6);
-        for (let i = 3; i < d.length; i += 4) d[i] = Math.min(255, d[i] * more);
+        for (let i = 3; i < bytes; i += 4) d[i] = Math.min(255, d[i] * more);
         gl.texSubImage3D(T, l, 0, 0, k, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
       }
     }
+    all.buffer.transfer?.(0); dBuf.transfer?.(0);
     gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.leafP = null; }
   // takes the pictures of only the forms planted on the current track, at twice the size
   portraits(used) { const key = used.join(','); if (this.bakedKey === key) return; this.bakedKey = key; const { s } = this, { gl } = s, w = 1024, h = 256, T = gl.TEXTURE_2D_ARRAY;
