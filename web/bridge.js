@@ -915,8 +915,8 @@ export class Bridge {
         e.u8[HEAP + (m.cp + (ev.other < 0 ? 0x420 : 0x421) & 0xffffff)] = 1;
         const prev = e.rf(m.cp + 0x424);
         if (ev.push > prev) e.f32[HEAP + (m.cp + 0x424 & 0xffffff) >> 2] = ev.push;
-        // Directional bodywork damage bits at carPtr+0x1f4 (fn_8c052484: 2 front, 8 rear, 4 left, 16 right; skip cones other === -3)
-        if (ev.other !== -3 && (ev.speed > 4.0 || ev.push > 2000)) {
+        // Directional bodywork damage bits at carPtr+0x1f4 (fn_8c052484: 2 front, 8 rear, 4 left, 16 right; skip cones other === -3 and bananas)
+        if (!this.ini.bananas && ev.other !== -3 && (ev.speed > 4.0 || ev.push > 2000)) {
           const c = sim.cars[m.slot], dx = ev.ax - c.pos[0], dy = ev.ay - c.pos[1], dz = ev.az - c.pos[2];
           const qw = c.q[0], qx = c.q[1], qy = c.q[2], qz = c.q[3];
           const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy + qw * qz), r02 = 2 * (qx * qz - qw * qy);
@@ -929,8 +929,8 @@ export class Bridge {
           else if (ly < e.rf(m.pd + 0x3c4) * 0.75) dmg |= 16;
           if (dmg) e.w32(m.carPtr + 0x1f4, e.r32(m.carPtr + 0x1f4) | dmg);
         }
-        // Crash audio for player or any opponent within 70 m (fn_8c052400)
-        if (ev.other !== -3 && ev.speed > 2.5) {
+        // Crash audio for player or any opponent within 70 m (fn_8c052400; bananas: only hard hits, lighter thump)
+        if (ev.other !== -3 && ev.speed > (this.ini.bananas ? 14.0 : 2.5)) {
           const c = sim.cars[m.slot];
           const near = m.isPlayer || (pCar && Math.hypot(c.pos[0] - pCar.pos[0], c.pos[1] - pCar.pos[1]) < 70);
           if (near && (!bestSound || (m.isPlayer && !bestSound.isPlayer) || ev.speed > bestSound.speed)) {
@@ -940,7 +940,8 @@ export class Bridge {
       }
       if (bestSound) {
         const m = meta[bestSound.slot], om = bestSound.other >= 0 ? meta[bestSound.other] : null;
-        callCrashSound(e, m.carPtr, om?.carPtr ?? 0, Math.min(20000, bestSound.push || bestSound.speed * 1000), 0.5);
+        const push = this.ini.bananas ? Math.min(4500, (bestSound.push || bestSound.speed * 1000) * 0.25) : Math.min(20000, bestSound.push || bestSound.speed * 1000);
+        callCrashSound(e, m.carPtr, om?.carPtr ?? 0, push, 0.5);
       }
       pendingEvents.length = 0;
     }

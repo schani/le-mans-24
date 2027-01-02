@@ -1,7 +1,11 @@
 // Rigid-body contacts: track walls (Faces + Edges), car-car OBBs (SAT + clipped manifold),
 // and underbody skid points, solved with Erin Catto Sequential Impulses + Split Impulse.
 // Stateless per substep (100% snapshot-safe for sim_world save/restore) and energy non-creating.
-#include "tyre.h"
+#include "fun.h"
+
+extern FunState &fun_state(int slot) __attribute__((weak));
+extern SimFun &fun_out(int slot) __attribute__((weak));
+extern CarState &fun_car(int slot) __attribute__((weak));
 
 namespace {
 
@@ -40,14 +44,15 @@ static inline void make_basis(V3 n, V3 &t1, V3 &t2) {
 }
 
 static inline f64 eff_mass(const SimBody &a, const M3 &ma, V3 ra,
-                           const SimBody *b, const M3 *mb, V3 rb, V3 dir) {
+                           const SimBody *b, const M3 *mb, V3 rb, V3 dir,
+                           V3 inv_ia, V3 inv_ib) {
   f64 k = a.inv_mass;
   const V3 rxa = cross(ra, dir);
-  k += dot(cross(inv_i_mul(ma, a.inv_inertia, rxa), ra), dir);
+  k += dot(cross(inv_i_mul(ma, inv_ia, rxa), ra), dir);
   if (b) {
     k += b->inv_mass;
     const V3 rxb = cross(rb, dir);
-    k += dot(cross(inv_i_mul(*mb, b->inv_inertia, rxb), rb), dir);
+    k += dot(cross(inv_i_mul(*mb, inv_ib, rxb), rb), dir);
   }
   return k > 1e-12 ? 1.0 / k : 0.0;
 }
@@ -178,7 +183,7 @@ static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact
             merged = true; break;
           }
         }
-        if (!merged) push_contact(cs, nc, idx, -1, best_proj[j], f.n, best_pen[j], 0.25, 0.12);
+        if (!merged) push_contact(cs, nc, idx, -1, best_proj[j], f.n, best_pen[j], sim_fun() ? 0.015 : 0.25, sim_fun() ? 0.65 : 0.12);
       }
     }
   }
@@ -202,7 +207,7 @@ static void detect_walls(const SimBody &b, const BodyCache &bc, int idx, Contact
     if (dist < r_ch) {
       // Only activate if car centre is on the positive (track) side of the crease normal
       if (dot(bc.center_w - pe, e.n) >= -0.25) {
-        push_contact(cs, nc, idx, -1, pe, e.n, r_ch - dist, 0.25, 0.12);
+        push_contact(cs, nc, idx, -1, pe, e.n, r_ch - dist, sim_fun() ? 0.015 : 0.25, sim_fun() ? 0.65 : 0.12);
       }
     }
   }
@@ -310,13 +315,14 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
     if (hlen > 1e-6) contact_n = {contact_n.x / hlen, contact_n.y / hlen, 0.0};
   }
 
+  const f64 cc_mu = sim_fun() ? 0.01 : 0.22, cc_rest = sim_fun() ? 0.80 : 0.15;
   if (best_type >= 6) {
     const int ea = (best_type - 6) / 3, eb = (best_type - 6) % 3;
     V3 a0, a1, b0, b1;
     support_edge(ca, -best_axis, a0, a1, ea);
     support_edge(cb,  best_axis, b0, b1, eb);
     const V3 pt = closest_pt_edges(a0, a1, b0, b1);
-    push_contact(cs, nc, ia, ib, pt, contact_n, min_pen, 0.22, 0.15);
+    push_contact(cs, nc, ia, ib, pt, contact_n, min_pen, cc_mu, cc_rest);
     return;
   }
 
@@ -368,12 +374,12 @@ static void detect_obb_obb(const BodyCache &ca, const BodyCache &cb, int ia, int
     if (sep <= 0.002) {
       const f64 pen = max(0.0, -sep);
       const V3 pt = poly_a[i] - ref_n * (0.5 * sep);
-      push_contact(cs, nc, ia, ib, pt, contact_n, pen, 0.22, 0.15);
+      push_contact(cs, nc, ia, ib, pt, contact_n, pen, cc_mu, cc_rest);
       added++;
     }
   }
   if (added == 0) {
-    push_contact(cs, nc, ia, ib, (ca.center_w + cb.center_w) * 0.5, contact_n, min_pen, 0.22, 0.15);
+    push_contact(cs, nc, ia, ib, (ca.center_w + cb.center_w) * 0.5, contact_n, min_pen, cc_mu, cc_rest);
   }
 }
 
@@ -435,18 +441,20 @@ static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
       const f64 vn = dot(cone.vel - v_car, n_w);
       const f64 impact = max(0.0, -vn);
       const f64 inv_m_car = (bodies[i].mode == 1 || bodies[i].mode == 3) ? bodies[i].inv_mass : 0.0;
-      const f64 jn = vn < 0.0 ? -(1.0 + 0.35) * vn / (1.0 / CONE_MASS + inv_m_car) : 0.0;
+      const f64 fun_c = sim_fun();
+      const f64 jn = vn < 0.0 ? -(1.0 + (fun_c ? 0.95 : 0.35)) * vn / (1.0 / CONE_MASS + (fun_c ? 0.0 : inv_m_car)) : 0.0;
 
       if (jn > 0.0) {
-        // Cone bounces off bumper with realistic upward kick & tumble
+        // Cone bounces off bumper with realistic upward kick & tumble (bananas: cones fly high and far)
         cone.vel += n_w * (jn / CONE_MASS);
-        cone.vel.z += min(5.0, 0.28 * impact);
+        cone.vel.z += fun_c ? min(14.0, 0.50 * impact + 3.0) : min(5.0, 0.28 * impact);
         const V3 spin_add = cross(V3{0, 0, -0.18}, n_w * (jn / CONE_INERTIA));
         cone.omega += spin_add;
+        const f64 om_cap = fun_c ? 55.0 : 35.0;
         const f64 om_len = length(cone.omega);
-        if (om_len > 35.0) cone.omega = cone.omega * (35.0 / om_len);
-        // Physical reaction impulse on car (tiny ~0.16% of car mass)
-        if (inv_m_car > 0.0) {
+        if (om_len > om_cap) cone.omega = cone.omega * (om_cap / om_len);
+        // Physical reaction impulse on car (tiny ~0.16% of car mass; zero in bananas)
+        if (!fun_c && inv_m_car > 0.0) {
           bodies[i].vel   -= n_w * (jn * inv_m_car);
           bodies[i].omega -= inv_i_mul(bc[i].m, bodies[i].inv_inertia, cross(ra, n_w * jn));
         }
@@ -473,7 +481,7 @@ static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
     // Aerodynamic drag on flying hollow cone (Cd*A ~ 0.14 m^2, rho = 1.2)
     const f64 v_spd = sqrt(v2);
     if (v_spd > 0.5) {
-      const f64 drag_f = min(0.5, (0.5 * 1.2 * 0.14 / CONE_MASS) * v_spd * h);
+      const f64 drag_f = min(0.5, (0.5 * 1.2 * (sim_fun() ? 0.09 : 0.14) / CONE_MASS) * v_spd * h);
       cone.vel = cone.vel * (1.0 - drag_f);
     }
     cone.pos += cone.vel * h;
@@ -488,7 +496,7 @@ static void step_cones(SimBody *bodies, const BodyCache *bc, int n, f64 h) {
         cone.pos.z = gz + rest_h;
         const f64 vn = dot(cone.vel, gn);
         if (vn < 0.0) {
-          const f64 rest = vn < -1.0 ? 0.28 : 0.0;
+          const f64 rest = vn < -1.0 ? (sim_fun() ? 0.60 : 0.28) : 0.0;
           cone.vel -= gn * ((1.0 + rest) * vn);
         }
         // Sliding friction & spin damping on ground
@@ -564,6 +572,27 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
   if (!bodies || n <= 0) return;
   if (n > CARS) n = CARS;
 
+  const bool fun = sim_fun();
+  int slot_of[CARS];
+  if (fun) {
+    for (int i = 0; i < n; i++) {
+      slot_of[i] = i;
+      if (fun_car) {
+        const CarState &ci = fun_car(i);
+        if (ci.active && ci.pos.x == bodies[i].pos.x && ci.pos.y == bodies[i].pos.y && ci.pos.z == bodies[i].pos.z) {
+          slot_of[i] = i;
+        } else {
+          for (int s = 0; s < CARS; s++) {
+            const CarState &cs_w = fun_car(s);
+            if (cs_w.active && cs_w.pos.x == bodies[i].pos.x && cs_w.pos.y == bodies[i].pos.y && cs_w.pos.z == bodies[i].pos.z) {
+              slot_of[i] = s; break;
+            }
+          }
+        }
+      }
+    }
+  }
+
   BodyCache *bc = g_bc;
   for (int i = 0; i < n; i++) {
     if (bodies[i].mode == 0) continue;
@@ -597,7 +626,48 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
       detect_obb_obb(bc[i], bc[j], i, j, cs, nc);
     }
   }
-  if (nc == 0) return;
+
+  // Bananas post-bounce gentle nose-to-track alignment (runs even after leaving the wall)
+  auto fun_post_align = [&]() {
+    if (!fun || !fun_state) return;
+    for (int i = 0; i < n; i++) {
+      if (bodies[i].mode != 1 && bodies[i].mode != 3) continue;
+      TowState &ts = fun_state(slot_of[i]).tow;
+      if (ts.bounce_t <= 0.0) continue;
+      ts.bounce_t = max(0.0, ts.bounce_t - h);
+      const M3 m = axes(bodies[i].q);
+      if (m.z.z < 0.70) continue;
+      const V3 fwd_h = unit(V3{m.x.x, m.x.y, 0.0});
+      const f64 s_xy = sqrt(bodies[i].vel.x * bodies[i].vel.x + bodies[i].vel.y * bodies[i].vel.y);
+      int seg = -1; SimLine ln;
+      const bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
+      V3 tgt = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : fwd_h;
+      if (s_xy > 4.0) {
+        const V3 vd = {bodies[i].vel.x / s_xy, bodies[i].vel.y / s_xy, 0.0};
+        if (!has_ln || dot(vd, tgt) > 0.25) tgt = unit(tgt * 0.65 + vd * 0.35);
+      }
+      const f64 cf = clamp(dot(fwd_h, tgt), -1.0, 1.0);
+      const f64 sf = fwd_h.x * tgt.y - fwd_h.y * tgt.x;
+      f64 ang = atan2(sf, cf);
+      if (abs(ang) > 2.9 && has_ln) ang = (ln.side > 0.0 ? -1.0 : 1.0) * abs(ang);
+      const f64 wz_tgt = clamp(ang * 7.0, -5.5, 5.5);
+      V3 om_b = in(m, bodies[i].omega);
+      om_b.z += clamp(wz_tgt - om_b.z, -30.0 * h, 30.0 * h);
+      om_b.x *= exp(-10.0 * h);
+      om_b.y *= exp(-10.0 * h);
+      bodies[i].omega = out(m, om_b);
+    }
+  };
+
+  if (nc == 0) {
+    fun_post_align();
+    return;
+  }
+
+  auto contact_inv_i = [&](const SimBody &body, int other) -> V3 {
+    if (fun && other != -2) return {0.0, 0.0, body.inv_inertia.z * 0.04};
+    return body.inv_inertia;
+  };
 
   // 3. Precompute effective masses & initial relative velocities
   for (int k = 0; k < nc; k++) {
@@ -605,11 +675,13 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     const SimBody &a = bodies[c.a];
     const SimBody *b = c.b >= 0 ? &bodies[c.b] : nullptr;
     const M3 *mb = c.b >= 0 ? &bc[c.b].m : nullptr;
+    const V3 iia = contact_inv_i(a, c.b);
+    const V3 iib = b ? contact_inv_i(*b, c.a) : V3{};
     c.ra = c.point - a.pos;
     c.rb = b ? (c.point - b->pos) : V3{};
-    c.kn  = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.normal);
-    c.kt1 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t1);
-    c.kt2 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t2);
+    c.kn  = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.normal, iia, iib);
+    c.kt1 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t1, iia, iib);
+    c.kt2 = eff_mass(a, bc[c.a].m, c.ra, b, mb, c.rb, c.t2, iia, iib);
     const V3 va = a.vel + cross(a.omega, c.ra);
     const V3 vb = b ? (b->vel + cross(b->omega, c.rb)) : V3{};
     c.vn0 = dot(va - vb, c.normal);
@@ -617,12 +689,14 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
 
   auto apply_vel_impulse = [&](const Contact &c, V3 imp) {
     SimBody &a = bodies[c.a];
+    const V3 iia = contact_inv_i(a, c.b);
     a.vel   += imp * a.inv_mass;
-    a.omega += inv_i_mul(bc[c.a].m, a.inv_inertia, cross(c.ra, imp));
+    a.omega += inv_i_mul(bc[c.a].m, iia, cross(c.ra, imp));
     if (c.b >= 0) {
       SimBody &b = bodies[c.b];
+      const V3 iib = contact_inv_i(b, c.a);
       b.vel   -= imp * b.inv_mass;
-      b.omega -= inv_i_mul(bc[c.b].m, b.inv_inertia, cross(c.rb, imp));
+      b.omega -= inv_i_mul(bc[c.b].m, iib, cross(c.rb, imp));
     }
   };
 
@@ -680,11 +754,13 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
       c.jn_pos = j_new;
       if (inc == 0.0) continue;
       const V3 imp = c.normal * inc;
+      const V3 iia = contact_inv_i(bodies[c.a], c.b);
       pv[c.a] += imp * bodies[c.a].inv_mass;
-      pw[c.a] += inv_i_mul(bc[c.a].m, bodies[c.a].inv_inertia, cross(c.ra, imp));
+      pw[c.a] += inv_i_mul(bc[c.a].m, iia, cross(c.ra, imp));
       if (c.b >= 0) {
+        const V3 iib = contact_inv_i(bodies[c.b], c.a);
         pv[c.b] -= imp * bodies[c.b].inv_mass;
-        pw[c.b] -= inv_i_mul(bc[c.b].m, bodies[c.b].inv_inertia, cross(c.rb, imp));
+        pw[c.b] -= inv_i_mul(bc[c.b].m, iib, cross(c.rb, imp));
       }
     }
   }
@@ -701,6 +777,193 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
       bodies[i].omega = out(axes(dq), bodies[i].omega);
       bodies[i].q = unit(dq * bodies[i].q);
     }
+  }
+
+  // 5b. Bananas rubber walls & bumper cars: strictly energy non-creating velocity shaping + SimFun.bounce
+  if (fun) {
+    bool has_wall[CARS] = {}, has_car[CARS] = {};
+    V3 wall_n[CARS] = {};
+    f64 wall_imp[CARS] = {}, wall_jn[CARS] = {};
+
+    // First pass: summarize strongest wall contact per body & check car-car contact flags
+    for (int k = 0; k < nc; k++) {
+      const Contact &c = cs[k];
+      if (c.jn <= 1e-6 && c.pen <= PEN_SLOP) continue;
+      if (c.b == -1) {
+        const f64 hlen = sqrt(c.normal.x * c.normal.x + c.normal.y * c.normal.y);
+        if (hlen < 0.35) continue; // skip near-horizontal ledges
+        const V3 nh = {c.normal.x / hlen, c.normal.y / hlen, 0.0};
+        const f64 imp = max(0.0, -dot(bc[c.a].saved.vel, nh));
+        if (!has_wall[c.a] || imp > wall_imp[c.a] || (imp == wall_imp[c.a] && c.jn > wall_jn[c.a])) {
+          has_wall[c.a] = true; wall_n[c.a] = nh; wall_imp[c.a] = imp; wall_jn[c.a] = c.jn;
+        }
+      } else if (c.b >= 0) {
+        has_car[c.a] = true; has_car[c.b] = true;
+      }
+    }
+
+    // Bumper cars: visible sideways separation (light farther than heavy), diverted from forward KE (energy non-creating)
+    bool pair_done[CARS][CARS] = {};
+    for (int k = 0; k < nc; k++) {
+      const Contact &c = cs[k];
+      if (c.b < 0 || c.jn <= 1e-6) continue;
+      const int ia = c.a, ib = c.b;
+      if (pair_done[ia][ib]) continue;
+      pair_done[ia][ib] = pair_done[ib][ia] = true;
+      if ((bodies[ia].mode != 1 && bodies[ia].mode != 3) || (bodies[ib].mode != 1 && bodies[ib].mode != 3)) continue;
+      if (has_wall[ia] && has_wall[ib]) continue; // sandwiched pileup: let pure PGS settle
+      const f64 hlen = sqrt(c.normal.x * c.normal.x + c.normal.y * c.normal.y);
+      if (hlen < 0.5) continue;
+      const V3 nh = {c.normal.x / hlen, c.normal.y / hlen, 0.0};
+      const V3 v0a = bc[ia].saved.vel, v0b = bc[ib].saved.vel;
+      const f64 va_xy2 = v0a.x * v0a.x + v0a.y * v0a.y;
+      const f64 vb_xy2 = v0b.x * v0b.x + v0b.y * v0b.y;
+      const f64 v_avg = 0.5 * (sqrt(va_xy2) + sqrt(vb_xy2));
+      if (v_avg < 8.0) continue; // low-speed pileup: no pop
+
+      const V3 fwd_a = unit(V3{bc[ia].m.x.x, bc[ia].m.x.y, 0.0});
+      const f64 side_align = abs(dot(nh, fwd_a));
+      if (side_align < 0.72) {
+        // Side-to-side bumper pop: momentum conserved (inv_mass ratio -> light flies farther than heavy)
+        const f64 vn_now = dot(bodies[ia].vel - bodies[ib].vel, nh);
+        const f64 v_tgt = clamp(0.24 * v_avg, 5.0, 11.0);
+        if (vn_now < v_tgt) {
+          const f64 inv_sum = bodies[ia].inv_mass + bodies[ib].inv_mass;
+          if (inv_sum > 1e-12) {
+            f64 dv = v_tgt - vn_now;
+            // Cap dv so neither car's normal speed alone exceeds its pre-impact speed budget
+            const f64 max_dva = max(0.0, sqrt(0.96 * va_xy2) * 0.45);
+            const f64 max_dvb = max(0.0, sqrt(0.96 * vb_xy2) * 0.45);
+            const f64 sa = bodies[ia].inv_mass / inv_sum, sb = bodies[ib].inv_mass / inv_sum;
+            if (sa > 1e-6) dv = min(dv, max_dva / sa);
+            if (sb > 1e-6) dv = min(dv, max_dvb / sb);
+            const f64 J = dv / inv_sum;
+            auto apply_cap = [&](SimBody &bd, f64 sgn, f64 pre_v2) {
+              const f64 dvn = sgn * J * bd.inv_mass;
+              V3 vh = {bd.vel.x + nh.x * dvn, bd.vel.y + nh.y * dvn, 0.0};
+              const f64 v2_new = vh.x * vh.x + vh.y * vh.y;
+              const f64 cap2 = 0.98 * pre_v2;
+              if (v2_new > cap2 && v2_new > 1e-9) {
+                // Keep full normal separation, trim only tangential speed so total KE strictly drops
+                const f64 vn_c = dot(vh, nh);
+                const V3 vt = vh - nh * vn_c;
+                const f64 vt2 = dot(vt, vt);
+                const f64 rem2 = max(0.0, cap2 - vn_c * vn_c);
+                if (vt2 > 1e-9 && rem2 < vt2) {
+                  const f64 sc = sqrt(rem2 / vt2);
+                  vh = nh * vn_c + vt * sc;
+                } else if (rem2 <= 0.0) {
+                  vh = nh * (sign(vn_c) * sqrt(cap2));
+                }
+              }
+              bd.vel.x = vh.x; bd.vel.y = vh.y;
+            };
+            apply_cap(bodies[ia], +1.0, va_xy2);
+            apply_cap(bodies[ib], -1.0, vb_xy2);
+          }
+        }
+      } else {
+        // Rear-end bump: small glancing lateral nudge if slightly offset so cars don't lock nose-to-tail
+        const V3 left_a = {-fwd_a.y, fwd_a.x, 0.0};
+        const f64 lat = dot(bc[ia].center_w - bc[ib].center_w, left_a);
+        if (abs(lat) > 0.15 && v_avg > 12.0) {
+          const f64 sgn = lat > 0.0 ? 1.0 : -1.0;
+          const f64 inv_sum = bodies[ia].inv_mass + bodies[ib].inv_mass;
+          const f64 J = 1.6 / max(inv_sum, 1e-12);
+          auto apply_lat = [&](SimBody &bd, f64 s, f64 pre_v2) {
+            V3 vh = {bd.vel.x + left_a.x * (s * J * bd.inv_mass), bd.vel.y + left_a.y * (s * J * bd.inv_mass), 0.0};
+            const f64 v2_new = vh.x * vh.x + vh.y * vh.y, cap2 = 0.98 * pre_v2;
+            if (v2_new > cap2 && v2_new > 1e-9) { const f64 sc = sqrt(cap2 / v2_new); vh = vh * sc; }
+            bd.vel.x = vh.x; bd.vel.y = vh.y;
+          };
+          apply_lat(bodies[ia], +sgn, va_xy2);
+          apply_lat(bodies[ib], -sgn, vb_xy2);
+        }
+      }
+      // Keep cars from spinning or flipping on car-car hits
+      const int ids[2] = {ia, ib};
+      for (int id : ids) {
+        V3 om_b = in(bc[id].m, bodies[id].omega);
+        om_b.x *= 0.2; om_b.y *= 0.2; om_b.z = clamp(om_b.z, -2.5, 2.5);
+        bodies[id].omega = out(bc[id].m, om_b);
+      }
+    }
+
+    // Rubber walls: shallow glance keeps >= 90% speed and pushes clear; steep hit hops back toward road & turns forward
+    for (int i = 0; i < n; i++) {
+      if (!has_wall[i] || (bodies[i].mode != 1 && bodies[i].mode != 3)) continue;
+      const V3 v0 = bc[i].saved.vel;
+      const f64 s0_xy2 = v0.x * v0.x + v0.y * v0.y;
+      const f64 s0_xy = sqrt(s0_xy2);
+      if (s0_xy < 3.0) continue; // low-speed pileup: let pure PGS settle to rest
+      if (has_car[i] && wall_imp[i] < 3.5) continue; // squeezed in traffic pile: no synthetic redirect
+
+      const V3 nh = wall_n[i];
+      const f64 sin_th = clamp(wall_imp[i] / s0_xy, 0.0, 1.0);
+      int seg = -1; SimLine ln;
+      const bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
+      V3 t_trk = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : unit(V3{v0.x, v0.y, 0.0});
+      V3 tw = t_trk - nh * dot(t_trk, nh);
+      const f64 tw_l = length(tw);
+      V3 t_wall;
+      if (tw_l > 0.25) {
+        t_wall = tw * (1.0 / tw_l);
+      } else {
+        V3 vt0 = {v0.x - nh.x * dot(v0, nh), v0.y - nh.y * dot(v0, nh), 0.0};
+        const f64 vtl = length(vt0);
+        t_wall = vtl > 0.1 ? (vt0 * (1.0 / vtl)) : V3{-nh.y, nh.x, 0.0};
+      }
+
+      if (sin_th <= 0.36) {
+        // Shallow hit (<= ~21 deg): keep >= 92-98% speed and bounce cleanly clear so it never rubs along the wall
+        V3 vh = {bodies[i].vel.x, bodies[i].vel.y, 0.0};
+        f64 vn = dot(vh, nh);
+        const f64 min_away = s0_xy > 7.0 ? min(3.8, 0.15 * s0_xy) : 0.0;
+        if (vn < min_away) {
+          V3 vt = vh - nh * vn;
+          f64 vtl = length(vt);
+          const f64 s_keep = min(length(vh), 0.96 * s0_xy);
+          const f64 vn_new = min(min_away, 0.45 * s_keep);
+          const f64 vt_new = sqrt(max(0.0, s_keep * s_keep - vn_new * vn_new));
+          V3 tdir = vtl > 0.5 ? (vt * (1.0 / vtl)) : t_wall;
+          vh = nh * vn_new + tdir * vt_new;
+          bodies[i].vel.x = vh.x; bodies[i].vel.y = vh.y;
+        }
+        // Gentle yaw damping & short align if nose points into the wall
+        V3 om_b = in(bc[i].m, bodies[i].omega);
+        om_b.x *= 0.25; om_b.y *= 0.25; om_b.z = clamp(om_b.z, -2.5, 2.5);
+        bodies[i].omega = out(bc[i].m, om_b);
+        if (fun_state && dot(bc[i].m.x, nh) < -0.15) {
+          fun_state(slot_of[i]).tow.bounce_t = max(fun_state(slot_of[i]).tow.bounce_t, 0.30);
+        }
+      } else {
+        // Steep hit (> ~21 deg): throw back toward road with a crisp hop-like bounce & turn forwards along track
+        const f64 steep = smooth(0.32, 0.85, sin_th);
+        const f64 s_out = s0_xy * mix(0.92, 0.72, steep);
+        const f64 a_n = mix(0.34, 0.50, steep);
+        const f64 a_t = sqrt(max(0.0, 1.0 - a_n * a_n));
+        const V3 t_fwd = (has_ln && dot(t_trk, nh) > 0.0) ? t_trk : t_wall;
+        const V3 dir_out = unit(nh * a_n + t_fwd * a_t);
+
+        // Strictly energy non-creating hop velocity (crisp 0.20..0.35 m hop, lands within ~0.45 s)
+        f64 vz_new = bodies[i].vel.z;
+        if (wall_imp[i] > 3.5 && bodies[i].vel.z < 1.2) {
+          const f64 vz_hop = clamp((wall_imp[i] - 3.0) * 0.13 * steep, 0.0, 2.15);
+          const f64 ke_budget = max(0.0, 0.92 * dot(v0, v0) - s_out * s_out);
+          vz_new = min(max(bodies[i].vel.z, 0.0) + vz_hop, sqrt(ke_budget));
+        }
+        bodies[i].vel.x = dir_out.x * s_out;
+        bodies[i].vel.y = dir_out.y * s_out;
+        bodies[i].vel.z = vz_new;
+
+        V3 om_b = in(bc[i].m, bodies[i].omega);
+        om_b.x *= 0.15; om_b.y *= 0.15; om_b.z *= 0.25;
+        bodies[i].omega = out(bc[i].m, om_b);
+        if (fun_state) fun_state(slot_of[i]).tow.bounce_t = max(fun_state(slot_of[i]).tow.bounce_t, 0.48);
+      }
+    }
+
+    fun_post_align();
   }
 
   // 6. Restore mode-2 ("led from outside") bodies so their kinematics remain untouched
@@ -727,6 +990,28 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     if (c.b >= 0) {
       bodies[c.b].hit    = max(bodies[c.b].hit, impact);
       bodies[c.b].scrape = max(bodies[c.b].scrape, vt);
+    }
+    if (fun && fun_out && (c.b != -2 || impact > 2.0)) {
+      auto note_bounce = [&](int idx, V3 hit_from_w) {
+        if (bodies[idx].mode != 1 && bodies[idx].mode != 3) return;
+        const f64 dv = length(bodies[idx].vel - bc[idx].saved.vel);
+        const f64 bspd = min(max(impact, 0.7 * dv), max(impact, length(bc[idx].saved.vel)));
+        if (bspd <= 0.8) return;
+        SimFun &o = fun_out(slot_of[idx]);
+        if (bspd > o.bounce) {
+          o.bounce = bspd;
+          V3 loc = in(bc[idx].m, hit_from_w);
+          f64 lxy = sqrt(loc.x * loc.x + loc.y * loc.y);
+          if (lxy < 1e-4) {
+            loc = in(bc[idx].m, c.point - bc[idx].center_w);
+            lxy = sqrt(loc.x * loc.x + loc.y * loc.y);
+          }
+          o.bounce_x = lxy > 1e-6 ? loc.x / lxy : 0.0;
+          o.bounce_y = lxy > 1e-6 ? loc.y / lxy : 0.0;
+        }
+      };
+      note_bounce(c.a, -c.normal);
+      if (c.b >= 0) note_bounce(c.b, c.normal);
     }
     // Emit one event per (a, b) pair for the strongest contact in the manifold
     bool best_for_pair = true;
