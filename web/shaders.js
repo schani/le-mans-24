@@ -49,12 +49,13 @@ export const TRACK_FS = F + HOLLOWS + FENCE + WALLS + COAT + SKYMAP + HAZE + SHA
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine, vBank; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
-  int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; float mip = 0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)); vec2 uv = (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv; mip = max(mip, 0.0);
-  vec4 t = layer(vE.x, uv, dx, dy); vec3 lit = vec3(0.0);
-  if (vE.y != vE.x && uHaze.w > 0.0) { vec4 n = layer(vE.y, uv, dx, dy); lit = n.rgb * smoothstep(0.08, 0.5, lum(n.rgb)) * uHaze.w * 0.22; }
+  int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g;
+  bool isFence = PASS == 2 && cl == 8 && vR.x < 0.0; vec2 wire = isFence ? fence(vUv, -vR.x, false) : vec2(0.0); if (isFence && wire.x <= 0.0005) discard;
+  float mip = 0.0; vec2 uv = vUv; vec4 t = vec4(0.0, 0.0, 0.0, wire.x); vec3 lit = vec3(0.0);
+  if (!isFence || (vE.y != vE.x && uHaze.w > 0.0)) { mip = max(0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)), 0.0); uv = (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv; if (!isFence) t = layer(vE.x, uv, dx, dy); if (vE.y != vE.x && uHaze.w > 0.0) { vec4 n = layer(vE.y, uv, dx, dy); lit = n.rgb * smoothstep(0.08, 0.5, lum(n.rgb)) * uHaze.w * 0.22; } }
   float solid = t.a; if ((flags & 1) != 0) t.a = 1.0; // (of the asphalt: bare road, see paint.js)
-  float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); } 
-  vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
+  float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); }
+  vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
   vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0; if (cl == 2) alb *= turf(t.rgb);
 #ifdef WET
   float film = uRain.y, stripeWet = 0.0, roadLane = 0.0, roadReturn = 1.0;
@@ -110,7 +111,7 @@ void main() {
 #endif
       alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
       ao *= 1.0 - face * 0.58 * mould.x; } }
-  if (PASS == 2 && cl == 8 && vR.x < 0.0) { vec2 wire = fence(vUv, -vR.x, false); a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
+  if (isFence) { a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
   if (cl == 4 && vWorn.w > 0.5) { // kerbs: ribs across, rubber of the tyres, paint that has come off
     vec3 ex = dFdx(vP), ey = dFdy(vP); float turn = vLine.y * 23.27, px = fwidth(turn), dlx = dFdx(vLine.y), dly = dFdy(vLine.y);
     if (!(t.g > t.b * 1.35 && t.g > t.r * 0.82 && t.g < 0.23)) { vec3 w = vP + mod(uEye.xyz, 320.0), r1 = cross(ey, g), r2 = cross(g, ex); float rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec3 way = normalize((r1 * dlx + r2 * dly) * sign(dot(ex, r1)) + 1e-6);

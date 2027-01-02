@@ -48,24 +48,50 @@ function seats(f) {
 export const STANDS = { roof, seats };
 // Do not build over an existing canopy. Test the vertical through a place
 // in the upper rows against the track, including roofs above the ground map.
-function covered(x, y, z, X, I) {
-  for (let i = 0; i < I.length; i += 3) {
-    const a = I[i] * 8;
-    if (X[a + 1] < y + 1 || X[a + 1] > y + 18) continue;
-    const b = I[i + 1] * 8, c = I[i + 2] * 8, u = X[b] - X[a], v = X[b + 2] - X[a + 2], w = X[c] - X[a], t = X[c + 2] - X[a + 2], d = u * t - w * v;
-    if (Math.abs(d) < 0.5) continue;
-    const p = ((x - X[a]) * t - (z - X[a + 2]) * w) / d, q = ((z - X[a + 2]) * u - (x - X[a]) * v) / d;
-    if (p >= 0 && q >= 0 && p + q <= 1 && Math.min(X[b + 1], X[c + 1]) > y) return true;
-  }
-  return false;
-}
 export function stands(T, X, I, put, pairs) {
-  for (const { a, dx, dz, l, h, depth, ox, oz } of T.banks ?? []) {
-    const open = !covered(a[0] + dx / 2 - ox * 3, a[1], a[2] + dz / 2 - oz * 3, X, I), n = Math.round(l / 10), m = Math.max(Math.ceil(h / 2.5), Math.round(depth / 3.6));
+  const banks = T.banks; if (!banks?.length) return;
+  const nb = banks.length, qx = new Float64Array(nb), qy = new Float64Array(nb), qz = new Float64Array(nb), cov = new Uint8Array(nb);
+  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, minY = 1e9, maxY = -1e9;
+  for (let b = 0; b < nb; b++) {
+    const { a, dx, dz, ox, oz } = banks[b], x = a[0] + dx / 2 - ox * 3, y = a[1], z = a[2] + dz / 2 - oz * 3;
+    qx[b] = x; qy[b] = y; qz[b] = z;
+    if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    if (y + 1 < minY) minY = y + 1; if (y + 18 > maxY) maxY = y + 18;
+  }
+  const ball = T.ball, E = T.E, hit = new Int32Array(nb);
+  for (let k = 0, el = E.length; k < el; k++) {
+    const q = k << 2, bx = ball[q], by = ball[q + 1], bz = ball[q + 2], br = ball[q + 3] + 0.01;
+    if (bx + br < minX || bx - br > maxX || bz + br < minZ || bz - br > maxZ || by + br < minY || by - br > maxY) continue;
+    let hn = 0; const br2 = br * br;
+    for (let b = 0; b < nb; b++) {
+      if (cov[b]) continue;
+      const dx = bx - qx[b], dz = bz - qz[b];
+      if (dx * dx + dz * dz <= br2 && by + br >= qy[b] + 1 && by - br <= qy[b] + 18) hit[hn++] = b;
+    }
+    if (!hn) continue;
+    const e = E[k];
+    for (let i = e.first, end = e.first + e.count; i < end; i += 3) {
+      const a = I[i] * 8, ay = X[a + 1];
+      if (ay < minY || ay > maxY) continue;
+      const ax = X[a], az = X[a + 2], b2 = I[i + 1] * 8, c2 = I[i + 2] * 8;
+      const u = X[b2] - ax, v = X[b2 + 2] - az, w = X[c2] - ax, t = X[c2 + 2] - az, d = u * t - w * v;
+      if (Math.abs(d) < 0.5) continue;
+      const minBC = X[b2 + 1] < X[c2 + 1] ? X[b2 + 1] : X[c2 + 1];
+      for (let hi = 0; hi < hn; hi++) {
+        const bi = hit[hi]; if (cov[bi]) continue;
+        const y = qy[bi]; if (ay < y + 1 || ay > y + 18 || minBC <= y) continue;
+        const p = ((qx[bi] - ax) * t - (qz[bi] - az) * w) / d, r = ((qz[bi] - az) * u - (qx[bi] - ax) * v) / d;
+        if (p >= 0 && r >= 0 && p + r <= 1) cov[bi] = 1;
+      }
+    }
+  }
+  for (let b = 0; b < nb; b++) {
+    const { a, dx, dz, l, h, depth, ox, oz } = banks[b], open = !cov[b], n = Math.round(l / 10), m = Math.max(Math.ceil(h / 2.5), Math.round(depth / 3.6));
     for (let j = 0; j < n; j++) {
       const x = a[0] + dx * (j + 0.5) / n, z = a[2] + dz * (j + 0.5) / n, width = l / n;
       if (open) put('roof', x, a[1], z, ox, oz, { stretch: [width, 1, 1], pair: pairs[j % 2 ? 1 : 0], far: 1000 });
       for (let i = 0; i < m; i++) put('seats', x - ox * depth * i / m, a[1] - h * (i + 1) / m, z - oz * depth * i / m, ox, oz, { stretch: [width, h / m, depth / m], pair: pairs[(i + j) % 4 === 0 ? 2 : j % 2], far: 1000 });
     }
   }
+  T.banks = null;
 }
