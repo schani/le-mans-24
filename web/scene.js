@@ -87,7 +87,7 @@ export class Scene extends Renderer {
     const tri = I.length / 3, fn = new Float32Array(tri * 3), fnL = new Float32Array(tri), cull = new Uint8Array(n); for (let k = 0; k < n; k++) { const e = E[k], c = e.isp >>> 27 & 3; cull[k] = c > 1; if (c === 3) for (let i = e.first; i < e.first + e.count; i += 3) { const x = I[i]; I[i] = I[i + 1]; I[i + 1] = x; } }
     for (let f = 0; f < tri; f++) { const a = I[f * 3] * 8, b = I[f * 3 + 1] * 8, c = I[f * 3 + 2] * 8, ux = X[b] - X[a], uy = X[b + 1] - X[a + 1], uz = X[b + 2] - X[a + 2], vx = X[c] - X[a], vy = X[c + 1] - X[a + 1], vz = X[c + 2] - X[a + 2]; let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz); if (ny < 0 && ny < -0.25 * l) { nx = -nx; ny = -ny; nz = -nz; } fn[f * 3] = nx; fn[f * 3 + 1] = ny; fn[f * 3 + 2] = nz; fnL[f] = l || 1; }
     // textures, and per element: its textures, class, flags, colour, and a sphere around it
-    const list = [], known = new Map(), tex = (tsp, tcw, e) => { const k = tcw * 64 + (tsp & 63); let i = known.get(k); if (i === undefined) { known.set(k, i = list.length); list.push({ tsp, tcw, holes: false, rank: 0, up: 0, area: 0 }); } if ((e.pcw >>> 24 & 7) !== 0 && !(e.tsp >>> 19 & 1)) list[i].holes = true; for (let i3 = e.first / 3; i3 < (e.first + e.count) / 3; i3++) { const l = Math.hypot(fn[i3 * 3], fn[i3 * 3 + 1], fn[i3 * 3 + 2]); list[i].rank += l * (fn[i3 * 3 + 1] > 0.6 * l ? 1 : -0.02); list[i].up += Math.abs(fn[i3 * 3 + 1]); list[i].area += l; } return i; }, day = E.map(e => tex(e.tsp, e.tcw, e)), night = E.map(e => tex(e.tspNight, e.tcwNight, e)); for (const x of list) x.rank = x.rank > 0 ? 100 + Math.log(x.rank) : 1 / (1 - x.rank);
+    const st0 = t.lines?.[0], sx = st0 ? st0[0] : 0, sz = st0 ? st0[2] : 0, list = [], known = new Map(), tex = (tsp, tcw, e, isDay) => { const k = tcw * 64 + (tsp & 63); let i = known.get(k); if (i === undefined) { known.set(k, i = list.length); list.push({ tsp, tcw, holes: false, rank: 0, up: 0, area: 0, near: 0, day: 0 }); } if (isDay) list[i].day = 1; if ((e.pcw >>> 24 & 7) !== 0 && !(e.tsp >>> 19 & 1)) list[i].holes = true; const v0 = I[e.first] * 8, dd = Math.hypot(X[v0] - sx, X[v0 + 2] - sz) + 35; let ea = 0; for (let i3 = e.first / 3; i3 < (e.first + e.count) / 3; i3++) { const l = Math.hypot(fn[i3 * 3], fn[i3 * 3 + 1], fn[i3 * 3 + 2]); ea += l; list[i].up += Math.abs(fn[i3 * 3 + 1]); list[i].area += l; } if (isDay) list[i].near += ea / (dd * dd); return i; }, day = E.map(e => tex(e.tsp, e.tcw, e, true)), night = E.map(e => tex(e.tspNight, e.tcwNight, e, false)); for (const x of list) x.rank = x.day ? 1 / (1e-6 + x.near + x.area * 2e-5) : 1e6 + 1 / (1e-6 + x.area);
     const { list: T, ready: texReady } = this.textures.start(list, regs);
     // corners that lie at the same place share a normal, if the surfaces meet at less than about 45 degrees
     const at = new Map(), of = new Uint32Array(V.length / 8), near = [], owner = new Int32Array(V.length / 8).fill(-1);
@@ -379,7 +379,7 @@ export class Scene extends Renderer {
         flush();
         if (lh !== holes) { p = holes ? programs.carHoles : programs.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
         if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
-        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { if (t !== 4) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } } else this.texture(tsp, tcw); }
+        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } else this.texture(tsp, tcw); }
         if (lc !== c) gl.uniform1i(u.uKind, lc = c);
         if (this.wheels && c < 2 && lid !== id) this.wheels.body(u, lid = id);
         if (lmode !== mode) { lmode = mode; gl.uniform4i(u.uMode, m0, m1, m2, m3); }
@@ -395,7 +395,7 @@ export class Scene extends Renderer {
         flush();
         if (lh !== holes) { p = holes ? programs.carHoles : programs.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lc = lid = lmode = lflat = lbase = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
         if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
-        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { if (t !== 4) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } } else this.texture(tsp, tcw); }
+        if (needTex) { ltcw = tcw; ltsp = tp; lcar = isCar; if (c < 5 && this.textures.car(tsp, tcw)) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } } else this.texture(tsp, tcw); }
         if (lc !== c) gl.uniform1i(u.uKind, lc = c);
         if (this.wheels && c < 2 && lid !== id) this.wheels.body(u, lid = id);
         if (lmode !== mode) { lmode = mode; gl.uniform4i(u.uMode, m0, m1, m2, m3); }
@@ -441,7 +441,7 @@ export class Scene extends Renderer {
         if (!count) continue;
         if (tk === lt && pl === bp && rCount && rStart + rCount === first) { rCount += count; continue; }
         flushRaw(); flushBody();
-        if (tk !== lt) { lt = tk; this.texture(R[q + 2], R[q + 3]); }
+        if (tk !== lt) { lt = tk; if (!(!r.skip && r.c < 5 && this.textures.car(R[q + 2], R[q + 3]))) this.texture(R[q + 2], R[q + 3]); }
         if (pl !== bp) { gl.uniformMatrix4fv(ph.u.uWhole, false, pl = bp); gl.bindVertexArray(m.vao); }
         rBody = body; rStart = first; rCount = count;
       } else {
@@ -449,7 +449,7 @@ export class Scene extends Renderer {
         if (!count) continue;
         if (tk === lt && pl === NOWHERE && rawCount && rawStart + rawCount === at) { rawCount += count; continue; }
         flushBody(); flushRaw();
-        if (tk !== lt) { lt = tk; this.texture(R[q + 2], R[q + 3]); }
+        if (tk !== lt) { lt = tk; if (!(!r.skip && r.c < 5 && this.textures.car(R[q + 2], R[q + 3]))) this.texture(R[q + 2], R[q + 3]); }
         if (pl !== NOWHERE) { gl.uniformMatrix4fv(ph.u.uWhole, false, pl = NOWHERE); gl.bindVertexArray(this.cvao); }
         rawStart = at; rawCount = count;
       }

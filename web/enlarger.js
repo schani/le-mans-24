@@ -49,10 +49,15 @@ async function run() {
         const batch = []; while (queue.length && !queue[0].sharp) batch.push(queue.shift());
         const preps = [], hitKeys = [];
         for (const m of batch) {
-          const p = prepare(m);
-          const buf = memory().slice(p.a, p.a + p.w * p.h * 4); x.release(p.mk);
-          preps.push({ m, ...p, buf });
-          if (!httpStore && (!idbKeys || idbKeys.has(p.key))) hitKeys.push(p.key);
+          if (m.key && !m.needBleed && !m.forceOpaque) {
+            preps.push({ m, w: m.w, h: m.h, holes: !!m.holes, bc1: !!m.bc1, key: m.key, buf: null });
+            if (!httpStore && (!idbKeys || idbKeys.has(m.key))) hitKeys.push(m.key);
+          } else {
+            const p = prepare(m);
+            const buf = memory().slice(p.a, p.a + p.w * p.h * 4); x.release(p.mk);
+            preps.push({ m, ...p, buf });
+            if (!httpStore && (!idbKeys || idbKeys.has(p.key))) hitKeys.push(p.key);
+          }
         }
         const rawMap = !httpStore && hitKeys.length ? await idbGetMany(hitKeys, 40) : null;
         await Promise.all(preps.map(async p => {
@@ -61,7 +66,10 @@ async function run() {
             let data = null, sharp = false;
             const z = httpStore ? await httpStore.get(key).catch(() => null) : rawMap?.get(key) ?? null;
             if (z) { const dec = await through(z, new DecompressionStream('deflate-raw')).catch(() => null); if (dec) { data = adapt(dec, m.W, m.H, bc1, holes); sharp = !!data; } }
-            if (!data && !m.onlySharp) { const mk = x.mark(), a = x.alloc(buf.length); memory().set(buf, a); data = workFrom(a, { w, h, mu: m.mu, mv: m.mv, W: m.W, H: m.H }, false, holes, bc1); x.release(mk); }
+            if (!data && !m.onlySharp) {
+              if (buf) { const mk = x.mark(), a = x.alloc(buf.length); memory().set(buf, a); data = workFrom(a, { w, h, mu: m.mu, mv: m.mv, W: m.W, H: m.H }, false, holes, bc1); x.release(mk); }
+              else { const pr = prepare(m); data = workFrom(pr.a, { w: pr.w, h: pr.h, mu: m.mu, mv: m.mv, W: m.W, H: m.H }, false, pr.holes, pr.bc1); x.release(pr.mk); }
+            }
             postMessage({ id: m.id, data, sharp, bc1, holes, key }, data ? [data.buffer] : []);
           } catch (e) { postMessage({ id: m.id, error: e.message }); }
         }));

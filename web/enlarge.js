@@ -19,9 +19,9 @@ export class Enlarger {
     if (!this.first.length) for (let i = this.workers.length - 1; i >= this.sharpMax; i--) if (!this.workers[i].jobs.size) { this.workers[i].terminate(); this.workers.splice(i, 1); }
     clearTimeout(this.idle); if (this.workers.length && this.workers.every(w => !w.jobs.size)) this.idle = setTimeout(() => { for (const w of this.workers) w.terminate(); this.workers = []; binBuf = null; }, 2000); }
   next() { let b = -1; this.later.forEach((j, k) => { if (b < 0 || j.rank < this.later[b].rank) b = k; }); return b < 0 ? null : this.later.splice(b, 1)[0]; }
-  back(w, { id, data, sharp, bc1, holes, key, error }) { const job = w.jobs.get(id); w.jobs.delete(id); if (job) { if (key) job.key = key; if (bc1 !== undefined) job.bc1 = bc1; if (holes !== undefined) job.holes = holes; const last = sharp || error; if (sharp && job.key) knownKeys?.add(job.key); if (data && !job.dropped) job.done(data, sharp, { bc1: job.bc1, holes: job.holes }); if (!last && !job.dropped) { job.sharp = true; this.later.push(job); } else { this.left--; job.px = job.raw = job.pal = null; } } this.go(); }
+  back(w, { id, data, sharp, bc1, holes, key, error }) { const job = w.jobs.get(id); w.jobs.delete(id); if (job) { if (key) job.key = key; if (bc1 !== undefined) job.bc1 = bc1; if (holes !== undefined) job.holes = holes; const last = sharp || error; if (sharp && job.key) knownKeys?.add(job.key); if (data && !job.dropped) job.done?.(data, sharp, { bc1: job.bc1, holes: job.holes }); if (!last && !job.dropped) { job.sharp = true; this.later.push(job); } else { this.left--; job.px = job.raw = job.pal = job.done = null; } } this.go(); }
   // forget what has not been started
-  drop() { for (const j of [...this.first, ...this.later, ...this.workers.flatMap(w => [...w.jobs.values()])]) j.dropped = true; this.left -= this.first.length + this.later.length; this.first = []; this.later = []; }
+  drop() { for (const j of [...this.first, ...this.later, ...this.workers.flatMap(w => [...w.jobs.values()])]) { j.dropped = true; j.done = null; } this.left -= this.first.length + this.later.length; this.first = []; this.later = []; }
   // release worker threads right away when idle between races
   stop() { this.drop(); clearTimeout(this.idle); for (const w of this.workers.splice(0)) w.terminate(); this.left = 0; binBuf = null; }
 }
