@@ -3,17 +3,22 @@ import { Scenery } from './scenery.js'; import { words, long, slab, clean, css, 
 const LAP = 26; // seconds for the car on the ribbon
 export const name = t => { const [, place, kind = ''] = /^(LE MANS|\S+)\s*(.*)$/.exec(clean(t.TrackName ?? t.TrackLabel)) ?? [, clean(t.TrackLabel)]; return { place, kind, country: clean(t.TrackLocation), km: (t.TrackLength / 1000).toFixed(1) + ' KM' }; };
 export class Circuits {
-  constructor(stage) { this.s = stage; this.scenery = new Scenery(stage); this.kept = new Map(); this.scroll = new Scroll(); }
+  constructor(stage) { this.s = stage; this.scenery = new Scenery(stage); this.kept = new Map(); this.scroll = new Scroll(); this._dir = 1; }
   get keys() { return [[['left', 'right'], 'CHOOSE'], [['a'], 'NEXT'], [['b'], 'SETTINGS'], [['start'], 'QUICK START']]; }
   resized() { this.kept.clear(); }
   get name() { return name(this.s.info); }
   // the free part of the picture between title, strip and edges, for the camera
   room() { const { W, H } = this.s, y = u => 1 - 2 * u / H, sky = Math.max(320, H * 0.30); return [[-0.88, y(H - 206 - 46), 0.92, y(sky + 34)], [-0.1, y(430)], y(sky)]; }
-  fetch(i) { const { s, kept } = this, t = s.tables.tracks[i], key = t.TrackPath + s.aspect; if (!kept.has(key)) { kept.set(key, s.ask({ job: 'track', path: t.TrackPath, model: t.TrackModel, aspect: s.aspect, room: this.room() })); while (kept.size > 4) kept.delete(kept.keys().next().value); } else { const v = kept.get(key); kept.delete(key); kept.set(key, v); } return kept.get(key); }
-  async show(i, dir = 1) { const { s } = this, n = s.tables.tracks.length; s.track = (i + n) % n; s.cover(dir); s.lay(); this.say(); await this.enter(); }
-  // puts the chosen circuit there and takes the ink off the picture
-  async enter() { const { s } = this, now = () => s.info.TrackPath + s.inks + s.aspect + s.screen, key = now(), n = s.tables.tracks.length, c = await this.fetch(s.track); if (key !== now()) return; await s.covered(); if (key !== now()) return; if (this.land) this.scenery.drop(this.land); const m = this.land = this.scenery.load(c); m.pose = c.pose; m.set = s.set; this.since = null; s.present(this); setTimeout(() => { if (key === now()) { this.fetch((s.track + 1) % n); this.fetch((s.track + n - 1) % n); } }, 700); }
-  leave() { if (this.land) this.scenery.drop(this.land); this.land = null; }
+  fetch(i, low = false) { const { s, kept } = this, t = s.tables.tracks[i], key = t.TrackPath + s.aspect; if (!kept.has(key)) { const p = s.ask({ job: 'track', path: t.TrackPath, model: t.TrackModel, aspect: s.aspect, room: this.room(), low }); kept.set(key, p); if (!low) this._reading = p.catch(() => {}); while (kept.size > 3) kept.delete(kept.keys().next().value); } else { const v = kept.get(key); kept.delete(key); kept.set(key, v); } return kept.get(key); }
+  async show(i, dir = 1) { const { s } = this, n = s.tables.tracks.length; this._dir = dir || 1; s.track = (i + n) % n; s.cover(dir); s.lay(); this.say(); await this.enter(); }
+  // puts the chosen circuit there and takes the ink off the picture; skips circuits passed over while holding a key
+  async enter() { const { s, kept } = this, now = () => s.info.TrackPath + s.inks + s.aspect + s.screen, key = now(), n = s.tables.tracks.length, k0 = s.info.TrackPath + s.aspect;
+    if (!kept.has(k0) && this._reading) { await this._reading; if (key !== now()) return; }
+    const c = await this.fetch(s.track); if (key !== now()) return; await s.covered(); if (key !== now()) return;
+    if (this.land) this.scenery.drop(this.land); const m = this.land = this.scenery.load(c); m.pose = c.pose; m.set = s.set; this.since = null; s.present(this);
+    clearTimeout(this._pre); const d = this._dir || 1, cur = s.track;
+    this._pre = setTimeout(async () => { if (key !== now()) return; await this.fetch((cur + d + n) % n, true).catch(() => {}); if (key === now()) this.fetch((cur - d + n) % n, true); }, 150); }
+  leave() { clearTimeout(this._pre); if (this.land) this.scenery.drop(this.land); this.land = null; this.kept.clear(); }
   say() { const { s } = this, n = name(s.info); s.tell({ cmd: 'speak', text: `${(n.place + " " + n.kind).trim()}, ${n.country}, ${n.km}. Circuit ${s.track + 1} of ${s.tables.tracks.length}` }); }
   key(k) { if (k === 'left') this.show(this.s.track - 1, -1); else if (k === 'right') this.show(this.s.track + 1, 1); else if (k === 'a') this.s.go('car', 1); else if (k === 'b') this.s.sheet(); }
   // a click or a finger: what lies there. x, y: in units

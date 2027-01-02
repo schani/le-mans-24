@@ -29,8 +29,46 @@ for (const [ch, base] of ['¿?', '¡!']) { const [w, p] = LETTER[base]; LETTER[c
 const BROAD = 1.1, GAP = 6.2, SPACE = 27, KERN = { AT: -5, TA: -5, AV: -4, LT: -6, PA: -4, YO: -2, AY: -4, 'P.': -6, WA: -3, AW: -3 }; // how much broader than they are written down above; between letters
 export const has = ch => ch in LETTER;
 const wide = ch => LETTER[ch][0] * BROAD;
+// Pre-compiled flat path operations per glyph (0: moveTo x,y; 1: lineTo x,y; 2: bezier x1,y1,x2,y2,x3,y3; 3: closePath)
+const PATHS = new Map();
+function compile(ch) {
+  const ops = [];
+  for (const c of LETTER[ch][1]) {
+    const n = c.length;
+    for (let i = 0; i < n; i++) {
+      const [a, b, rx = 0, ry = 0] = c[i];
+      if (!rx && !ry) { ops.push(i ? 1 : 0, a, b); continue; }
+      const to = j => { const [u, v] = c[(j + n) % n], d = Math.hypot(u - a, v - b) || 1, ex = (u - a) / d, ey = (v - b) / d, l = Math.min(d, 1 / Math.hypot(ex / (rx || 1e-3), ey / (ry || 1e-3))); return [ex * l, ey * l]; };
+      const f = to(i - 1), t = to(i + 1), q = 0.36;
+      ops.push(i ? 1 : 0, a + f[0], b + f[1], 2, a + f[0] * q, b + f[1] * q, a + t[0] * q, b + t[1] * q, a + t[0], b + t[1]);
+    }
+    ops.push(3);
+  }
+  const arr = new Float64Array(ops); PATHS.set(ch, arr); return arr;
+}
+// Width of a line for capitals 100 high without allocating the letter list
+export function measure(text, even = false, apart = 0) {
+  let at = 0, last = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!(ch in LETTER)) { at += SPACE + apart; last = ''; continue; }
+    if (last) at += GAP + apart + (KERN[last + ch] ?? 0);
+    at += even && ch >= '0' && ch <= '9' ? W * BROAD : LETTER[ch][0] * BROAD;
+    last = ch;
+  }
+  return at;
+}
 // where the letters of a line stand: [letter, x] and the width of the line, for capitals 100 high. even: all digits as wide as a zero, so that running numbers stand still; apart: more space, for small letters
 export function set(text, even = false, apart = 0) { const out = []; let at = 0, last = ''; for (const ch of text) { if (!has(ch)) { at += SPACE + apart; last = ''; continue; } if (last) at += GAP + apart + (KERN[last + ch] ?? 0); const w = wide(ch), own = even && ch >= '0' && ch <= '9' ? W * BROAD : w; out.push([ch, at + (own - w) / 2]); at += own; last = ch; } return { letters: out, width: at }; }
 // a letter as a path for a 2D canvas, k pixels for one unit, moved by dx, dy. A rounded corner is a quarter of a squarish ellipse
-export function trace(p, ch, k, dx, dy) { for (const c of LETTER[ch][1]) shape(p, c, k, dx, dy); return p; }
-function shape(p, c, k, dx, dy) { const n = c.length, P = (a, b) => [dx + a * k * BROAD, dy + b * k]; c.forEach(([a, b, rx = 0, ry = 0], i) => { if (!rx && !ry) { p[i ? 'lineTo' : 'moveTo'](...P(a, b)); return; } const to = j => { const [u, v] = c[(j + n) % n], d = Math.hypot(u - a, v - b) || 1, ex = (u - a) / d, ey = (v - b) / d, l = Math.min(d, 1 / Math.hypot(ex / (rx || 1e-3), ey / (ry || 1e-3))); return [ex * l, ey * l]; }, f = to(i - 1), t = to(i + 1), q = 0.36; p[i ? 'lineTo' : 'moveTo'](...P(a + f[0], b + f[1])); p.bezierCurveTo(...P(a + f[0] * q, b + f[1] * q), ...P(a + t[0] * q, b + t[1] * q), ...P(a + t[0], b + t[1])); }); p.closePath(); }
+export function trace(p, ch, k, dx, dy) {
+  const ops = PATHS.get(ch) ?? compile(ch);
+  for (let i = 0, n = ops.length; i < n;) {
+    const op = ops[i++];
+    if (op === 0) { p.moveTo(dx + ops[i] * k * BROAD, dy + ops[i + 1] * k); i += 2; }
+    else if (op === 1) { p.lineTo(dx + ops[i] * k * BROAD, dy + ops[i + 1] * k); i += 2; }
+    else if (op === 2) { p.bezierCurveTo(dx + ops[i] * k * BROAD, dy + ops[i + 1] * k, dx + ops[i + 2] * k * BROAD, dy + ops[i + 3] * k, dx + ops[i + 4] * k * BROAD, dy + ops[i + 5] * k); i += 6; }
+    else p.closePath();
+  }
+  return p;
+}
