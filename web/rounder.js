@@ -6,59 +6,739 @@ import { wing } from './wing.js';
 // How a surface curves is told by the game's normals: where two triangles share an edge and their normals there, the surface goes on smoothly. Where they do not (a crease) or where a part ends, the line itself is what has to be round: it goes on
 // smoothly through a corner if it turns only a little there. Every edge has one curve, whatever triangles touch it, so that no gaps can open; stickers lie on the same triangles as the paint and stay on it.
 export const EXACT = [0.0012, 0.0035, 0.012], WORDS = 7; const CELLS = 16, MOST = 0.035, TURN = Math.cos(50 * Math.PI / 180); // how exact the levels are (metres); words for each corner of the result; finest division of an edge; furthest that a curve's handles stand away from the edge; how much a line may turn at a corner and still go on
-const dot3 = (a, i, b, j) => a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
+const TOL2_0 = EXACT[0] * EXACT[0], TOL2_1 = EXACT[1] * EXACT[1], TOL2_2 = EXACT[2] * EXACT[2];
+// Precomputed dyadic basis tables for CELLS = 16 (exact in IEEE-754)
+const U1 = new Float64Array(17), U2 = new Float64Array(17);
+const BW0 = new Float64Array(17), BW1 = new Float64Array(17), BW2 = new Float64Array(17), BW3 = new Float64Array(17);
+for (let i = 0; i <= CELLS; i++) {
+  const t = i / CELLS, r = 1 - t;
+  U1[i] = t; U2[i] = t * t;
+  BW0[i] = r * r * r; BW1[i] = 3 * r * r * t; BW2[i] = 3 * r * t * t; BW3[i] = t * t * t;
+}
+// Reusable scratch buffers and module-level state (avoids per-call closures and GC pressure)
+const pow2 = n => { let c = 64; while (c < n) c <<= 1; return c; };
+const gridStamp = new Int32Array(289), gridX = new Float32Array(289), gridY = new Float32Array(289), gridZ = new Float32Array(289);
+const ownStamp0 = new Int32Array(289), ownVal0 = new Int32Array(289);
+const ownStamp1 = new Int32Array(289), ownVal1 = new Int32Array(289);
+const ownStamp2 = new Int32Array(289), ownVal2 = new Int32Array(289);
+let gStamp = 0, partStamp = 0;
+
+function makeLodOut() {
+  const capV = 8192, capI = 32768, buf = new ArrayBuffer(capV * WORDS * 4);
+  return {
+    buf, F: new Float32Array(buf), U: new Uint32Array(buf), nv: 0, capV,
+    I: new Int32Array(capI), ni: 0, capI,
+    cVert: new Int32Array(1024), cStamp: new Int32Array(1024),
+    rKeyLo: new Int32Array(2048), rKeyHi: new Int32Array(2048), rSlot: new Int32Array(2048), rStamp: new Int32Array(2048), rCap: 2048,
+    rData: new Int32Array(2048 * 15), rCount: 0, rDataCap: 2048,
+  };
+}
+const lodOuts = [makeLodOut(), makeLodOut(), makeLodOut()];
+function growV(o, need) {
+  let c = o.capV; while (c < need) c <<= 1;
+  const b = new ArrayBuffer(c * WORDS * 4), u = new Uint32Array(b);
+  u.set(o.U.subarray(0, o.nv * WORDS));
+  o.buf = b; o.F = new Float32Array(b); o.U = u; o.capV = c;
+}
+function growI(o, need) {
+  let c = o.capI; while (c < need) c <<= 1;
+  const a = new Int32Array(c); a.set(o.I.subarray(0, o.ni));
+  o.I = a; o.capI = c;
+}
+function ensureRows(o, needSeen) {
+  if (needSeen > o.cVert.length) { const c = pow2(needSeen); o.cVert = new Int32Array(c); o.cStamp = new Int32Array(c); }
+  const rNeed = pow2(needSeen * 6 + 64);
+  if (rNeed > o.rCap) {
+    o.rCap = rNeed; o.rKeyLo = new Int32Array(rNeed); o.rKeyHi = new Int32Array(rNeed);
+    o.rSlot = new Int32Array(rNeed); o.rStamp = new Int32Array(rNeed);
+  }
+}
+function growRowData(o, need) {
+  let c = o.rDataCap; while (c < need) c <<= 1;
+  const a = new Int32Array(c * 15); a.set(o.rData.subarray(0, o.rCount * 15));
+  o.rData = a; o.rDataCap = c;
+}
+
+let sAt = new Int32Array(8192), sP = new Float64Array(8192 * 3), sTriE = new Int32Array(8192);
+let wCap = 16384, wKey = new Float64Array(wCap), wVal = new Int32Array(wCap), wStamp = new Int32Array(wCap), wGen = 0;
+let eCap = 16384, eKeyLo = new Int32Array(eCap), eKeyHi = new Int32Array(eCap), eVal = new Int32Array(eCap), eStamp = new Int32Array(eCap), eGen = 0;
+let eMax = 8192, eA = new Int32Array(eMax), eB = new Int32Array(eMax), eN = new Int32Array(eMax), eFlags = new Uint8Array(eMax);
+let eNa = new Float64Array(eMax * 3), eNb = new Float64Array(eMax * 3), eG = new Float64Array(eMax * 3);
+let eHa = new Float64Array(eMax * 3), eHb = new Float64Array(eMax * 3), eFold = new Float64Array(eMax);
+let eFirst = new Int32Array(eMax), eLast = new Int32Array(eMax);
+let eUx = new Float64Array(eMax), eUy = new Float64Array(eMax), eUz = new Float64Array(eMax), eLen = new Float64Array(eMax), eStraight = new Uint8Array(eMax);
+let seenCap = 4096, seenHt = new Int32Array(seenCap), seenStamp = new Int32Array(seenCap), seenGen = 0;
+let seenAt = new Int32Array(2048), seenOff = new Int32Array(2048), seenCol = new Float64Array(2048);
+let rimEdges = new Int32Array(4096), endMark = new Uint8Array(4096), endsArr = new Int32Array(4096), onArr = new Int32Array(128);
+let lineDeg = new Int32Array(4096), lineHead = new Int32Array(4097), lineEdge = new Int32Array(8192);
+let hitBox = new Float64Array(8192 * 6);
+
+function ensureEdgeStorage(need) {
+  if (need <= eMax) return;
+  const c = pow2(need); eMax = c;
+  eA = new Int32Array(c); eB = new Int32Array(c); eN = new Int32Array(c); eFlags = new Uint8Array(c);
+  eNa = new Float64Array(c * 3); eNb = new Float64Array(c * 3); eG = new Float64Array(c * 3);
+  eHa = new Float64Array(c * 3); eHb = new Float64Array(c * 3); eFold = new Float64Array(c);
+  eFirst = new Int32Array(c); eLast = new Int32Array(c);
+  eUx = new Float64Array(c); eUy = new Float64Array(c); eUz = new Float64Array(c); eLen = new Float64Array(c); eStraight = new Uint8Array(c);
+}
+
+// Active triangle & LOD state at module scope (compiled once by V8, zero closure allocations)
+let ta = 0, tb = 0, tc = 0, te0 = 0, te1 = 0, te2 = 0, te0a = 0, te1a = 0, te2a = 0;
+let pax = 0, pay = 0, paz = 0, pbx = 0, pby = 0, pbz = 0, pcx = 0, pcy = 0, pcz = 0;
+let ab1x = 0, ab1y = 0, ab1z = 0, ab2x = 0, ab2y = 0, ab2z = 0;
+let bc1x = 0, bc1y = 0, bc1z = 0, bc2x = 0, bc2y = 0, bc2z = 0;
+let ca1x = 0, ca1y = 0, ca1z = 0, ca2x = 0, ca2y = 0, ca2z = 0;
+let midx = 0, midy = 0, midz = 0;
+let n0x = 0, n0y = 0, n0z = 0, n1x = 0, n1y = 0, n1z = 0, n2x = 0, n2y = 0, n2z = 0;
+let b0x = 0, b0y = 0, b0z = 0, b1x = 0, b1y = 0, b1z = 0, b2x = 0, b2y = 0, b2z = 0;
+let u0 = 0, v0t = 0, u1 = 0, v1t = 0, u2 = 0, v2t = 0, col0 = 0, col1 = 0, col2 = 0;
+let id0 = 0, id1 = 0, id2 = 0, curStamp = 0, curPStamp = 0, curTol2 = 0;
+let curLod = lodOuts[0], curOwnS = ownStamp0, curOwnV = ownVal0;
+
+function packNormal(nx, ny, nz) {
+  const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (l < 0.1) return 0;
+  const inv = 511 / l;
+  return ((Math.round(nx * inv) & 1023) | (Math.round(ny * inv) & 1023) << 10 | (Math.round(nz * inv) & 1023) << 20 | 0x40000000) >>> 0;
+}
+
+function computePoint(i, j, g) {
+  gridStamp[g] = curStamp;
+  const k = CELLS - i - j;
+  if (!k) {
+    const s = te0a ? j : CELLS - j;
+    const w0 = BW0[s], w1 = BW1[s], w2 = BW2[s], w3 = BW3[s];
+    const a3 = eA[te0] * 3, b3 = eB[te0] * 3, e3 = te0 * 3;
+    gridX[g] = sP[a3] * w0 + eHa[e3] * w1 + eHb[e3] * w2 + sP[b3] * w3;
+    gridY[g] = sP[a3 + 1] * w0 + eHa[e3 + 1] * w1 + eHb[e3 + 1] * w2 + sP[b3 + 1] * w3;
+    gridZ[g] = sP[a3 + 2] * w0 + eHa[e3 + 2] * w1 + eHb[e3 + 2] * w2 + sP[b3 + 2] * w3;
+    return;
+  }
+  if (!i) {
+    const s = te1a ? k : CELLS - k;
+    const w0 = BW0[s], w1 = BW1[s], w2 = BW2[s], w3 = BW3[s];
+    const a3 = eA[te1] * 3, b3 = eB[te1] * 3, e3 = te1 * 3;
+    gridX[g] = sP[a3] * w0 + eHa[e3] * w1 + eHb[e3] * w2 + sP[b3] * w3;
+    gridY[g] = sP[a3 + 1] * w0 + eHa[e3 + 1] * w1 + eHb[e3 + 1] * w2 + sP[b3 + 1] * w3;
+    gridZ[g] = sP[a3 + 2] * w0 + eHa[e3 + 2] * w1 + eHb[e3 + 2] * w2 + sP[b3 + 2] * w3;
+    return;
+  }
+  if (!j) {
+    const s = te2a ? i : CELLS - i;
+    const w0 = BW0[s], w1 = BW1[s], w2 = BW2[s], w3 = BW3[s];
+    const a3 = eA[te2] * 3, b3 = eB[te2] * 3, e3 = te2 * 3;
+    gridX[g] = sP[a3] * w0 + eHa[e3] * w1 + eHb[e3] * w2 + sP[b3] * w3;
+    gridY[g] = sP[a3 + 1] * w0 + eHa[e3 + 1] * w1 + eHb[e3 + 1] * w2 + sP[b3 + 1] * w3;
+    gridZ[g] = sP[a3 + 2] * w0 + eHa[e3 + 2] * w1 + eHb[e3 + 2] * w2 + sP[b3 + 2] * w3;
+    return;
+  }
+  const u = U1[i], v = U1[j], w = U1[k];
+  gridX[g] = pax * u * u * u + pbx * v * v * v + pcx * w * w * w + 3 * (ab1x * u * u * v + ab2x * u * v * v + bc1x * v * v * w + bc2x * v * w * w + ca1x * w * w * u + ca2x * w * u * u) + 6 * midx * u * v * w;
+  gridY[g] = pay * u * u * u + pby * v * v * v + pcy * w * w * w + 3 * (ab1y * u * u * v + ab2y * u * v * v + bc1y * v * v * w + bc2y * v * w * w + ca1y * w * w * u + ca2y * w * u * u) + 6 * midy * u * v * w;
+  gridZ[g] = paz * u * u * u + pbz * v * v * v + pcz * w * w * w + 3 * (ab1z * u * u * v + ab2z * u * v * v + bc1z * v * v * w + bc2z * v * w * w + ca1z * w * w * u + ca2z * w * u * u) + 6 * midz * u * v * w;
+}
+
+function emitVertex(o, x, y, z, nx, ny, nz, tu, tv, col) {
+  const n = o.nv++;
+  if (o.nv > o.capV) growV(o, o.nv);
+  const w = n * WORDS;
+  o.F[w] = x; o.F[w + 1] = y; o.F[w + 2] = z; o.F[w + 3] = tu; o.F[w + 4] = tv;
+  o.U[w + 5] = col;
+  const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  o.U[w + 6] = l < 0.1 ? 0 : ((Math.round(nx / l * 511) & 1023) | (Math.round(ny / l * 511) & 1023) << 10 | (Math.round(nz / l * 511) & 1023) << 20 | 0x40000000) >>> 0;
+  return n;
+}
+
+function corner(i, j) {
+  const k = CELLS - i - j, o = curLod;
+  if (k && i && j) {
+    const g = i * 17 + j;
+    if (curOwnS[g] === curStamp) return curOwnV[g];
+    curOwnS[g] = curStamp;
+    if (gridStamp[g] !== curStamp) computePoint(i, j, g);
+    const u = U1[i], w1 = U1[j], w = U1[k], u2s = U2[i], w12 = U2[j], w2 = U2[k], uw1 = u * w1, w1w = w1 * w, wu = w * u;
+    const n = emitVertex(o, gridX[g], gridY[g], gridZ[g],
+      n0x * u2s + n1x * w12 + n2x * w2 + 2 * (b0x * uw1 + b1x * w1w + b2x * wu),
+      n0y * u2s + n1y * w12 + n2y * w2 + 2 * (b0y * uw1 + b1y * w1w + b2y * wu),
+      n0z * u2s + n1z * w12 + n2z * w2 + 2 * (b0z * uw1 + b1z * w1w + b2z * wu),
+      u0 * u + u1 * w1 + u2 * w, v0t * u + v1t * w1 + v2t * w,
+      i >= j && i >= k ? col0 : j >= k ? col1 : col2);
+    curOwnV[g] = n;
+    return n;
+  }
+  let x, y, s;
+  if (!k) { x = id0; y = id1; s = j; } else if (!i) { x = id1; y = id2; s = k; } else { x = id2; y = id0; s = i; }
+  if (s === 0 || s === CELLS) {
+    const id = s ? y : x;
+    if (o.cStamp[id] === curPStamp) return o.cVert[id];
+    o.cStamp[id] = curPStamp;
+    let n;
+    if (i === CELLS) n = emitVertex(o, Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0);
+    else if (j === CELLS) n = emitVertex(o, Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1);
+    else n = emitVertex(o, Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2);
+    o.cVert[id] = n;
+    return n;
+  }
+  const lo = x < y ? x : y, hi = x < y ? y : x, es = (x < y ? s : CELLS - s) - 1;
+  const mask = o.rCap - 1, rSt = o.rStamp, rKL = o.rKeyLo, rKH = o.rKeyHi;
+  let slot = ((Math.imul(lo, 0x9e3779b1) ^ Math.imul(hi, 0x85ebca6b)) >>> 0) & mask;
+  while (rSt[slot] === curPStamp && (rKL[slot] !== lo || rKH[slot] !== hi)) slot = (slot + 1) & mask;
+  let ri;
+  if (rSt[slot] !== curPStamp) {
+    rSt[slot] = curPStamp; rKL[slot] = lo; rKH[slot] = hi; ri = o.rCount++;
+    o.rSlot[slot] = ri;
+    if (o.rCount > o.rDataCap) growRowData(o, o.rCount);
+    const rd = o.rData, base = ri * 15;
+    for (let q = 0; q < 15; q++) rd[base + q] = -1;
+  } else ri = o.rSlot[slot];
+  const di = ri * 15 + es, existing = o.rData[di];
+  if (existing >= 0) return existing;
+  const g = i * 17 + j;
+  if (gridStamp[g] !== curStamp) computePoint(i, j, g);
+  let nx, ny, nz, tu, tv, col;
+  if (!k) {
+    const u = U1[i], w1 = U1[j], u2s = U2[i], w12 = U2[j], uw = 2 * (u * w1);
+    nx = n0x * u2s + n1x * w12 + b0x * uw; ny = n0y * u2s + n1y * w12 + b0y * uw; nz = n0z * u2s + n1z * w12 + b0z * uw;
+    tu = u0 * u + u1 * w1; tv = v0t * u + v1t * w1; col = i >= j ? col0 : col1;
+  } else if (!i) {
+    const w1 = U1[j], w = U1[k], w12 = U2[j], w2 = U2[k], ww = 2 * (w1 * w);
+    nx = n1x * w12 + n2x * w2 + b1x * ww; ny = n1y * w12 + n2y * w2 + b1y * ww; nz = n1z * w12 + n2z * w2 + b1z * ww;
+    tu = u1 * w1 + u2 * w; tv = v1t * w1 + v2t * w; col = j >= k ? col1 : col2;
+  } else {
+    const u = U1[i], w = U1[k], u2s = U2[i], w2 = U2[k], wu = 2 * (w * u);
+    nx = n0x * u2s + n2x * w2 + b2x * wu; ny = n0y * u2s + n2y * w2 + b2y * wu; nz = n0z * u2s + n2z * w2 + b2z * wu;
+    tu = u0 * u + u2 * w; tv = v0t * u + v2t * w; col = i >= k ? col0 : col2;
+  }
+  const n = emitVertex(o, gridX[g], gridY[g], gridZ[g], nx, ny, nz, tu, tv, col);
+  o.rData[di] = n;
+  return n;
+}
+
+function open(i, j, m, n) {
+  const di = m - i, dj = n - j;
+  if ((di | dj) & 1) return 0;
+  const g0 = i * 17 + j, g1 = m * 17 + n;
+  if (gridStamp[g0] !== curStamp) computePoint(i, j, g0);
+  if (gridStamp[g1] !== curStamp) computePoint(m, n, g1);
+  const x0 = gridX[g0], y0 = gridY[g0], z0 = gridZ[g0];
+  const dx = gridX[g1] - x0, dy = gridY[g1] - y0, dz = gridZ[g1] - z0;
+  const mi = i + (di >> 1), mj = j + (dj >> 1), gm = mi * 17 + mj;
+  if (gridStamp[gm] !== curStamp) computePoint(mi, mj, gm);
+  let ex = gridX[gm] - x0 - dx * 0.5, ey = gridY[gm] - y0 - dy * 0.5, ez = gridZ[gm] - z0 - dz * 0.5;
+  if (ex * ex + ey * ey + ez * ez > curTol2) return 1;
+  if ((di | dj) & 3) return 0;
+  const di4 = di >> 2, dj4 = dj >> 2;
+  const q1i = i + di4, q1j = j + dj4, gq1 = q1i * 17 + q1j;
+  if (gridStamp[gq1] !== curStamp) computePoint(q1i, q1j, gq1);
+  ex = gridX[gq1] - x0 - dx * 0.25; ey = gridY[gq1] - y0 - dy * 0.25; ez = gridZ[gq1] - z0 - dz * 0.25;
+  if (ex * ex + ey * ey + ez * ez > curTol2) return 1;
+  const q3i = i + di4 * 3, q3j = j + dj4 * 3, gq3 = q3i * 17 + q3j;
+  if (gridStamp[gq3] !== curStamp) computePoint(q3i, q3j, gq3);
+  ex = gridX[gq3] - x0 - dx * 0.75; ey = gridY[gq3] - y0 - dy * 0.75; ez = gridZ[gq3] - z0 - dz * 0.75;
+  return ex * ex + ey * ey + ez * ez > curTol2 ? 1 : 0;
+}
+
+function cut(ai, aj, bi, bj, ci, cj) {
+  const ab = open(ai, aj, bi, bj), bc = open(bi, bj, ci, cj), ca = open(ci, cj, ai, aj), n = ab + bc + ca;
+  if (!n) {
+    const o = curLod, i0 = corner(ai, aj), i1 = corner(bi, bj), i2 = corner(ci, cj);
+    const ni = o.ni; if (ni + 3 > o.capI) growI(o, ni + 3);
+    o.I[ni] = i0; o.I[ni + 1] = i1; o.I[ni + 2] = i2; o.ni = ni + 3;
+    return;
+  }
+  if (n === 3) {
+    const xi = (ai + bi) >> 1, xj = (aj + bj) >> 1, yi = (bi + ci) >> 1, yj = (bj + cj) >> 1, zi = (ci + ai) >> 1, zj = (cj + aj) >> 1;
+    cut(ai, aj, xi, xj, zi, zj); cut(xi, xj, bi, bj, yi, yj); cut(zi, zj, yi, yj, ci, cj); cut(xi, xj, yi, yj, zi, zj);
+    return;
+  }
+  if (n === 1) {
+    let pi, pj, qi, qj, ri, rj;
+    if (ab) { pi = ai; pj = aj; qi = bi; qj = bj; ri = ci; rj = cj; }
+    else if (bc) { pi = bi; pj = bj; qi = ci; qj = cj; ri = ai; rj = aj; }
+    else { pi = ci; pj = cj; qi = ai; qj = aj; ri = bi; rj = bj; }
+    const mi = (pi + qi) >> 1, mj = (pj + qj) >> 1;
+    cut(pi, pj, mi, mj, ri, rj); cut(mi, mj, qi, qj, ri, rj);
+    return;
+  }
+  let pi, pj, qi, qj, ri, rj;
+  if (!ab) { pi = ci; pj = cj; qi = ai; qj = aj; ri = bi; rj = bj; }
+  else if (!bc) { pi = ai; pj = aj; qi = bi; qj = bj; ri = ci; rj = cj; }
+  else { pi = bi; pj = bj; qi = ci; qj = cj; ri = ai; rj = aj; }
+  const xi = (pi + qi) >> 1, xj = (pj + qj) >> 1, yi = (ri + pi) >> 1, yj = (rj + pj) >> 1;
+  cut(pi, pj, xi, xj, yi, yj); cut(xi, xj, qi, qj, ri, rj); cut(xi, xj, ri, rj, yi, yj);
+}
+
+function emitOneTri(o) {
+  let v0, v1, v2;
+  if (o.cStamp[id0] === curPStamp) v0 = o.cVert[id0];
+  else { o.cStamp[id0] = curPStamp; v0 = o.cVert[id0] = emitVertex(o, Math.fround(pax), Math.fround(pay), Math.fround(paz), n0x, n0y, n0z, u0, v0t, col0); }
+  if (o.cStamp[id1] === curPStamp) v1 = o.cVert[id1];
+  else { o.cStamp[id1] = curPStamp; v1 = o.cVert[id1] = emitVertex(o, Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1); }
+  if (o.cStamp[id2] === curPStamp) v2 = o.cVert[id2];
+  else { o.cStamp[id2] = curPStamp; v2 = o.cVert[id2] = emitVertex(o, Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2); }
+  const ni = o.ni; if (ni + 3 > o.capI) growI(o, ni + 3);
+  o.I[ni] = v0; o.I[ni + 1] = v1; o.I[ni + 2] = v2; o.ni = ni + 3;
+}
+
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
-export function rounded(parts) {
+export function rounded(parts, { needEdges = true } = {}) {
   const lamps = lenses(parts), rear = ducts(parts); cabin(parts, rear.V, rear.I);
-  const all = parts.reduce((s, p) => s + p.n, 0), place = new Map(), P = [], at = new Int32Array(all), Nn = new Float64Array(all * 3); let c = 0;
-  parts.forEach((p, k) => { p.k = k; }); for (const p of parts) { p.from = c; for (let i = 0; i < p.n; i++, c++) { const o = i * 11, key = Math.round(p.v[o] * 1024) + 4096 + (Math.round(p.v[o + 1] * 1024) + 4096) * 16384 + (Math.round(p.v[o + 2] * 1024) + 4096) * 268435456; let k = place.get(key); if (k === undefined) { place.set(key, k = P.length / 3); P.push(p.v[o], p.v[o + 1], p.v[o + 2]); } at[c] = k; for (let j = 0; j < 3; j++) Nn[c * 3 + j] = p.v[o + 3 + j]; } }
+  let all = 0;
+  for (let k = 0; k < parts.length; k++) { parts[k].k = k; all += parts[k].n; }
+  if (all > sAt.length) { const c = pow2(all); sAt = new Int32Array(c); sP = new Float64Array(c * 3); sTriE = new Int32Array(c); }
+  const at = sAt, P = sP;
+  const wn = pow2(all * 2 + 16);
+  if (wn > wCap) { wCap = wn; wKey = new Float64Array(wn); wVal = new Int32Array(wn); wStamp = new Int32Array(wn); wGen = 0; }
+  const wg = ++wGen; if (wg === 0x7fffffff) { wStamp.fill(0); wGen = 1; }
+  const wMask = wCap - 1;
+  let count = 0, c = 0;
+  for (let pi = 0; pi < parts.length; pi++) {
+    const p = parts[pi], pv = p.v, pn = p.n; p.from = c;
+    for (let i = 0; i < pn; i++, c++) {
+      const o = i * 11, x = pv[o], y = pv[o + 1], z = pv[o + 2];
+      const qx = Math.round(x * 1024) + 4096, qy = Math.round(y * 1024) + 4096, qz = Math.round(z * 1024) + 4096;
+      const key = qx + qy * 16384 + qz * 268435456;
+      let slot = ((Math.imul(qx, 73856093) ^ Math.imul(qy, 19349663) ^ Math.imul(qz, 83492791)) >>> 0) & wMask;
+      while (wStamp[slot] === wg && wKey[slot] !== key) slot = (slot + 1) & wMask;
+      let k;
+      if (wStamp[slot] !== wg) {
+        wStamp[slot] = wg; wKey[slot] = key; wVal[slot] = k = count++;
+        const p3 = k * 3; P[p3] = x; P[p3 + 1] = y; P[p3 + 2] = z;
+      } else k = wVal[slot];
+      at[c] = k;
+    }
+  }
   // edges: which triangles touch them, and whether their normals agree at both ends
-  const count = P.length / 3, edges = new Map(), E = []; const edge = (a, b) => edges.get(a < b ? a * count + b : b * count + a);
-  for (const p of parts) for (let t = p.from; t < p.from + p.n; t += 3) { const [a, b, d] = [at[t], at[t + 1], at[t + 2]]; if (a === b || b === d || a === d) continue; const g = [0, 0, 0], u = [0, 1, 2].map(k => P[b * 3 + k] - P[a * 3 + k]), v = [0, 1, 2].map(k => P[d * 3 + k] - P[a * 3 + k]); g[0] = u[1] * v[2] - u[2] * v[1]; g[1] = u[2] * v[0] - u[0] * v[2]; g[2] = u[0] * v[1] - u[1] * v[0]; const l = Math.hypot(...g); if (l < 1e-9) continue; for (let k = 0; k < 3; k++) g[k] /= l;
-    for (let j = 0; j < 3; j++) { const i = t + j, k = t + (j + 1) % 3, turned = at[i] > at[k], lo = turned ? at[k] : at[i], hi = turned ? at[i] : at[k], key = lo * count + hi; let e = edges.get(key); if (!e) { edges.set(key, e = { a: lo, b: hi, n: 0, smooth: true, na: null, nb: null, g, stiff: false, ha: null, hb: null, fold: 1, first: p.k, last: undefined }); E.push(e); } else if (!p.over) { e.fold = Math.min(e.fold, dot3(e.g, 0, g, 0)); e.last = p.k; } // (fold, first, last: for the lines of ink in car.js)
-      if (p.over && e.n) continue; const ia = (turned ? k : i) * 3, ib = (turned ? i : k) * 3; e.n++; if (!e.na) { e.na = [Nn[ia], Nn[ia + 1], Nn[ia + 2]]; e.nb = [Nn[ib], Nn[ib + 1], Nn[ib + 2]]; if (dot3(e.na, 0, e.na, 0) < 0.5 || dot3(e.nb, 0, e.nb, 0) < 0.5) e.smooth = false; } else if (dot3(e.na, 0, Nn, ia) < 0.985 || dot3(e.nb, 0, Nn, ib) < 0.985 || Math.abs(dot3(e.g, 0, g, 0)) < 0.4) e.smooth = false; } }
+  ensureEdgeStorage(all + 16);
+  const en = pow2(all * 2 + 16);
+  if (en > eCap) { eCap = en; eKeyLo = new Int32Array(en); eKeyHi = new Int32Array(en); eVal = new Int32Array(en); eStamp = new Int32Array(en); eGen = 0; }
+  const eg = ++eGen; if (eg === 0x7fffffff) { eStamp.fill(0); eGen = 1; }
+  const eMask = eCap - 1;
+  let eCount = 0;
+  const findEdge = (a, b) => {
+    const lo = a < b ? a : b, hi = a < b ? b : a;
+    let slot = ((Math.imul(lo, 0x9e3779b1) ^ Math.imul(hi, 0x85ebca6b)) >>> 0) & eMask;
+    while (eStamp[slot] === eg) { if (eKeyLo[slot] === lo && eKeyHi[slot] === hi) return eVal[slot]; slot = (slot + 1) & eMask; }
+    return -1;
+  };
+  for (let pi = 0; pi < parts.length; pi++) {
+    const p = parts[pi], pv = p.v, pn = p.n, pfrom = p.from, over = p.over;
+    for (let t = 0; t < pn; t += 3) {
+      const k0 = pfrom + t, a = at[k0], b = at[k0 + 1], d = at[k0 + 2];
+      sTriE[k0] = -1;
+      if (a === b || b === d || a === d) continue;
+      const a3 = a * 3, b3 = b * 3, d3 = d * 3;
+      const ux = P[b3] - P[a3], uy = P[b3 + 1] - P[a3 + 1], uz = P[b3 + 2] - P[a3 + 2];
+      const vx = P[d3] - P[a3], vy = P[d3 + 1] - P[a3 + 1], vz = P[d3 + 2] - P[a3 + 2];
+      let gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+      const l = Math.hypot(gx, gy, gz); if (l < 1e-9) continue;
+      gx /= l; gy /= l; gz /= l;
+      for (let j = 0; j < 3; j++) {
+        const i = t + j, k = t + (j === 2 ? 0 : j + 1), va = at[pfrom + i], vb = at[pfrom + k];
+        const turned = va > vb, lo = turned ? vb : va, hi = turned ? va : vb;
+        let slot = ((Math.imul(lo, 0x9e3779b1) ^ Math.imul(hi, 0x85ebca6b)) >>> 0) & eMask;
+        while (eStamp[slot] === eg && (eKeyLo[slot] !== lo || eKeyHi[slot] !== hi)) slot = (slot + 1) & eMask;
+        let ei;
+        if (eStamp[slot] !== eg) {
+          eStamp[slot] = eg; eKeyLo[slot] = lo; eKeyHi[slot] = hi; eVal[slot] = ei = eCount++;
+          eA[ei] = lo; eB[ei] = hi; eN[ei] = 0; eFlags[ei] = 1;
+          const e3 = ei * 3; eG[e3] = gx; eG[e3 + 1] = gy; eG[e3 + 2] = gz;
+          eFold[ei] = 1; eFirst[ei] = pi; eLast[ei] = -1;
+        } else {
+          ei = eVal[slot];
+          if (!over) {
+            const e3 = ei * 3, dg = eG[e3] * gx + eG[e3 + 1] * gy + eG[e3 + 2] * gz;
+            eFold[ei] = Math.min(eFold[ei], dg);
+            eLast[ei] = pi;
+          }
+        }
+        sTriE[k0 + j] = ei;
+        if (over && eN[ei]) continue;
+        const ia = (turned ? k : i) * 11 + 3, ib = (turned ? i : k) * 11 + 3;
+        const nax = pv[ia], nay = pv[ia + 1], naz = pv[ia + 2];
+        const nbx = pv[ib], nby = pv[ib + 1], nbz = pv[ib + 2];
+        const e3 = ei * 3;
+        if (eN[ei]++ === 0) {
+          eNa[e3] = nax; eNa[e3 + 1] = nay; eNa[e3 + 2] = naz;
+          eNb[e3] = nbx; eNb[e3 + 1] = nby; eNb[e3 + 2] = nbz;
+          if (nax * nax + nay * nay + naz * naz < 0.5 || nbx * nbx + nby * nby + nbz * nbz < 0.5) eFlags[ei] = 0;
+        } else if (eFlags[ei]) {
+          if (eNa[e3] * nax + eNa[e3 + 1] * nay + eNa[e3 + 2] * naz < 0.985 ||
+              eNb[e3] * nbx + eNb[e3 + 1] * nby + eNb[e3 + 2] * nbz < 0.985 ||
+              Math.abs(eG[e3] * gx + eG[e3 + 1] * gy + eG[e3 + 2] * gz) < 0.4) eFlags[ei] = 0;
+        }
+      }
+    }
+  }
   // a line that ends in the middle of another one must stay on it: such edges stay straight
-  const rim = E.filter(e => e.n < 2), ends = [...new Set(rim.flatMap(e => [e.a, e.b]))]; for (const e of rim) { const a = e.a * 3, b = e.b * 3, d = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], l = dot3(d, 0, d, 0), on = []; for (const q of ends) { if (q === e.a || q === e.b) continue; const x = P[q * 3] - P[a], y = P[q * 3 + 1] - P[a + 1], z = P[q * 3 + 2] - P[a + 2], s = (x * d[0] + y * d[1] + z * d[2]) / l; if (s <= 0.001 || s >= 0.999) continue; if ((x - s * d[0]) ** 2 + (y - s * d[1]) ** 2 + (z - s * d[2]) ** 2 < 9e-6) on.push(q); }
-    if (on.length) { on.push(e.a, e.b); for (let i = 0; i < on.length; i++) for (let j = 0; j < i; j++) { const f = edge(on[i], on[j]); if (f) f.stiff = true; } } }
+  if (eCount > rimEdges.length) rimEdges = new Int32Array(pow2(eCount));
+  if (count > endMark.length) { const nc = pow2(count); endMark = new Uint8Array(nc); endsArr = new Int32Array(nc); }
+  endMark.fill(0, 0, count);
+  let rimN = 0, endsN = 0;
+  for (let ei = 0; ei < eCount; ei++) if (eN[ei] < 2) {
+    rimEdges[rimN++] = ei;
+    const ea = eA[ei], eb = eB[ei];
+    if (!endMark[ea]) { endMark[ea] = 1; endsArr[endsN++] = ea; }
+    if (!endMark[eb]) { endMark[eb] = 1; endsArr[endsN++] = eb; }
+  }
+  const endsSlice = endsArr.subarray(0, endsN);
+  endsSlice.sort((u, v) => P[u * 3] - P[v * 3]);
+  for (let ri = 0; ri < rimN; ri++) {
+    const ei = rimEdges[ri], ea = eA[ei], eb = eB[ei], a3 = ea * 3, b3 = eb * 3;
+    const ax = P[a3], ay = P[a3 + 1], az = P[a3 + 2], bx = P[b3], by = P[b3 + 1], bz = P[b3 + 2];
+    const dx = bx - ax, dy = by - ay, dz = bz - az, l = dx * dx + dy * dy + dz * dz;
+    const xLo = (ax < bx ? ax : bx) - 0.0031, xHi = (ax > bx ? ax : bx) + 0.0031;
+    const yLo = (ay < by ? ay : by) - 0.0031, yHi = (ay > by ? ay : by) + 0.0031;
+    const zLo = (az < bz ? az : bz) - 0.0031, zHi = (az > bz ? az : bz) + 0.0031;
+    let lo = 0, hi = endsN;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (P[endsArr[mid] * 3] < xLo) lo = mid + 1; else hi = mid; }
+    let onN = 0;
+    for (let k = lo; k < endsN; k++) {
+      const q = endsArr[k], q3 = q * 3, qx = P[q3];
+      if (qx > xHi) break;
+      if (q === ea || q === eb) continue;
+      const qy = P[q3 + 1]; if (qy < yLo || qy > yHi) continue;
+      const qz = P[q3 + 2]; if (qz < zLo || qz > zHi) continue;
+      const x = qx - ax, y = qy - ay, z = qz - az, s = (x * dx + y * dy + z * dz) / l;
+      if (s <= 0.001 || s >= 0.999) continue;
+      const rx = x - s * dx, ry = y - s * dy, rz = z - s * dz;
+      if (rx * rx + ry * ry + rz * rz < 9e-6) {
+        if (onN + 2 >= onArr.length) { const na = new Int32Array(onArr.length * 2); na.set(onArr); onArr = na; }
+        onArr[onN++] = q;
+      }
+    }
+    if (onN) {
+      onArr[onN++] = ea; onArr[onN++] = eb;
+      for (let i = 0; i < onN; i++) for (let j = 0; j < i; j++) {
+        const f = findEdge(onArr[i], onArr[j]);
+        if (f >= 0) eFlags[f] |= 2;
+      }
+    }
+  }
   // the curves: a cubic for each edge, given by its handles, a third of its length away from its ends
-  const lines = new Map(); for (const e of E) if (e.n < 2 || !e.smooth) for (const q of [e.a, e.b]) { const l = lines.get(q); if (l) l.push(e); else lines.set(q, [e]); }
-  const way = (e, q) => { const s = e.a === q ? 1 : -1, a = e.a * 3, b = e.b * 3, x = (P[b] - P[a]) * s, y = (P[b + 1] - P[a + 1]) * s, z = (P[b + 2] - P[a + 2]) * s, l = Math.hypot(x, y, z); return [x / l, y / l, z / l, l]; };
-  const next = (e, q) => { const u = way(e, q); let best = null, k = -TURN; for (const f of lines.get(q)) { if (f === e) continue; const c = dot3(u, 0, way(f, q), 0); if (c < k) { k = c; best = f; } } return best; };
-  const handle = (e, q, n) => { const u = way(e, q), l = u[3]; let h = [0, 0, 0]; if (!e.stiff) { if (e.smooth && e.n > 1) { if (dot3(e.na, 0, e.nb, 0) < 0.9995) { const s = dot3(u, 0, n, 0); h = [-s * n[0], -s * n[1], -s * n[2]]; } } else { const f = next(e, q); if (f && next(f, q) === e) { const v = way(f, q), t = [u[0] * l - v[0] * v[3], u[1] * l - v[1] * v[3], u[2] * l - v[2] * v[3]], m = Math.hypot(...t) || 1, s = dot3(t, 0, u, 0) / m; h = [t[0] / m - u[0] * s, t[1] / m - u[1] * s, t[2] / m - u[2] * s]; } } }
-    const m = Math.hypot(...h) * l / 3, k = l / 3 / Math.sqrt(1 + (m / Math.min(MOST, l * 0.14)) ** 2); return [0, 1, 2].map(j => P[q * 3 + j] + u[j] * l / 3 + h[j] * k); };
-  for (const e of E) { e.ha = handle(e, e.a, e.na); e.hb = handle(e, e.b, e.nb); }
+  if (count > lineDeg.length) { const nc = pow2(count); lineDeg = new Int32Array(nc); lineHead = new Int32Array(nc + 1); }
+  lineDeg.fill(0, 0, count);
+  let totalLines = 0;
+  for (let ei = 0; ei < eCount; ei++) {
+    const a3 = eA[ei] * 3, b3 = eB[ei] * 3;
+    const dx = P[b3] - P[a3], dy = P[b3 + 1] - P[a3 + 1], dz = P[b3 + 2] - P[a3 + 2];
+    const l = Math.hypot(dx, dy, dz);
+    eUx[ei] = dx / l; eUy[ei] = dy / l; eUz[ei] = dz / l; eLen[ei] = l;
+    if (eN[ei] < 2 || !(eFlags[ei] & 1)) { lineDeg[eA[ei]]++; lineDeg[eB[ei]]++; totalLines += 2; }
+  }
+  if (totalLines > lineEdge.length) lineEdge = new Int32Array(pow2(totalLines));
+  lineHead[0] = 0;
+  for (let q = 0; q < count; q++) lineHead[q + 1] = lineHead[q] + lineDeg[q];
+  lineDeg.fill(0, 0, count);
+  for (let ei = 0; ei < eCount; ei++) if (eN[ei] < 2 || !(eFlags[ei] & 1)) {
+    const a = eA[ei], b = eB[ei];
+    lineEdge[lineHead[a] + lineDeg[a]++] = ei;
+    lineEdge[lineHead[b] + lineDeg[b]++] = ei;
+  }
+  const nextLine = (ei, q) => {
+    const s = eA[ei] === q ? 1 : -1, ux = eUx[ei] * s, uy = eUy[ei] * s, uz = eUz[ei] * s;
+    let best = -1, k = -TURN;
+    for (let idx = lineHead[q], end = lineHead[q + 1]; idx < end; idx++) {
+      const f = lineEdge[idx]; if (f === ei) continue;
+      const fs = eA[f] === q ? 1 : -1;
+      const c = ux * (eUx[f] * fs) + uy * (eUy[f] * fs) + uz * (eUz[f] * fs);
+      if (c < k) { k = c; best = f; }
+    }
+    return best;
+  };
+  for (let ei = 0; ei < eCount; ei++) {
+    const fl = eFlags[ei], stiff = (fl & 2) !== 0, smooth = (fl & 1) !== 0 && eN[ei] > 1;
+    const e3 = ei * 3, l = eLen[ei];
+    const lim = l * 0.14 < MOST ? l * 0.14 : MOST;
+    const smoothCurved = smooth && (eNa[e3] * eNb[e3] + eNa[e3 + 1] * eNb[e3 + 1] + eNa[e3 + 2] * eNb[e3 + 2]) < 0.9995;
+    let straight = 1;
+    for (let end = 0; end < 2; end++) {
+      const q = end === 0 ? eA[ei] : eB[ei], s = end === 0 ? 1 : -1;
+      const ux = eUx[ei] * s, uy = eUy[ei] * s, uz = eUz[ei] * s;
+      let hx = 0, hy = 0, hz = 0;
+      if (!stiff) {
+        if (smooth) {
+          if (smoothCurved) {
+            const n = end === 0 ? eNa : eNb;
+            const nx = n[e3], ny = n[e3 + 1], nz = n[e3 + 2];
+            const dp = ux * nx + uy * ny + uz * nz;
+            hx = -dp * nx; hy = -dp * ny; hz = -dp * nz;
+          }
+        } else {
+          const f = nextLine(ei, q);
+          if (f >= 0 && nextLine(f, q) === ei) {
+            const fs = eA[f] === q ? 1 : -1, flen = eLen[f];
+            const vx = eUx[f] * fs, vy = eUy[f] * fs, vz = eUz[f] * fs;
+            const tx = ux * l - vx * flen, ty = uy * l - vy * flen, tz = uz * l - vz * flen;
+            const m = Math.hypot(tx, ty, tz) || 1;
+            const dp = (tx * ux + ty * uy + tz * uz) / m;
+            hx = tx / m - ux * dp; hy = ty / m - uy * dp; hz = tz / m - uz * dp;
+          }
+        }
+      }
+      const q3 = q * 3, dst = end === 0 ? eHa : eHb;
+      if (hx === 0 && hy === 0 && hz === 0) {
+        dst[e3] = P[q3] + ux * l / 3; dst[e3 + 1] = P[q3 + 1] + uy * l / 3; dst[e3 + 2] = P[q3 + 2] + uz * l / 3;
+      } else {
+        straight = 0;
+        const m = Math.hypot(hx, hy, hz) * l / 3, k = l / 3 / Math.sqrt(1 + (m / lim) ** 2);
+        dst[e3] = P[q3] + ux * l / 3 + hx * k; dst[e3 + 1] = P[q3 + 1] + uy * l / 3 + hy * k; dst[e3 + 2] = P[q3 + 2] + uz * l / 3 + hz * k;
+      }
+    }
+    eStraight[ei] = straight;
+  }
   // division of the triangles, as fine as their curves need it
-  const V = [], I = [], levels = [], out = new Float32Array(3), T = { a: 0, b: 0, c: 0, e: [null, null, null], mid: [0, 0, 0] };
-  const along = (e, from, s) => { const t = e.a === from ? s : 1 - s, r = 1 - t, a = e.a * 3, b = e.b * 3, w0 = r * r * r, w1 = 3 * r * r * t, w2 = 3 * r * t * t, w3 = t * t * t; for (let j = 0; j < 3; j++) out[j] = P[a + j] * w0 + e.ha[j] * w1 + e.hb[j] * w2 + P[b + j] * w3; };
-  const point = (i, j) => { const k = CELLS - i - j, u = i / CELLS, v = j / CELLS, w = k / CELLS; if (!k) return along(T.e[0], T.a, v); if (!i) return along(T.e[1], T.b, w); if (!j) return along(T.e[2], T.c, u); const [ab, bc, ca] = T.e, ab1 = ab.a === T.a ? ab.ha : ab.hb, ab2 = ab.a === T.a ? ab.hb : ab.ha, bc1 = bc.a === T.b ? bc.ha : bc.hb, bc2 = bc.a === T.b ? bc.hb : bc.ha, ca1 = ca.a === T.c ? ca.ha : ca.hb, ca2 = ca.a === T.c ? ca.hb : ca.ha;
-    for (let q = 0; q < 3; q++) out[q] = P[T.a * 3 + q] * u * u * u + P[T.b * 3 + q] * v * v * v + P[T.c * 3 + q] * w * w * w + 3 * (ab1[q] * u * u * v + ab2[q] * u * v * v + bc1[q] * v * v * w + bc2[q] * v * w * w + ca1[q] * w * w * u + ca2[q] * w * u * u) + 6 * T.mid[q] * u * v * w; };
-  for (const tol of EXACT) { const ranges = []; for (const p of parts) { const start = I.length, seen = new Map(), rows = new Map(); for (let t = 0; t < p.n; t += 3) { const k0 = p.from + t; T.a = at[k0]; T.b = at[k0 + 1]; T.c = at[k0 + 2]; if (T.a === T.b || T.b === T.c || T.a === T.c) continue; T.e = [edge(T.a, T.b), edge(T.b, T.c), edge(T.c, T.a)]; if (T.e.some(e => !e)) continue; const O = [t * 11, t * 11 + 11, t * 11 + 22], v = p.v;
-      for (let q = 0; q < 3; q++) { let h = 0; for (const e of T.e) h += e.ha[q] + e.hb[q]; T.mid[q] = h / 4 - (P[T.a * 3 + q] + P[T.b * 3 + q] + P[T.c * 3 + q]) / 6; }
-      // the normal in the middle of an edge: where the edge leaves one corner upwards and reaches the other one downwards it is the mean of both, else the surface has a bend the other way in between
-      const between = [0, 1, 2].map(j => { const e = T.e[j], a = O[j] + 3, b = O[(j + 1) % 3] + 3, n = [v[a] + v[b], v[a + 1] + v[b + 1], v[a + 2] + v[b + 2]], l = Math.hypot(...n); if (l < 0.2 || e.stiff || !e.smooth || e.n < 2 || dot3(v, a, v, b) > 0.9995) return l < 0.2 ? n : n.map(x => x / 2); const f = at[k0 + j] * 3, g = at[k0 + (j + 1) % 3] * 3, d = [P[g] - P[f], P[g + 1] - P[f + 1], P[g + 2] - P[f + 2]], s = Math.max(-0.35, Math.min(0.35, dot3(d, 0, n, 0) / l / Math.sqrt(dot3(d, 0, d, 0)))) * 2 / Math.sqrt(dot3(d, 0, d, 0)); const m = n.map((x, q) => x / l - s * d[q]), h = Math.hypot(...m) || 1; return m.map(x => x / h); });
-      // corners that several triangles have in common are stored once
-      const id = O.map((o, j) => { const key = at[k0 + j] + ',' + v[o + 3] + ',' + v[o + 4] + ',' + v[o + 5] + ',' + v[o + 6] + ',' + v[o + 7] + ',' + v[p.flat ? O[2] + 8 : o + 8]; let k = seen.get(key); if (k === undefined) seen.set(key, k = seen.size); return k; }), own = new Map();
-      const corner = (i, j) => { const k = CELLS - i - j; let row, slot; if (k && i && j) { row = own; slot = i * 32 + j; } else { const [x, y, s] = !k ? [id[0], id[1], j] : !i ? [id[1], id[2], k] : [id[2], id[0], i], key = s % CELLS ? x < y ? x * 65536 + y : y * 65536 + x : 'c'; row = rows.get(key); if (!row) rows.set(key, row = new Map()); slot = s % CELLS ? x < y ? s : CELLS - s : s ? y : x; }
-        let n = row.get(slot); if (n !== undefined) return n; row.set(slot, n = V.length / 9); point(i, j); const u = i / CELLS, w1 = j / CELLS, w = k / CELLS, mix = q => v[O[0] + q] * u + v[O[1] + q] * w1 + v[O[2] + q] * w, turn = q => v[O[0] + q + 3] * u * u + v[O[1] + q + 3] * w1 * w1 + v[O[2] + q + 3] * w * w + 2 * (between[0][q] * u * w1 + between[1][q] * w1 * w + between[2][q] * w * u); V.push(out[0], out[1], out[2], turn(0), turn(1), turn(2), mix(6), mix(7), v[p.flat ? O[2] + 8 : (i >= j && i >= k ? O[0] : j >= k ? O[1] : O[2]) + 8]); return n; };
-      const open = (i, j, m, n) => { const di = m - i, dj = n - j; if ((di | dj) & 1) return false; point(i, j); const x0 = out[0], y0 = out[1], z0 = out[2]; point(m, n); const x1 = out[0], y1 = out[1], z1 = out[2]; const off = s => { point(i + di * s, j + dj * s); return (out[0] - x0 - (x1 - x0) * s) ** 2 + (out[1] - y0 - (y1 - y0) * s) ** 2 + (out[2] - z0 - (z1 - z0) * s) ** 2; }; return off(0.5) > tol * tol || !((di | dj) & 3) && (off(0.25) > tol * tol || off(0.75) > tol * tol); };
-      const cut = (a, b, c) => { const ab = open(...a, ...b), bc = open(...b, ...c), ca = open(...c, ...a), n = ab + bc + ca, mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; if (!n) { I.push(corner(...a), corner(...b), corner(...c)); return; } if (n === 3) { const x = mid(a, b), y = mid(b, c), z = mid(c, a); cut(a, x, z); cut(x, b, y); cut(z, y, c); cut(x, y, z); return; }
-        if (n === 1) { const [p, q, r] = ab ? [a, b, c] : bc ? [b, c, a] : [c, a, b], m = mid(p, q); cut(p, m, r); cut(m, q, r); return; } const [p, q, r] = !ab ? [c, a, b] : !bc ? [a, b, c] : [b, c, a], x = mid(p, q), y = mid(r, p); cut(p, x, y); cut(x, q, r); cut(x, r, y); }; // (two sides divided: both touch p)
-      cut([CELLS, 0], [0, CELLS], [0, 0]); } ranges.push([start, I.length - start]); } levels.push(ranges); }
-  const own = fittings(new Float64Array(parts.filter(p => p.t === 0).flatMap(p => Array.from({ length: p.n * 3 }, (_, i) => p.v[Math.floor(i / 3) * 11 + i % 3])))), first = V.length / 9, extra = [I.length, own.I.length]; for (const x of own.V) V.push(x); for (const i of own.I) I.push(first + i);
-  const start = V.length / 9; for (const x of rear.V) V.push(x); for (const i of rear.I) I.push(start+i); extra[1] += rear.I.length;
-  const n = V.length / 9, B = new ArrayBuffer(n * WORDS * 4), F = new Float32Array(B), U = new Uint32Array(B); for (let i = 0, o = 0; i < V.length; i += 9, o += WORDS) { F[o] = V[i]; F[o + 1] = V[i + 1]; F[o + 2] = V[i + 2]; F[o + 3] = V[i + 6]; F[o + 4] = V[i + 7]; U[o + 5] = V[i + 8]; const l = Math.hypot(V[i + 3], V[i + 4], V[i + 5]); U[o + 6] = l < 0.1 ? 0 : [3, 4, 5].reduce((s, k, j) => s | (Math.round(V[i + k] / l * 511) & 1023) << j * 10, 1 << 30) >>> 0; }
-  return { data: U, index: n > 65535 ? new Uint32Array(I) : new Uint16Array(I), levels, extra, lamps, edges: E, P }; }
+  const L0 = lodOuts[0], L1 = lodOuts[1], L2 = lodOuts[2];
+  L0.nv = L0.ni = L1.nv = L1.ni = L2.nv = L2.ni = 0;
+  const ranges0 = new Array(parts.length), ranges1 = new Array(parts.length), ranges2 = new Array(parts.length);
+
+  for (let pi = 0; pi < parts.length; pi++) {
+    const p = parts[pi], pv = p.v, pn = p.n, pfrom = p.from, pFlat = !!p.flat;
+    const s0 = L0.ni, s1 = L1.ni, s2 = L2.ni;
+    curPStamp = ++partStamp; if (curPStamp === 0x7fffffff) { L0.cStamp.fill(0); L1.cStamp.fill(0); L2.cStamp.fill(0); L0.rStamp.fill(0); L1.rStamp.fill(0); L2.rStamp.fill(0); curPStamp = partStamp = 1; }
+    ensureRows(L0, pn); ensureRows(L1, pn); ensureRows(L2, pn);
+    L0.rCount = L1.rCount = L2.rCount = 0;
+    const sn = pow2(pn * 2 + 16);
+    if (sn > seenCap) { seenCap = sn; seenHt = new Int32Array(sn); seenStamp = new Int32Array(sn); seenGen = 0; }
+    if (pn > seenAt.length) { const nc = pow2(pn); seenAt = new Int32Array(nc); seenOff = new Int32Array(nc); seenCol = new Float64Array(nc); }
+    const sg = ++seenGen; if (sg === 0x7fffffff) { seenStamp.fill(0); seenGen = 1; }
+    const sMask = seenCap - 1;
+    let seenN = 0;
+
+    for (let t = 0; t < pn; t += 3) {
+      const k0 = pfrom + t;
+      ta = at[k0]; tb = at[k0 + 1]; tc = at[k0 + 2];
+      if (ta === tb || tb === tc || ta === tc) continue;
+      te0 = sTriE[k0];
+      if (te0 >= 0) { te1 = sTriE[k0 + 1]; te2 = sTriE[k0 + 2]; }
+      else { te0 = findEdge(ta, tb); if (te0 < 0) continue; te1 = findEdge(tb, tc); if (te1 < 0) continue; te2 = findEdge(tc, ta); if (te2 < 0) continue; }
+      const O0 = t * 11, O1 = O0 + 11, O2 = O0 + 22;
+      col2 = pv[O2 + 8];
+      col0 = pFlat ? col2 : pv[O0 + 8];
+      col1 = pFlat ? col2 : pv[O1 + 8];
+      n0x = pv[O0 + 3]; n0y = pv[O0 + 4]; n0z = pv[O0 + 5]; u0 = pv[O0 + 6]; v0t = pv[O0 + 7];
+      n1x = pv[O1 + 3]; n1y = pv[O1 + 4]; n1z = pv[O1 + 5]; u1 = pv[O1 + 6]; v1t = pv[O1 + 7];
+      n2x = pv[O2 + 3]; n2y = pv[O2 + 4]; n2z = pv[O2 + 5]; u2 = pv[O2 + 6]; v2t = pv[O2 + 7];
+      // Inline corner deduplication (id0, id1, id2)
+      for (let j = 0; j < 3; j++) {
+        const av = j === 0 ? ta : j === 1 ? tb : tc;
+        const o = j === 0 ? O0 : j === 1 ? O1 : O2;
+        const col = j === 0 ? col0 : j === 1 ? col1 : col2;
+        const nx = pv[o + 3], ny = pv[o + 4], nz = pv[o + 5], tu = pv[o + 6], tv = pv[o + 7];
+        let slot = ((Math.imul(av, 0x9e3779b1) ^ Math.imul((nx * 1024) | 0, 73856093) ^ Math.imul((ny * 1024) | 0, 19349663) ^ Math.imul((nz * 1024) | 0, 83492791) ^ Math.imul((tu * 1024) | 0, 2654435761) ^ Math.imul((tv * 1024) | 0, 2246822519) ^ (col | 0)) >>> 0) & sMask;
+        let k = -1;
+        while (seenStamp[slot] === sg) {
+          const kk = seenHt[slot], so = seenOff[kk];
+          if (seenAt[kk] === av && seenCol[kk] === col && pv[so + 3] === nx && pv[so + 4] === ny && pv[so + 5] === nz && pv[so + 6] === tu && pv[so + 7] === tv) { k = kk; break; }
+          slot = (slot + 1) & sMask;
+        }
+        if (k < 0) { k = seenN++; seenStamp[slot] = sg; seenHt[slot] = k; seenAt[k] = av; seenOff[k] = o; seenCol[k] = col; }
+        if (j === 0) id0 = k; else if (j === 1) id1 = k; else id2 = k;
+      }
+      const a3 = ta * 3, b3 = tb * 3, c3 = tc * 3;
+      pax = P[a3]; pay = P[a3 + 1]; paz = P[a3 + 2];
+      pbx = P[b3]; pby = P[b3 + 1]; pbz = P[b3 + 2];
+      pcx = P[c3]; pcy = P[c3 + 1]; pcz = P[c3 + 2];
+      // Fast path: all three edges are straight -> open() is always false for all 3 LODs
+      if (eStraight[te0] && eStraight[te1] && eStraight[te2]) {
+        emitOneTri(L0); emitOneTri(L1); emitOneTri(L2);
+        continue;
+      }
+      const e03 = te0 * 3, e13 = te1 * 3, e23 = te2 * 3;
+      te0a = eA[te0] === ta ? 1 : 0;
+      if (te0a) { ab1x = eHa[e03]; ab1y = eHa[e03 + 1]; ab1z = eHa[e03 + 2]; ab2x = eHb[e03]; ab2y = eHb[e03 + 1]; ab2z = eHb[e03 + 2]; }
+      else { ab1x = eHb[e03]; ab1y = eHb[e03 + 1]; ab1z = eHb[e03 + 2]; ab2x = eHa[e03]; ab2y = eHa[e03 + 1]; ab2z = eHa[e03 + 2]; }
+      te1a = eA[te1] === tb ? 1 : 0;
+      if (te1a) { bc1x = eHa[e13]; bc1y = eHa[e13 + 1]; bc1z = eHa[e13 + 2]; bc2x = eHb[e13]; bc2y = eHb[e13 + 1]; bc2z = eHb[e13 + 2]; }
+      else { bc1x = eHb[e13]; bc1y = eHb[e13 + 1]; bc1z = eHb[e13 + 2]; bc2x = eHa[e13]; bc2y = eHa[e13 + 1]; bc2z = eHa[e13 + 2]; }
+      te2a = eA[te2] === tc ? 1 : 0;
+      if (te2a) { ca1x = eHa[e23]; ca1y = eHa[e23 + 1]; ca1z = eHa[e23 + 2]; ca2x = eHb[e23]; ca2y = eHb[e23 + 1]; ca2z = eHb[e23 + 2]; }
+      else { ca1x = eHb[e23]; ca1y = eHb[e23 + 1]; ca1z = eHb[e23 + 2]; ca2x = eHa[e23]; ca2y = eHa[e23 + 1]; ca2z = eHa[e23 + 2]; }
+      midx = (eHa[e03] + eHb[e03] + eHa[e13] + eHb[e13] + eHa[e23] + eHb[e23]) / 4 - (pax + pbx + pcx) / 6;
+      midy = (eHa[e03 + 1] + eHb[e03 + 1] + eHa[e13 + 1] + eHb[e13 + 1] + eHa[e23 + 1] + eHb[e23 + 1]) / 4 - (pay + pby + pcy) / 6;
+      midz = (eHa[e03 + 2] + eHb[e03 + 2] + eHa[e13 + 2] + eHb[e13 + 2] + eHa[e23 + 2] + eHb[e23 + 2]) / 4 - (paz + pbz + pcz) / 6;
+      // the normal in the middle of an edge
+      for (let j = 0; j < 3; j++) {
+        const ei = j === 0 ? te0 : j === 1 ? te1 : te2;
+        const oa = (j === 0 ? O0 : j === 1 ? O1 : O2) + 3, ob = (j === 0 ? O1 : j === 1 ? O2 : O0) + 3;
+        const nx = pv[oa] + pv[ob], ny = pv[oa + 1] + pv[ob + 1], nz = pv[oa + 2] + pv[ob + 2];
+        const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        let rx, ry, rz;
+        if (l < 0.2 || (eFlags[ei] & 2) || !(eFlags[ei] & 1) || eN[ei] < 2 || pv[oa] * pv[ob] + pv[oa + 1] * pv[ob + 1] + pv[oa + 2] * pv[ob + 2] > 0.9995) {
+          if (l < 0.2) { rx = nx; ry = ny; rz = nz; } else { rx = nx * 0.5; ry = ny * 0.5; rz = nz * 0.5; }
+        } else {
+          const f3 = j === 0 ? a3 : j === 1 ? b3 : c3, g3 = j === 0 ? b3 : j === 1 ? c3 : a3;
+          const dx = P[g3] - P[f3], dy = P[g3 + 1] - P[f3 + 1], dz = P[g3 + 2] - P[f3 + 2];
+          const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          let s = (dx * nx + dy * ny + dz * nz) / l / dl;
+          if (s < -0.35) s = -0.35; else if (s > 0.35) s = 0.35;
+          s = s * 2 / dl;
+          const mx = nx / l - s * dx, my = ny / l - s * dy, mz = nz / l - s * dz, h = Math.sqrt(mx * mx + my * my + mz * mz) || 1;
+          rx = mx / h; ry = my / h; rz = mz / h;
+        }
+        if (j === 0) { b0x = rx; b0y = ry; b0z = rz; } else if (j === 1) { b1x = rx; b1y = ry; b1z = rz; } else { b2x = rx; b2y = ry; b2z = rz; }
+      }
+      curStamp = ++gStamp; if (curStamp === 0x7fffffff) { gridStamp.fill(0); ownStamp0.fill(0); ownStamp1.fill(0); ownStamp2.fill(0); curStamp = gStamp = 1; }
+      // Seed the 3 corners directly into the grid cache
+      gridStamp[272] = curStamp; gridX[272] = pax; gridY[272] = pay; gridZ[272] = paz;
+      gridStamp[16] = curStamp; gridX[16] = pbx; gridY[16] = pby; gridZ[16] = pbz;
+      gridStamp[0] = curStamp; gridX[0] = pcx; gridY[0] = pcy; gridZ[0] = pcz;
+      const pre0 = L0.ni;
+      curLod = L0; curOwnS = ownStamp0; curOwnV = ownVal0; curTol2 = TOL2_0; cut(CELLS, 0, 0, CELLS, 0, 0);
+      if (L0.ni === pre0 + 3) {
+        // Did not split at finest tolerance -> cannot split at coarser tolerances
+        emitOneTri(L1); emitOneTri(L2);
+      } else {
+        const pre1 = L1.ni;
+        curLod = L1; curOwnS = ownStamp1; curOwnV = ownVal1; curTol2 = TOL2_1; cut(CELLS, 0, 0, CELLS, 0, 0);
+        if (L1.ni === pre1 + 3) emitOneTri(L2);
+        else { curLod = L2; curOwnS = ownStamp2; curOwnV = ownVal2; curTol2 = TOL2_2; cut(CELLS, 0, 0, CELLS, 0, 0); }
+      }
+    }
+    ranges0[pi] = [s0, L0.ni - s0];
+    ranges1[pi] = [s1, L1.ni - s1];
+    ranges2[pi] = [s2, L2.ni - s2];
+  }
+  const offI1 = L0.ni, offI2 = L0.ni + L1.ni;
+  for (let pi = 0; pi < parts.length; pi++) { ranges1[pi][0] += offI1; ranges2[pi][0] += offI2; }
+  const levels = [ranges0, ranges1, ranges2];
+
+  let tLen = 0;
+  for (let pi = 0; pi < parts.length; pi++) if (parts[pi].t === 0) tLen += parts[pi].n * 3;
+  const T = new Float64Array(tLen);
+  let to = 0;
+  for (let pi = 0; pi < parts.length; pi++) {
+    const p = parts[pi]; if (p.t !== 0) continue;
+    const pv = p.v, pn = p.n;
+    for (let i = 0, o = 0; i < pn; i++, o += 11) { T[to++] = pv[o]; T[to++] = pv[o + 1]; T[to++] = pv[o + 2]; }
+  }
+  const own = fittings(T);
+  const nv0 = L0.nv, nv1 = L1.nv, nv2 = L2.nv, nvOwn = own.V.length / 9, nvRear = rear.V.length / 9;
+  const firstOwn = nv0 + nv1 + nv2, firstRear = firstOwn + nvOwn, totalV = firstRear + nvRear;
+  const totalI = offI2 + L2.ni + own.I.length + rear.I.length;
+  const extra = [offI2 + L2.ni, own.I.length + rear.I.length];
+
+  const B = new ArrayBuffer(totalV * WORDS * 4), F = new Float32Array(B), U = new Uint32Array(B);
+  U.set(L0.U.subarray(0, nv0 * WORDS), 0);
+  U.set(L1.U.subarray(0, nv1 * WORDS), nv0 * WORDS);
+  U.set(L2.U.subarray(0, nv2 * WORDS), (nv0 + nv1) * WORDS);
+  let vo = firstOwn * WORDS;
+  for (const src of [own.V, rear.V]) {
+    for (let i = 0; i < src.length; i += 9, vo += WORDS) {
+      F[vo] = src[i]; F[vo + 1] = src[i + 1]; F[vo + 2] = src[i + 2];
+      F[vo + 3] = src[i + 6]; F[vo + 4] = src[i + 7];
+      U[vo + 5] = src[i + 8]; U[vo + 6] = packNormal(src[i + 3], src[i + 4], src[i + 5]);
+    }
+  }
+  const index = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
+  let io = 0;
+  for (let i = 0, n = L0.ni, src = L0.I; i < n; i++) index[io++] = src[i];
+  for (let i = 0, n = L1.ni, src = L1.I; i < n; i++) index[io++] = src[i] + nv0;
+  for (let i = 0, n = L2.ni, src = L2.I, off = nv0 + nv1; i < n; i++) index[io++] = src[i] + off;
+  for (let i = 0, n = own.I.length, src = own.I; i < n; i++) index[io++] = src[i] + firstOwn;
+  for (let i = 0, n = rear.I.length, src = rear.I; i < n; i++) index[io++] = src[i] + firstRear;
+
+  if (!needEdges) return { data: U, index, levels, extra, lamps };
+  const edges = new Array(eCount);
+  for (let ei = 0; ei < eCount; ei++) {
+    const e3 = ei * 3;
+    edges[ei] = {
+      a: eA[ei], b: eB[ei], n: eN[ei], smooth: (eFlags[ei] & 1) !== 0,
+      fold: eFold[ei], first: eFirst[ei], last: eLast[ei] < 0 ? undefined : eLast[ei],
+      ha: [eHa[e3], eHa[e3 + 1], eHa[e3 + 2]], hb: [eHb[e3], eHb[e3 + 1], eHb[e3 + 2]],
+    };
+  }
+  return { data: U, index, levels, extra, lamps, edges, P: P.slice(0, count * 3) };
+}
 // Parts that the original's cars do not have: an antenna and hooks to tow the car away by. Where they go is found by feeling along the body: `T`: its triangles, nine numbers each. Gives corners as in rounded() above and triangles
-export function fittings(T) { const V = [], I = [], n = T.length, hit = (o, k, way, face) => { let best = null; const a = (k + 1) % 3, b = (k + 2) % 3; for (let i = 0; i < n; i += 9) { const x0 = T[i + a] - o[a], y0 = T[i + b] - o[b], x1 = T[i + 3 + a] - o[a], y1 = T[i + 3 + b] - o[b], x2 = T[i + 6 + a] - o[a], y2 = T[i + 6 + b] - o[b], w2 = x0 * y1 - x1 * y0, w0 = x1 * y2 - x2 * y1, w1 = x2 * y0 - x0 * y2, all = w0 + w1 + w2; if (Math.abs(all) < 1e-9 || w0 * all < 0 || w1 * all < 0 || w2 * all < 0) continue; const s = (w0 * T[i + k] + w1 * T[i + 3 + k] + w2 * T[i + 6 + k]) / all; if (best && (s - best.s) * way > 0) continue;
-      const u = [T[i + 3] - T[i], T[i + 4] - T[i + 1], T[i + 5] - T[i + 2]], v = [T[i + 6] - T[i], T[i + 7] - T[i + 1], T[i + 8] - T[i + 2]], g = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; best = { s, flat: Math.abs(g[k]) / (Math.hypot(...g) || 1) }; } return best && best.flat > face ? best.s : null; }; // the first surface along axis k, seen from outside, if it faces that way
-  const corner = (p, m, col) => (V.push(...p, ...m, 0, 0, col), V.length / 9 - 1), tube = (P, R, col, side) => { let old = null; P.forEach((p, i) => { const q = P[Math.max(0, i - 1)], z = P[Math.min(P.length - 1, i + 1)], d = z.map((x, k) => x - q[k]), l = Math.hypot(...d), t = d.map(x => x / l), e = side, f = [t[1] * e[2] - t[2] * e[1], t[2] * e[0] - t[0] * e[2], t[0] * e[1] - t[1] * e[0]], ring = Array.from({ length: 6 }, (_, k) => { const a = k / 6 * 2 * Math.PI, m = [0, 1, 2].map(j => e[j] * Math.cos(a) + f[j] * Math.sin(a)); return corner(p.map((x, j) => x + m[j] * R[i]), m, col); }); if (old) for (let k = 0; k < 6; k++) { const k1 = (k + 1) % 6; I.push(old[k], old[k1], ring[k], ring[k], old[k1], ring[k1]); } old = ring; }); };
+export function fittings(T) {
+  const V = [], I = [], n = T.length, nTri = n / 9;
+  if (nTri * 6 > hitBox.length) hitBox = new Float64Array(pow2(nTri) * 6);
+  const hb = hitBox;
+  for (let t = 0, i = 0, bo = 0; t < nTri; t++, i += 9, bo += 6) {
+    const x0 = T[i], x1 = T[i + 3], x2 = T[i + 6], y0 = T[i + 1], y1 = T[i + 4], y2 = T[i + 7], z0 = T[i + 2], z1 = T[i + 5], z2 = T[i + 8];
+    hb[bo] = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    hb[bo + 1] = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    hb[bo + 2] = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    hb[bo + 3] = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    hb[bo + 4] = z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2);
+    hb[bo + 5] = z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2);
+  }
+  const hit = (o, k, way, face) => {
+    let bestS = 0, bestFlat = 0, hasBest = false;
+    if (k === 1) {
+      const ox = o[0], oz = o[2];
+      for (let t = 0, i = 0, bo = 0; t < nTri; t++, i += 9, bo += 6) {
+        if (oz < hb[bo + 4] || oz > hb[bo + 5] || ox < hb[bo] || ox > hb[bo + 1]) continue;
+        const x0 = T[i + 2] - oz, y0 = T[i] - ox, x1 = T[i + 5] - oz, y1 = T[i + 3] - ox, x2 = T[i + 8] - oz, y2 = T[i + 6] - ox;
+        const w2 = x0 * y1 - x1 * y0, w0 = x1 * y2 - x2 * y1, w1 = x2 * y0 - x0 * y2, all = w0 + w1 + w2;
+        if (Math.abs(all) < 1e-9 || w0 * all < 0 || w1 * all < 0 || w2 * all < 0) continue;
+        const s = (w0 * T[i + 1] + w1 * T[i + 4] + w2 * T[i + 7]) / all;
+        if (hasBest && (s - bestS) * way > 0) continue;
+        const ux = T[i + 3] - T[i], uy = T[i + 4] - T[i + 1], uz = T[i + 5] - T[i + 2];
+        const vx = T[i + 6] - T[i], vy = T[i + 7] - T[i + 1], vz = T[i + 8] - T[i + 2];
+        const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+        bestS = s; bestFlat = Math.abs(gy) / (Math.sqrt(gx * gx + gy * gy + gz * gz) || 1); hasBest = true;
+      }
+    } else if (k === 0) {
+      const oy = o[1], oz = o[2];
+      for (let t = 0, i = 0, bo = 0; t < nTri; t++, i += 9, bo += 6) {
+        if (oz < hb[bo + 4] || oz > hb[bo + 5] || oy < hb[bo + 2] || oy > hb[bo + 3]) continue;
+        const x0 = T[i + 1] - oy, y0 = T[i + 2] - oz, x1 = T[i + 4] - oy, y1 = T[i + 5] - oz, x2 = T[i + 7] - oy, y2 = T[i + 8] - oz;
+        const w2 = x0 * y1 - x1 * y0, w0 = x1 * y2 - x2 * y1, w1 = x2 * y0 - x0 * y2, all = w0 + w1 + w2;
+        if (Math.abs(all) < 1e-9 || w0 * all < 0 || w1 * all < 0 || w2 * all < 0) continue;
+        const s = (w0 * T[i] + w1 * T[i + 3] + w2 * T[i + 6]) / all;
+        if (hasBest && (s - bestS) * way > 0) continue;
+        const ux = T[i + 3] - T[i], uy = T[i + 4] - T[i + 1], uz = T[i + 5] - T[i + 2];
+        const vx = T[i + 6] - T[i], vy = T[i + 7] - T[i + 1], vz = T[i + 8] - T[i + 2];
+        const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+        bestS = s; bestFlat = Math.abs(gx) / (Math.sqrt(gx * gx + gy * gy + gz * gz) || 1); hasBest = true;
+      }
+    } else {
+      const ox = o[0], oy = o[1];
+      for (let t = 0, i = 0, bo = 0; t < nTri; t++, i += 9, bo += 6) {
+        if (ox < hb[bo] || ox > hb[bo + 1] || oy < hb[bo + 2] || oy > hb[bo + 3]) continue;
+        const x0 = T[i] - ox, y0 = T[i + 1] - oy, x1 = T[i + 3] - ox, y1 = T[i + 4] - oy, x2 = T[i + 6] - ox, y2 = T[i + 7] - oy;
+        const w2 = x0 * y1 - x1 * y0, w0 = x1 * y2 - x2 * y1, w1 = x2 * y0 - x0 * y2, all = w0 + w1 + w2;
+        if (Math.abs(all) < 1e-9 || w0 * all < 0 || w1 * all < 0 || w2 * all < 0) continue;
+        const s = (w0 * T[i + 2] + w1 * T[i + 5] + w2 * T[i + 8]) / all;
+        if (hasBest && (s - bestS) * way > 0) continue;
+        const ux = T[i + 3] - T[i], uy = T[i + 4] - T[i + 1], uz = T[i + 5] - T[i + 2];
+        const vx = T[i + 6] - T[i], vy = T[i + 7] - T[i + 1], vz = T[i + 8] - T[i + 2];
+        const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+        bestS = s; bestFlat = Math.abs(gz) / (Math.sqrt(gx * gx + gy * gy + gz * gz) || 1); hasBest = true;
+      }
+    }
+    return hasBest && bestFlat > face ? bestS : null;
+  };
+  const tube = (P, R, col, side) => {
+    const ex = side[0], ey = side[1], ez = side[2], lastIdx = P.length - 1;
+    let old0 = -1;
+    for (let i = 0; i <= lastIdx; i++) {
+      const q = P[i > 0 ? i - 1 : 0], z = P[i < lastIdx ? i + 1 : lastIdx], p = P[i], rad = R[i];
+      const dx = z[0] - q[0], dy = z[1] - q[1], dz = z[2] - q[2], l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const tx = dx / l, ty = dy / l, tz = dz / l;
+      const fx = ty * ez - tz * ey, fy = tz * ex - tx * ez, fz = tx * ey - ty * ex;
+      const ring0 = V.length / 9;
+      for (let k = 0; k < 6; k++) {
+        const ca = Math.cos(k / 6 * 2 * Math.PI), sa = Math.sin(k / 6 * 2 * Math.PI);
+        const mx = ex * ca + fx * sa, my = ey * ca + fy * sa, mz = ez * ca + fz * sa;
+        V.push(p[0] + mx * rad, p[1] + my * rad, p[2] + mz * rad, mx, my, mz, 0, 0, col);
+      }
+      if (old0 >= 0) for (let k = 0; k < 6; k++) { const k1 = (k + 1) % 6; I.push(old0 + k, old0 + k1, ring0 + k, ring0 + k, old0 + k1, ring0 + k1); }
+      old0 = ring0;
+    }
+  };
   // In place of texture coordinates, the offset from the edge, marked for place() in shaders.js.
-  wing(T, (p, m, col, x, y) => (V.push(...p, ...m, x - 32, y, col), V.length / 9 - 1), I);
+  wing(T, (p, m, col, x, y) => (V.push(p[0], p[1], p[2], m[0], m[1], m[2], x - 32, y, col), V.length / 9 - 1), I);
   // a rising floor under the tail, but not on the 911: its engine hangs behind the rear axle, where the floor would have to rise. It is the only racing car here that ends so soon (2 m from its middle)
-  let tail = 0; for (let i = 0; i < n; i += 3) tail = Math.min(tail, T[i]); if (tail < -2.01) diffuser(hit, V, I); splitter(T,V,I,hit);
+  let tail = 0; for (let i = 0; i < n; i += 3) if (T[i] < tail) tail = T[i];
+  if (tail < -2.01) diffuser(hit, V, I); splitter(T, V, I, hit);
   // antenna: on the roof behind its highest point, on open cars on the deck in front of the driver
   let top = null, x0 = 0; for (let x = -0.9; x <= 0.9; x += 0.1) { const y = hit([x, 0, 0.02], 1, -1, 0.8); if (y !== null && (top === null || y > top)) { top = y; x0 = x; } } if (top !== null) { const wide = [-0.28, 0.28].every(z => { const y = hit([x0, 0, z], 1, -1, 0.7); return y !== null && y > top - 0.09; }); for (const [x, z] of wide ? [[x0 - 0.22, 0.13], [x0 - 0.1, 0.1], [x0, 0.02]] : [[1.25, 0.2], [1.05, 0.2], [1.45, 0.12]]) { const y = hit([x, 0, z], 1, -1, 0.85); if (y === null) continue; const l = wide ? 0.36 : 0.30; tube([[x, y - 0.01, z], [x, y + 0.012, z], [x - 0.003, y + 0.03, z]], [0.021, 0.017, 0.007], 0xff141414, [0, 0, 1]); tube([0, 0.33, 0.66, 1].map(t => [x - 0.003 - l * 0.30 * t - 0.03 * t * t, y + 0.03 + l * t, z]), [0.0042, 0.0036, 0.003, 0.0022], 0xff101010, [0, 0, 1]); break; } }
   // hooks at the tail on the right and at the nose on the left, far out: in the middle there are names
   for (const [way, side] of [[-1, 1], [1, -1]]) { let at = null; for (const q of [0.62, 0.68, 0.56, 0.5, 0.44].map(z => z * side)) for (let y = 0.22; y < 0.5 && !at; y += 0.04) { const x = hit([0, y, q], 0, -way, 0.55); if (x !== null && x * way > 1.6 && [[0.05, 0], [-0.05, 0], [0, 0.06], [0, -0.06]].every(([a, b]) => { const n = hit([0, y + a, q + b], 0, -way, 0.4); return n !== null && Math.abs(n - x) < 0.08; })) at = [x, y, q]; } if (!at) continue; const [x, y, q] = at; tube(Array.from({ length: 9 }, (_, i) => { const a = i / 8 * Math.PI; return [x + way * (Math.sin(a) * 0.055 - 0.008), y + 0.034 * Math.cos(a), q]; }), Array(9).fill(0.0085), 0xffc81e10, [0, 0, 1]); }
-  return { V, I }; }
-if (globalThis.WorkerGlobalScope && self.name === 'rounder') onmessage = ({ data: { id, parts } }) => { try { const { data, index, levels, extra, lamps } = rounded(parts); postMessage({ id, data, index, levels, extra, lamps }, [data.buffer, index.buffer]); } catch (e) { console.warn('A car stays as it is: ' + e.message); postMessage({ id }); } };
+  return { V, I };
+}
+if (globalThis.WorkerGlobalScope && self.name === 'rounder') onmessage = ({ data: { id, parts } }) => { try { const { data, index, levels, extra, lamps } = rounded(parts, { needEdges: false }); postMessage({ id, data, index, levels, extra, lamps }, [data.buffer, index.buffer]); } catch (e) { console.warn('A car stays as it is: ' + e.message); postMessage({ id }); } };
