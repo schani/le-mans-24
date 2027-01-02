@@ -56,8 +56,17 @@ function walk() {
 // cloth: x and y are bent by the wind in PUT
 function flag(nx, ny) { const f = form(), at = []; for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) at.push(f.add([i / nx, j / ny, 0], [0, 0, 1], [i / nx, j / ny, 6])); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i; f.quad(a, a + 1, a + nx + 2, a + nx + 1); } return f; }
 const W3 = [[0, 0], [0.07, 0.028], [0.2, 0.08], [0.34, 0.08], [0.46, 0.012], [0.54, 0.012], [0.66, 0.08], [0.8, 0.08], [0.93, 0.028], [1, 0]], W2 = [[0, 0.01], [0.27, 0.08], [0.5, 0.012], [0.73, 0.08], [1, 0.01]], W1 = [[0, 0.05], [1, 0.05]];
-const bay = walk();
-const KINDS = { stack: { forms: [stack(14, [[0, 0.88], [0.13, 0.975], [0.5, 1.0], [0.87, 0.975]]), stack(8, [[0, 0.88], [0.5, 1.0]]), stack(6, [])], far: [45, 120] }, rail: { forms: [rail(W3, [0.125, 0.625]), rail(W2, [0.125, 0.625]), rail(W1, [])], far: [130, 300] }, post: { forms: [post(8), post(4), post(3)], far: [80, 220] }, walk: { forms: [bay, bay, bay], far: [130, 300] }, flag: { forms: [flag(24, 8), flag(14, 5), flag(8, 2)], far: [110, 260] } };
+const KINDS = { stack: { far: [45, 120] }, rail: { far: [130, 300] }, post: { far: [80, 220] }, walk: { far: [130, 300] }, flag: { far: [110, 260] } };
+let THING_MESH = null;
+function thingMesh() {
+  if (THING_MESH) return THING_MESH;
+  const bay = walk(), defs = { stack: [stack(14, [[0, 0.88], [0.13, 0.975], [0.5, 1.0], [0.87, 0.975]]), stack(8, [[0, 0.88], [0.5, 1.0]]), stack(6, [])], rail: [rail(W3, [0.125, 0.625]), rail(W2, [0.125, 0.625]), rail(W1, [])], post: [post(8), post(4), post(3)], walk: [bay, bay, bay], flag: [flag(24, 8), flag(14, 5), flag(8, 2)] };
+  const at = [], tri = [], forms = {};
+  for (const k in defs) forms[k] = defs[k].map(f => { const base = at.length, first = tri.length; for (let i = 0; i < f.at.length; i++) at.push(f.at[i]); for (let i = 0; i < f.tri.length; i++) tri.push(base + f.tri[i]); return { first, count: tri.length - first }; });
+  const verts = new Float32Array(at.length * 9);
+  for (let i = 0; i < at.length; i++) verts.set(at[i], i * 9);
+  return THING_MESH = { verts, idx: new Uint16Array(tri), forms };
+}
 // ---- drawing
 const PUT = `layout(location = 0) in vec3 aP; layout(location = 1) in vec3 aN; layout(location = 2) in vec3 aQ; layout(location = 3) in vec4 iA; layout(location = 4) in vec4 iB; layout(location = 5) in vec4 iC; layout(location = 6) in vec4 iD; // iA: A, place in the picture there; iB: the same for B; iC: direction outwards (angle), lean, height, depth; iD: the picture at the ground and at the top, element, baked light
 float h1(float n) { return fract(sin(n * 127.1 + 311.7) * 43758.5453); }
@@ -100,8 +109,8 @@ const NEAR_VS = F + PLACE + PUT + `void main() { vec3 n; gl_Position = clip(put(
 export class Things {
   dry() { return [0, 1].map(k => this.s.program(VS, (this.s.style?.thing.fs ?? FS).replace('void main()', `const int KIND = ${k};\nvoid main()`), this.s.style?.units)); }
   wet() { return [0, 1].map(k => this.s.program(VS, FS.replace('void main()', `\n#define WET\nconst int KIND = ${k};\nvoid main()`))); }
-  constructor(s) { this.s = s; const { gl } = s; if (!s.wetStart) this.p = this.dry(); this.near = s.printed ? null : s.program(NEAR_VS, EMPTY); this.shade = s.program(CAST_VS, EMPTY); const at = [], tri = []; this.forms = {}; for (const k in KINDS) this.forms[k] = KINDS[k].forms.map(f => { const base = at.length, first = tri.length; at.push(...f.at); for (const i of f.tri) tri.push(base + i); return { first, count: tri.length - first }; });
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(at.flat()), gl.STATIC_DRAW); for (let k = 0; k < 3; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 36, k * 12); } gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(tri), gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 3; k < 7; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.squares = [];
+  constructor(s) { this.s = s; const { gl } = s; if (!s.wetStart) this.p = this.dry(); this.near = s.printed ? null : s.program(NEAR_VS, EMPTY); this.shade = s.program(CAST_VS, EMPTY); const M = thingMesh(); this.forms = M.forms;
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, M.verts, gl.STATIC_DRAW); for (let k = 0; k < 3; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 36, k * 12); } gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M.idx, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 3; k < 7; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.squares = [];
     this.kindNames = Object.keys(KINDS); this.groups = []; for (let ki = 0; ki < this.kindNames.length; ki++) { const kind = this.kindNames[ki]; for (let l = 0; l < 3; l++) this.groups.push({ kind, l, stack: kind === 'stack', open: kind === 'walk' || kind === 'rail' || kind === 'flag', form: this.forms[kind][l], n: 0, at: 0, count: 0, list: [] }); } }
   // reads the panels. uses: for each element what its picture shows, or null. Triangles that are replaced go to the end of their element, which ends before them from then on (`keep`)
   plant(T, X, V, I, uses) { const { E } = T, tops = new Map(), CELL = 4, key = (x, z) => Math.floor(x / CELL) * 65536 + Math.floor(z / CELL), found = []; this.squares = []; T.banks = []; let any = false;
