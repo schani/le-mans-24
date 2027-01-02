@@ -9,7 +9,12 @@
 static inline bool sim_fun() { return sim_weather.style > 1.5; }
 
 struct DriftState { f64 room[24]; };   // drift.cpp: give the numbers names
-struct TowState   { f64 room[12]; };   // tow.cpp: slipstream and start
+struct TowState { // tow.cpp & contact.cpp: slipstream, start and bounce recovery
+  f64 tow, tow_car, tow_lock;            // slipstream charge 0..1, car ahead (-1 none), 1 until sling boost ends
+  f64 prev_lights, gas_held, press_at;   // countdown tracking: last lights, gas held flag, lights when gas pressed (-1 none)
+  f64 start_val, start_t;                // start result (0, 0..1, -1) and remaining launch/burnout timer (s)
+  f64 bounce_t, stuck_t, pad[2];         // post-bounce align timer (s), stuck timer (s), spare
+};
 struct JellyState { f64 room[24]; };   // jelly.cpp
 struct Boost { f64 left, whole, gain, of; }; // seconds left and in all; share of top speed on top; SimFun.boost_of
 struct FunState { DriftState drift; TowState tow; JellyState jelly; Boost boost; };
