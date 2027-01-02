@@ -162,6 +162,7 @@ export class Renderer {
     if (n4) this._emitOver(recs, own4, n4, 1, s4);
     gl.stencilMask(0); gl.disable(gl.STENCIL_TEST);
     if (n2) { this.resetLast(); gl.enable(gl.BLEND); this._emitOver(recs, ord, n2, 2, s2); gl.disable(gl.BLEND); }
+    if (!this.printed && pic.wheels) { const W = pic.wheels, U = W._u32 ??= new Uint32Array(W.buffer, W.byteOffset, W.length), sn = U[2], at = U[3] + sn * 28; if (sn && at < W.length && U[at]) (this._funHud ? this._funHud.hud(this, pic, own0, n0, own4, n4, own2, n2) : (this._funHudP ??= import('./funhud.js').then(m => { this._funHud = new m.FunHud(); }))); }
     gl.depthMask(true); this.stats.vertices = pic.nv;
   }
   _emitOver(recs, list, count, pass, off) {
