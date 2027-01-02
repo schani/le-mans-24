@@ -530,10 +530,12 @@ export class Bridge {
       rx = cx; ry = cy; rz = cz; rh = ch; curve = cl.curve;
       break;
     }
-    // Rejoin arcade traffic rolling, with room to turn even in a hairpin.
-    const speed = this.ini.arcade ? Math.min(22, Math.sqrt(9 / Math.max(0.001, Math.abs(curve)))) : 6;
+    // Rejoin arcade/bananas traffic rolling, with room to turn even in a hairpin.
+    const speed = this.ini.bananas
+      ? Math.min(28, Math.sqrt(14 / Math.max(0.001, Math.abs(curve))))
+      : this.ini.arcade ? Math.min(22, Math.sqrt(9 / Math.max(0.001, Math.abs(curve)))) : 6;
     sim.place(m.slot, rx, ry, rz, rh, speed);
-    m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = 240;
+    m.badTicks = 0; m.stuckTicks = 0; m.rescueCooldown = this.ini.bananas ? 120 : 240;
     if (m.isPlayer) { this.hands.delta = 0; this.hands.reversing = false; this.hands.revHold = 0; this.hands.gear = c.gear; }
     this.rescues = (this.rescues ?? 0) + 1;
   }
@@ -682,18 +684,27 @@ export class Bridge {
             const allAir = car.wheel[0].touching < 0.5 && car.wheel[1].touching < 0.5 && car.wheel[2].touching < 0.5 && car.wheel[3].touching < 0.5;
             const noGround = car.pos[2] < -40 || (allAir && !sim.ground(car.pos[0], car.pos[1], car.pos[2] + 0.5).found);
             const hanging = allAir && Math.abs(car.vel[2]) < 0.5 && car.speed < 2.0;
-            if (upZ < 0.45 || noGround || hanging) m.badTicks++; else m.badTicks = 0;
+            let wrongWay = false;
+            if (ini.bananas && !inPit && car.speed < 15) {
+              const ln = sim.line(car.pos[0], car.pos[1], car.pos[2]);
+              if (ln.found) {
+                const ch = Math.atan2(2 * (car.q[1] * car.q[2] + car.q[0] * car.q[3]), 1 - 2 * (car.q[2] * car.q[2] + car.q[3] * car.q[3]));
+                wrongWay = Math.cos(ch - ln.heading) < -0.2;
+              }
+            }
+            if (upZ < 0.45 || noGround || hanging || wrongWay) m.badTicks++; else m.badTicks = 0;
             if (m.isPlayer) {
-              if (!inPit && car.speed < 2.0 && raw.throttle > 0.85 && raw.brake < 0.1 && raw.handbrake < 0.1) m.stuckTicks++; else m.stuckTicks = 0;
+              if (!inPit && car.speed < (ini.bananas ? 2.5 : 2.0) && raw.throttle > (ini.bananas ? 0.5 : 0.85) && raw.brake < 0.1 && raw.handbrake < 0.1) m.stuckTicks++; else m.stuckTicks = 0;
             } else {
-              if (!inPit && car.speed < 1.5) m.stuckTicks++; else m.stuckTicks = 0;
+              if (!inPit && car.speed < (ini.bananas ? 2.0 : 1.5)) m.stuckTicks++; else m.stuckTicks = 0;
             }
             let inView = false;
             if (!m.isPlayer && pCar && !noGround) {
               const dx = car.pos[0] - pCar.pos[0], dy = car.pos[1] - pCar.pos[1], d = Math.hypot(dx, dy);
               inView = d < 55 && (dx * pFx + dy * pFy) > 0;
             }
-            const badLim = inView ? 480 : 240, stuckLim = inView ? 720 : 480;
+            const badLim = ini.bananas ? 110 : (inView ? 480 : 240);
+            const stuckLim = ini.bananas ? 120 : (inView ? 720 : 480);
             if (m.badTicks >= badLim || m.stuckTicks >= stuckLim) this.rescueCar(m);
           }
         }

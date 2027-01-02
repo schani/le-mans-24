@@ -627,35 +627,107 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
     }
   }
 
-  // Bananas post-bounce gentle nose-to-track alignment (runs even after leaving the wall)
+  // Bananas post-bounce alignment, gentle self-righting, wrong-way turnback and unsticking
   auto fun_post_align = [&]() {
-    if (!fun || !fun_state) return;
+    if (!fun) return;
     for (int i = 0; i < n; i++) {
       if (bodies[i].mode != 1 && bodies[i].mode != 3) continue;
-      TowState &ts = fun_state(slot_of[i]).tow;
-      if (ts.bounce_t <= 0.0) continue;
-      ts.bounce_t = max(0.0, ts.bounce_t - h);
       const M3 m = axes(bodies[i].q);
-      if (m.z.z < 0.70) continue;
-      const V3 fwd_h = unit(V3{m.x.x, m.x.y, 0.0});
+      const f64 up_z = m.z.z;
+      TowState *ts = fun_state ? &fun_state(slot_of[i]).tow : nullptr;
+      if (ts && ts->bounce_t > 0.0) ts->bounce_t = max(0.0, ts->bounce_t - h);
+
+      // 1. Gentle self-righting by forces when tilted on side or roof (upright within ~0.5-0.8 s)
+      if (up_z < 0.88) {
+        V3 ax = cross(m.z, V3{0.0, 0.0, 1.0});
+        const f64 ax_l = length(ax);
+        if (ax_l > 0.08) ax = ax * (1.0 / ax_l);
+        else {
+          V3 fh = {m.x.x, m.x.y, 0.0};
+          const f64 fl = length(fh);
+          ax = fl > 1e-4 ? (fh * (1.0 / fl)) : V3{1.0, 0.0, 0.0};
+        }
+        const f64 ang = acos(clamp(up_z, -1.0, 1.0));
+        const f64 w_tgt = min(6.0, 5.2 * ang);
+        const f64 w_ax = dot(bodies[i].omega, ax);
+        const f64 dw = clamp(w_tgt - w_ax, -35.0 * h, 35.0 * h);
+        // Damp orthogonal roll/pitch rate so it settles smoothly onto wheels without overshooting
+        V3 w_new = bodies[i].omega + ax * dw;
+        const f64 w_z = w_new.z;
+        V3 w_rp = w_new - ax * dot(w_new, ax);
+        w_rp.z = 0.0;
+        w_new -= w_rp * (1.0 - exp(-12.0 * h));
+        w_new.z = w_z * exp(-4.0 * h);
+        bodies[i].omega = w_new;
+        // Slight vertical clearance while rolling off roof/side so bodywork doesn't catch the ground
+        if (up_z < 0.55 && bodies[i].vel.z < 1.6) {
+          bodies[i].vel.z += min(1.6 - bodies[i].vel.z, 18.0 * h);
+        }
+        continue;
+      }
+
+      // 2. Post-bounce nose alignment AND wrong-way recovery (never stay backwards > ~0.8 s)
       const f64 s_xy = sqrt(bodies[i].vel.x * bodies[i].vel.x + bodies[i].vel.y * bodies[i].vel.y);
+      const V3 fwd_h = unit(V3{m.x.x, m.x.y, 0.0});
       int seg = -1; SimLine ln;
       const bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
-      V3 tgt = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : fwd_h;
-      if (s_xy > 4.0) {
-        const V3 vd = {bodies[i].vel.x / s_xy, bodies[i].vel.y / s_xy, 0.0};
-        if (!has_ln || dot(vd, tgt) > 0.25) tgt = unit(tgt * 0.65 + vd * 0.35);
+      const V3 t_trk = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : fwd_h;
+      const f64 dot_trk = dot(fwd_h, t_trk);
+      const bool wrong_way = has_ln && dot_trk < 0.35;
+      const bool post_bounce = ts && ts->bounce_t > 0.0;
+
+      if (post_bounce || wrong_way) {
+        V3 tgt = t_trk;
+        if (post_bounce && !wrong_way && s_xy > 4.0) {
+          const V3 vd = {bodies[i].vel.x / s_xy, bodies[i].vel.y / s_xy, 0.0};
+          if (!has_ln || dot(vd, tgt) > 0.25) tgt = unit(tgt * 0.65 + vd * 0.35);
+        }
+        const f64 cf = clamp(dot(fwd_h, tgt), -1.0, 1.0);
+        const f64 sf = fwd_h.x * tgt.y - fwd_h.y * tgt.x;
+        f64 ang = atan2(sf, cf);
+        if (abs(ang) > 2.9 && has_ln) ang = (ln.side > 0.0 ? -1.0 : 1.0) * abs(ang);
+        const f64 gain = post_bounce ? 7.0 : 4.8;
+        const f64 wz_tgt = clamp(ang * gain, -5.5, 5.5);
+        V3 om_b = in(m, bodies[i].omega);
+        om_b.z += clamp(wz_tgt - om_b.z, -30.0 * h, 30.0 * h);
+        om_b.x *= exp(-10.0 * h);
+        om_b.y *= exp(-10.0 * h);
+        bodies[i].omega = out(m, om_b);
+        if (wrong_way) {
+          const f64 v_along = bodies[i].vel.x * t_trk.x + bodies[i].vel.y * t_trk.y;
+          if (v_along < -1.0) {
+            const f64 damp = min(1.0, 5.0 * h);
+            bodies[i].vel.x -= t_trk.x * v_along * damp;
+            bodies[i].vel.y -= t_trk.y * v_along * damp;
+          }
+        }
       }
-      const f64 cf = clamp(dot(fwd_h, tgt), -1.0, 1.0);
-      const f64 sf = fwd_h.x * tgt.y - fwd_h.y * tgt.x;
-      f64 ang = atan2(sf, cf);
-      if (abs(ang) > 2.9 && has_ln) ang = (ln.side > 0.0 ? -1.0 : 1.0) * abs(ang);
-      const f64 wz_tgt = clamp(ang * 7.0, -5.5, 5.5);
-      V3 om_b = in(m, bodies[i].omega);
-      om_b.z += clamp(wz_tgt - om_b.z, -30.0 * h, 30.0 * h);
-      om_b.x *= exp(-10.0 * h);
-      om_b.y *= exp(-10.0 * h);
-      bodies[i].omega = out(m, om_b);
+
+      // 3. Unstick a car that is pinned/wedged at standstill while actively trying to drive
+      if (ts && fun_car && has_ln) {
+        const CarState &cw = fun_car(slot_of[i]);
+        const bool trying = cw.throttle_eff > 0.35 && cw.brake_torque[0] < 50.0 && ts->prev_lights <= 0.0;
+        if (trying && s_xy < 2.2) {
+          ts->stuck_t += h;
+          if (ts->stuck_t > 0.70) {
+            // Pull gently off wall toward road & give a rolling shove along track
+            V3 to_rd = {ln.x - bodies[i].pos.x, ln.y - bodies[i].pos.y, 0.0};
+            const f64 dl = length(to_rd);
+            if (dl > 0.5) {
+              to_rd = to_rd * (1.0 / dl);
+              bodies[i].pos.x += to_rd.x * min(1.2, dl * 0.5);
+              bodies[i].pos.y += to_rd.y * min(1.2, dl * 0.5);
+            }
+            bodies[i].vel.x = t_trk.x * 8.0 + (dl > 0.5 ? to_rd.x * 2.0 : 0.0);
+            bodies[i].vel.y = t_trk.y * 8.0 + (dl > 0.5 ? to_rd.y * 2.0 : 0.0);
+            bodies[i].vel.z = max(bodies[i].vel.z, 0.8);
+            ts->bounce_t = max(ts->bounce_t, 0.45);
+            ts->stuck_t = 0.0;
+          }
+        } else {
+          ts->stuck_t = max(0.0, ts->stuck_t - 3.0 * h);
+        }
+      }
     }
   };
 
