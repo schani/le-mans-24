@@ -42,6 +42,7 @@ struct SimDriverState {
   f64 gust_feel;         // [0..1] perceived high-speed aero/gust disturbance
   f64 aero_feel;         // perceived aero ratio (v_air/v)^2 from straight-line pull/braking
   f64 wet_vis;           // smoothed visual road wetness prior [0..1]
+  f64 rub_vis;           // smoothed visual road rubber level [0..1]
   // Stint thermal/wear management (realistic mode)
   f64 tyre_manage;       // [0..1] tyre heat/wear/blister conservation level
   f64 brk_manage;        // [0..1] brake temperature lift-and-coast level
