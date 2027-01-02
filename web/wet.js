@@ -83,8 +83,8 @@ void main() {
   // texel centre so the test still agrees on steeply receding asphalt.
   vec2 uv = gl_FragCoord.xy*uPixel;
   vec2 slope = vec2(dFdx(gl_FragCoord.w),dFdy(gl_FragCoord.w));
-  float d2 = dot(vP, vP);
-  if (d2 > 30625.0 || vN.y <= 0.0 || vN.y*vN.y < 0.5625*dot(vN, vN)) discard;
+  float d2 = dot(vP, vP), maxD = 175.0 - 24.0 * uWeather.z;
+  if (d2 >= maxD * maxD || vN.y <= 0.0 || vN.y*vN.y < 0.5625*dot(vN, vN)) discard;
   vec2 stepUV = uPixel*vec2(textureSize(uNear,0)), ij = gl_FragCoord.xy*stepUV;
   float z = NEAR(texelFetch(uNear, ivec2(ij), 0)).r;
   float predicted = gl_FragCoord.w+dot(slope,(0.5-fract(ij))/stepUV);
@@ -183,8 +183,10 @@ class Water {
     gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, s.glow[0].t); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.tile);
     s.target(this.image); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(0, 0, width, height); gl.useProgram(this.trace.p); gl.uniform2f(this.trace.u.uPixel,1/width,1/height); gl.uniform4fv(this.trace.u.uCarBox,this.cars.box); gl.bindVertexArray(track.vao);
+    const prevD = seen.d; seen.d = Math.min(prevD, 176 - 24 * s.wx.mist);
     gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); s.elements(track.wet[0], seen);
     gl.disable(gl.CULL_FACE); s.elements(track.wet[1], seen);
+    seen.d = prevD;
     this.columns.draw(s,cars,cam);
   }
   // the mirror images for the last pass, which the spray covers too (air.js)
