@@ -6,7 +6,7 @@ import { Engine, HEAP, SRAM } from './engine.js'; import { Hand } from './ta.js'
 const STEP = 1001 / 30; // ms
 // What a copy consists of: the engine's own variables, main memory, sound memory, device registers. (The graphics memory is only written, never read.)
 export const regions = e => e.copied ??= (() => { const x = e.x, first = x.xfPtr(), end = x.__data_end.value, skip = first + 0x50 + 0x240000, s = x.soundSamples.value; // runtime.cpp's variables, then its large constant table, then sound.cpp's variables
-  return [...(skip < s && s - skip < 0x10000 ? [[first, 0x50], [skip, end - skip]] : [[first, end - first]]), [HEAP, 0x10000], [HEAP + 0x1c0000, 0x1000040 - 0x1c0000], [SRAM, 0x200000], [HEAP + 0x1010000, 0x30000]]; })(); // (main memory without the original's program code)
+  return [...(skip < s && s - skip < 0x10000 ? [[first, 0x50], [skip, end - skip]] : [[first, end - first]]), [HEAP, 0x10000], [HEAP + 0x1c0000, 0x1000040 - 0x1c0000], [SRAM, 0x10000], [SRAM + 0x30000, 0x10000], [HEAP + 0x1010000, 0x30000]]; })(); // (main memory without the original's program code; only the sound driver's mailbox/control areas of SRAM, not DSP buffer or sample waveforms)
 const place = (p, a) => (p + 63 & ~63) + (a & 63); // where the part from address `a` goes: aligned like its source, otherwise browsers copy to and from shared memory byte by byte, ten times as slowly
 export const baseSize = e => regions(e).reduce((p, [a, n]) => place(p, a) + n, 0);
 // Tiny inline WebAssembly multi-memory SIMD (i32x4) dirty-page sync: hashes each 4 KB page of engine memory in one 128 B/iter pass and copies only changed pages (~10% of the 16.6 MB).
