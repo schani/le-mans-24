@@ -1,5 +1,5 @@
 // The disc that the browser remembers: { name, extents, data }, see keep.js. Without storage (some private windows) nothing is remembered, and nothing else happens.
-const DB = 'le-mans-disc', VER = 3, META_VER = 1;
+const DB = 'le-mans-disc', VER = 3, META_VER = 1; // META_VER: raise it when the tables of circuits and cars change (verify/stale.mjs notices)
 export const extentsKey = e => e ? e.map(x => x.join(':')).join(',') : '';
 const open = () => new Promise((yes, no) => { const q = indexedDB.open(DB, VER); q.onupgradeneeded = () => { const db = q.result; if (!db.objectStoreNames.contains('disc')) db.createObjectStore('disc'); if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks'); if (!db.objectStoreNames.contains('cache')) db.createObjectStore('cache'); }; q.onsuccess = () => yes(q.result); q.onerror = () => no(q.error); });
 const tx = (db, stores, how, f) => new Promise((yes, no) => { const t = db.transaction(stores, how), r = f(t); t.oncomplete = () => yes(r?.result); t.onerror = t.onabort = () => no(t.error ?? r?.error); });

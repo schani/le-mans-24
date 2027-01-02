@@ -1,6 +1,6 @@
 // Reads models from the disc and makes them ready for drawing, for the choice of circuit and car, so that the pictures of stage.js never have to wait. In a worker of its own.
 import { openDisc, openKept } from './disc.js'; import { openData } from './models.js'; import { circuit, lap } from './circuit.js'; import { prepare } from './scenery.js'; import { pose, HIGH } from './view.js'; import { openCache, extentsKey } from './kept.js';
-const CACHE_VER = 1;
+const CACHE_VER = 1; // raise it when outlines or landscapes are made differently (verify/stale.mjs notices)
 let data, dataP, curSource, dKey = '', cacheP, carMod; const pt2s = new Map(), loadCar = () => carMod ??= import('./car.js');
 const files = (files, remote) => files.map(f => ({ name: f.name, size: f.size, read: remote ? async (o, n) => new Uint8Array(await (await fetch('/disc/' + encodeURIComponent(f.name), { headers: { Range: `bytes=${o}-${Math.min(f.size, o + n) - 1}` } })).arrayBuffer()) : async (o, n) => new Uint8Array(await f.slice(o, o + n).arrayBuffer()) }));
 const discKey = s => s.kept ? 'k:' + extentsKey(s.kept) + ':' + (s.files[0]?.size ?? 0) : 'd:' + s.files.map(f => f.name + '=' + f.size).sort().join('|');
