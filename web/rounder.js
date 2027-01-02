@@ -286,7 +286,7 @@ function pushTri(o, v0, v1, v2) {
 }
 
 // `parts`: for each part of the body its corners, three for each triangle, as 11 numbers: place, normal, place in the picture, colour; `over`: whether it lies on other triangles
-export function rounded(parts, { needEdges = true } = {}) {
+export function rounded(parts, { needEdges = true, lods = needEdges ? 1 : 3 } = {}) {
   const lamps = lenses(parts), rear = ducts(parts); cabin(parts, rear.V, rear.I);
   let all = 0;
   for (let k = 0; k < parts.length; k++) { parts[k].k = k; all += parts[k].n; }
@@ -492,10 +492,10 @@ export function rounded(parts, { needEdges = true } = {}) {
     }
     eStraight[ei] = straight;
   }
-  // division of the triangles, as fine as their curves need it (all 3 LODs share one vertex buffer)
-  const I0 = idxOuts[0], I1 = idxOuts[1], I2 = idxOuts[2];
+  // division of the triangles, as fine as their curves need it (all LODs share one vertex buffer)
+  const I0 = idxOuts[0], I1 = idxOuts[1], I2 = idxOuts[2], allLods = lods > 1;
   vNv = I0.ni = I1.ni = I2.ni = 0;
-  const ranges0 = new Array(parts.length), ranges1 = new Array(parts.length), ranges2 = new Array(parts.length);
+  const ranges0 = new Array(parts.length), ranges1 = allLods ? new Array(parts.length) : null, ranges2 = allLods ? new Array(parts.length) : null;
 
   for (let pi = 0; pi < parts.length; pi++) {
     const p = parts[pi], pv = p.v, pn = p.n, pfrom = p.from, pFlat = !!p.flat;
@@ -552,7 +552,7 @@ export function rounded(parts, { needEdges = true } = {}) {
         else { cStamp[id1] = curPStamp; v1 = cVert[id1] = emitVertex(Math.fround(pbx), Math.fround(pby), Math.fround(pbz), n1x, n1y, n1z, u1, v1t, col1); }
         if (cStamp[id2] === curPStamp) v2 = cVert[id2];
         else { cStamp[id2] = curPStamp; v2 = cVert[id2] = emitVertex(Math.fround(pcx), Math.fround(pcy), Math.fround(pcz), n2x, n2y, n2z, u2, v2t, col2); }
-        pushTri(I0, v0, v1, v2); pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2);
+        pushTri(I0, v0, v1, v2); if (allLods) { pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2); }
         continue;
       }
       const e03 = te0 * 3, e13 = te1 * 3, e23 = te2 * 3;
@@ -594,23 +594,24 @@ export function rounded(parts, { needEdges = true } = {}) {
       gridStamp[0] = curStamp; gridX[0] = pcx; gridY[0] = pcy; gridZ[0] = pcz;
       const pre0 = I0.ni;
       curOut = I0; curTol2 = TOL2_0; cut(CELLS, 0, 0, CELLS, 0, 0);
-      if (I0.ni === pre0 + 3) {
-        const v0 = I0.I[pre0], v1 = I0.I[pre0 + 1], v2 = I0.I[pre0 + 2];
-        pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2);
-      } else {
-        const pre1 = I1.ni;
-        curOut = I1; curTol2 = TOL2_1; cut(CELLS, 0, 0, CELLS, 0, 0);
-        if (I1.ni === pre1 + 3) pushTri(I2, I1.I[pre1], I1.I[pre1 + 1], I1.I[pre1 + 2]);
-        else { curOut = I2; curTol2 = TOL2_2; cut(CELLS, 0, 0, CELLS, 0, 0); }
+      if (allLods) {
+        if (I0.ni === pre0 + 3) {
+          const v0 = I0.I[pre0], v1 = I0.I[pre0 + 1], v2 = I0.I[pre0 + 2];
+          pushTri(I1, v0, v1, v2); pushTri(I2, v0, v1, v2);
+        } else {
+          const pre1 = I1.ni;
+          curOut = I1; curTol2 = TOL2_1; cut(CELLS, 0, 0, CELLS, 0, 0);
+          if (I1.ni === pre1 + 3) pushTri(I2, I1.I[pre1], I1.I[pre1 + 1], I1.I[pre1 + 2]);
+          else { curOut = I2; curTol2 = TOL2_2; cut(CELLS, 0, 0, CELLS, 0, 0); }
+        }
       }
     }
     ranges0[pi] = [s0, I0.ni - s0];
-    ranges1[pi] = [s1, I1.ni - s1];
-    ranges2[pi] = [s2, I2.ni - s2];
+    if (allLods) { ranges1[pi] = [s1, I1.ni - s1]; ranges2[pi] = [s2, I2.ni - s2]; }
   }
   const offI1 = I0.ni, offI2 = I0.ni + I1.ni;
-  for (let pi = 0; pi < parts.length; pi++) { ranges1[pi][0] += offI1; ranges2[pi][0] += offI2; }
-  const levels = [ranges0, ranges1, ranges2];
+  if (allLods) for (let pi = 0; pi < parts.length; pi++) { ranges1[pi][0] += offI1; ranges2[pi][0] += offI2; }
+  const levels = allLods ? [ranges0, ranges1, ranges2] : [ranges0];
 
   let tLen = 0;
   for (let pi = 0; pi < parts.length; pi++) if (parts[pi].t === 0) tLen += parts[pi].n * 3;
@@ -639,8 +640,7 @@ export function rounded(parts, { needEdges = true } = {}) {
   }
   const index = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
   index.set(I0.I.subarray(0, I0.ni), 0);
-  index.set(I1.I.subarray(0, I1.ni), offI1);
-  index.set(I2.I.subarray(0, I2.ni), offI2);
+  if (allLods) { index.set(I1.I.subarray(0, I1.ni), offI1); index.set(I2.I.subarray(0, I2.ni), offI2); }
   let io = offI2 + I2.ni;
   for (let i = 0, n = own.I.length, src = own.I; i < n; i++) index[io++] = src[i] + firstOwn;
   for (let i = 0, n = rear.I.length, src = rear.I; i < n; i++) index[io++] = src[i] + firstRear;
