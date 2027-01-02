@@ -123,7 +123,90 @@ export class Scene extends Renderer {
   elements(list, inside, all = false) {
     const { gl, track: T } = this, { counts, starts, ball, firsts } = T, len = all ? T.countsAll : T.countsKeep, L = list.length, mode = inside.k;
     let n = 0, end = -1;
-    if (mode === 1) {
+    if (mode >= 1 && mode <= 3 && L >= 32 && list.buffer !== T.glassK.buffer) {
+      const map = all ? (T._packAll ??= new Map()) : (T._pack ??= new Map());
+      let p = map.get(list);
+      if (!p) {
+        let m = 0; for (let i = 0; i < L; i++) if (len[list[i]]) m++;
+        const pb = new Float32Array(m * 4), pf = new Int32Array(m), pc = new Int32Array(m), nc = m + 15 >> 4, cb = new Float32Array(nc * 4);
+        for (let i = 0, j = 0; i < L; i++) {
+          const k = list[i], c = len[k]; if (!c) continue;
+          const q = k << 2, o = j << 2;
+          pb[o] = ball[q]; pb[o + 1] = ball[q + 1]; pb[o + 2] = ball[q + 2]; pb[o + 3] = ball[q + 3];
+          pf[j] = firsts[k]; pc[j] = c; j++;
+        }
+        for (let ci = 0; ci < nc; ci++) {
+          const s = ci << 4, e = s + 16 < m ? s + 16 : m;
+          let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+          for (let j = s; j < e; j++) {
+            const o = j << 2, bx = pb[o], by = pb[o + 1], bz = pb[o + 2], r = pb[o + 3];
+            if (bx - r < x0) x0 = bx - r; if (bx + r > x1) x1 = bx + r;
+            if (by - r < y0) y0 = by - r; if (by + r > y1) y1 = by + r;
+            if (bz - r < z0) z0 = bz - r; if (bz + r > z1) z1 = bz + r;
+          }
+          const co = ci << 2;
+          cb[co] = (x0 + x1) * 0.5; cb[co + 1] = (y0 + y1) * 0.5; cb[co + 2] = (z0 + z1) * 0.5;
+          cb[co + 3] = Math.hypot(x1 - x0, y1 - y0, z1 - z0) * 0.5 + 1e-4;
+        }
+        map.set(list, p = { m, pb, pf, pc, nc, cb });
+      }
+      const { m, pb, pf, pc, nc, cb } = p;
+      if (mode === 1) {
+        const { ox, oy, oz, rx, ry, rz, ux, uy, uz, fx, fy, fz, tx, ty, sx, sy, d } = inside;
+        for (let ci = 0; ci < nc; ci++) {
+          const co = ci << 2, cx = cb[co] - ox, cy = cb[co + 1] - oy, cz = cb[co + 2] - oz, cr = cb[co + 3], ca = fx * cx + fy * cy + fz * cz;
+          if (ca < -cr || ca > d + cr) continue;
+          const cax = rx * cx + ry * cy + rz * cz; if ((cax < 0 ? -cax : cax) - ca * tx > cr * sx) continue;
+          const cay = ux * cx + uy * cy + uz * cz; if ((cay < 0 ? -cay : cay) - ca * ty > cr * sy) continue;
+          for (let j = ci << 4, e = j + 16 < m ? j + 16 : m; j < e; j++) {
+            const o = j << 2, x = pb[o] - ox, y = pb[o + 1] - oy, z = pb[o + 2] - oz, r = pb[o + 3], a = fx * x + fy * y + fz * z;
+            if (a < -r || a > d + r) continue;
+            const ax = rx * x + ry * y + rz * z; if ((ax < 0 ? -ax : ax) - a * tx > r * sx) continue;
+            const ay = ux * x + uy * y + uz * z; if ((ay < 0 ? -ay : ay) - a * ty > r * sy) continue;
+            const f = pf[j], count = pc[j]; if (f === end) counts[n - 1] += count; else { starts[n] = f * 4; counts[n++] = count; } end = f + count;
+          }
+        }
+      } else if (mode === 2) {
+        const { a, b, r: cr, dr, x0, x1, x2, y0, y1, y2, z0, z1, z2 } = inside;
+        for (let ci = 0; ci < nc; ci++) {
+          const co = ci << 2, cx = cb[co], cy = cb[co + 1], cz = cb[co + 2], cpr = cb[co + 3];
+          const cda = cx * x0 + cy * x1 + cz * x2 - a; if ((cda < 0 ? -cda : cda) >= cr + cpr) continue;
+          const cdb = cx * y0 + cy * y1 + cz * y2 - b; if ((cdb < 0 ? -cdb : cdb) >= cr + cpr) continue;
+          if (cx * z0 + cy * z1 + cz * z2 <= dr - cpr) continue;
+          for (let j = ci << 4, e = j + 16 < m ? j + 16 : m; j < e; j++) {
+            const o = j << 2, px = pb[o], py = pb[o + 1], pz = pb[o + 2], pr = pb[o + 3];
+            const da = px * x0 + py * x1 + pz * x2 - a; if ((da < 0 ? -da : da) >= cr + pr) continue;
+            const db = px * y0 + py * y1 + pz * y2 - b; if ((db < 0 ? -db : db) >= cr + pr) continue;
+            if (px * z0 + py * z1 + pz * z2 <= dr - pr) continue;
+            const f = pf[j], count = pc[j]; if (f === end) counts[n - 1] += count; else { starts[n] = f * 4; counts[n++] = count; } end = f + count;
+          }
+        }
+      } else {
+        const { f: face, ax, ay, az } = inside;
+        for (let ci = 0; ci < nc; ci++) {
+          const co = ci << 2, cdx = cb[co] - ax, cdy = cb[co + 1] - ay, cdz = cb[co + 2] - az, cr = cb[co + 3];
+          let cfa, cra, cua;
+          if (face === 0) { cfa = cdx; cra = cdz; cua = cdy; } else if (face === 1) { cfa = -cdx; cra = cdz; cua = cdy; }
+          else if (face === 2) { cfa = cdy; cra = cdx; cua = cdz; } else if (face === 3) { cfa = -cdy; cra = cdx; cua = cdz; }
+          else if (face === 4) { cfa = cdz; cra = cdx; cua = cdy; } else { cfa = -cdz; cra = cdx; cua = cdy; }
+          if (cfa < -cr || cfa > 500 + cr) continue;
+          const clim = cfa * 1.02 + cr * MIRROR_S;
+          if (cra > clim || -cra > clim || cua > clim || -cua > clim) continue;
+          for (let j = ci << 4, e = j + 16 < m ? j + 16 : m; j < e; j++) {
+            const o = j << 2, dx = pb[o] - ax, dy = pb[o + 1] - ay, dz = pb[o + 2] - az, r = pb[o + 3];
+            let fa, ra, ua;
+            if (face === 0) { fa = dx; ra = dz; ua = dy; } else if (face === 1) { fa = -dx; ra = dz; ua = dy; }
+            else if (face === 2) { fa = dy; ra = dx; ua = dz; } else if (face === 3) { fa = -dy; ra = dx; ua = dz; }
+            else if (face === 4) { fa = dz; ra = dx; ua = dy; } else { fa = -dz; ra = dx; ua = dy; }
+            if (fa < -r || fa > 500 + r) continue;
+            const lim = fa * 1.02 + r * MIRROR_S;
+            if (ra > lim || -ra > lim || ua > lim || -ua > lim) continue;
+            if (r * r <= 0.0004 * (dx * dx + dy * dy + dz * dz)) continue;
+            const f = pf[j], count = pc[j]; if (f === end) counts[n - 1] += count; else { starts[n] = f * 4; counts[n++] = count; } end = f + count;
+          }
+        }
+      }
+    } else if (mode === 1) {
       const { ox, oy, oz, rx, ry, rz, ux, uy, uz, fx, fy, fz, tx, ty, sx, sy, d } = inside;
       for (let i = 0; i < L; i++) {
         const k = list[i], count = len[k]; if (!count) continue;
@@ -155,7 +238,7 @@ export class Scene extends Renderer {
         if (fa < -r || fa > 500 + r) continue;
         const rs = r * MIRROR_S, lim = fa * 1.02 + rs;
         if (ra > lim || -ra > lim || ua > lim || -ua > lim) continue;
-        if (r <= 0.02 * Math.sqrt(dx * dx + dy * dy + dz * dz)) continue;
+        if (r * r <= 0.0004 * (dx * dx + dy * dy + dz * dz)) continue;
         const f = firsts[k]; if (f === end) counts[n - 1] += count; else { starts[n] = f * 4; counts[n++] = count; } end = f + count;
       }
     } else if (mode === 0) {
