@@ -86,7 +86,7 @@ export class Hands {
 
     let thr = clamp(raw.throttle ?? 0, 0, 1), brk = clamp(raw.brake ?? 0, 0, 1), hb = clamp(raw.handbrake ?? 0, 0, 1);
     const maxG = Math.max(1, Math.round(car.gears || 6));
-    if (preset.foot && !isWheel) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
+    if (preset.foot && !isWheel && !bananas) { // the right foot: full gas is asked for, not given, while the rear tyres that hold the car sideways are beyond their best: a key knows nothing in between, and 600 horsepower would turn the car round. (Straight ahead they may spin: lifting there would only empty the turbo)
       let far = 0; for (const w of car.wheel) if (w.hub[0] < 0 && w.load > 600) { const side = Math.abs(Math.tan(w.slip_angle)) / 0.16; far = Math.max(far, (Math.hypot(side, Math.max(0, w.slip_ratio) / 0.11) - 1) * Math.min(1, side * 3)); }
       this.foot += clamp(clamp(1 - 2 * preset.foot * style.foot * far * (arcade ? 1 - 0.7 * wet : 1 + 0.4 * wet), 0.15, 1) - this.foot, -DT / 0.05, DT / 0.3); thr *= this.foot;
       if (wet) thr *= 1 - wet * Math.min(1, Math.abs(this.want) * 2) * (arcade ? 0.08 : 0.20);
@@ -112,7 +112,7 @@ export class Hands {
     out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
     out.abs = preset.abs; out.tc = preset.tc; if (wet && preset.foot && !isWheel) out.tc = preset.tc * (1 - 0.8 * wet * (arcade ? 1 : 0.4)); out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability) * (1 - wet); // (rain is to be felt: wheels that spin, a tail that steps out. So the helpers do not hide it, in arcade least of all)
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
-    if (bananas) { out.stick = x; out.drift = hb > 0.5 ? 1 : 0; out.handbrake = 0; out.lights = 0; }
+    if (bananas) { out.stick = x; out.drift = hb > 0.5 ? 1 : 0; out.handbrake = 0; out.lights = 0; out.abs = Math.max(preset.abs, 0.8); out.tc = Math.max(preset.tc, wet ? 0.85 : 0.65); out.stability = Math.max(preset.stability, wet ? 0.65 : 0.40); }
   }
 }
 
