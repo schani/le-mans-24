@@ -19,24 +19,24 @@ const F_DRIFT = 0, F_HOP = 2, F_LEVEL = 4, F_BOOST = 5, F_BOOST_OF = 6, F_PUSH =
 
 // Colours: linear HDR base for New look; flat bold poster sRGB for Poster look
 // Levels 0..3: white, electric blue, fiery orange, neon pink
-const SPARK_NEW = [[1.0, 0.94, 0.80, 1.9], [0.05, 0.50, 1.0, 3.4], [1.0, 0.32, 0.02, 4.0], [1.0, 0.06, 0.56, 4.6]];
-const SPARK_POS = [[0.97, 0.91, 0.78, 1.0], [0.10, 0.58, 1.0, 1.0], [1.0, 0.44, 0.06, 1.0], [1.0, 0.16, 0.62, 1.0]];
+const SPARK_NEW = [[1.0, 0.94, 0.80, 2.1], [0.05, 0.56, 1.0, 3.8], [1.0, 0.34, 0.02, 4.2], [1.0, 0.06, 0.58, 4.6]];
+const SPARK_POS = [[0.97, 0.91, 0.78, 1.0], [0.10, 0.62, 1.0, 1.0], [1.0, 0.44, 0.04, 1.0], [1.0, 0.16, 0.62, 1.0]];
 // Boost sources 1..5: 1 blue, 2 orange, 3 pink, 4 start (orange->white), 5 slipstream (pale blue air)
 const BOOST_NEW = [
   [1.0, 0.55, 0.12, 3.0],
-  [0.06, 0.52, 1.0, 3.8],
-  [1.0, 0.34, 0.02, 4.2],
-  [1.0, 0.07, 0.58, 4.6],
-  [1.0, 0.52, 0.08, 5.0],
-  [0.36, 0.82, 1.0, 2.8],
+  [0.04, 0.48, 1.0, 3.6],
+  [1.0, 0.32, 0.02, 4.0],
+  [1.0, 0.06, 0.56, 4.4],
+  [1.0, 0.48, 0.06, 5.2],
+  [0.34, 0.82, 1.0, 2.7],
 ];
 const BOOST_POS = [
   [1.0, 0.55, 0.15, 1.0],
-  [0.10, 0.58, 1.0, 1.0],
-  [1.0, 0.44, 0.06, 1.0],
+  [0.10, 0.60, 1.0, 1.0],
+  [1.0, 0.44, 0.04, 1.0],
   [1.0, 0.16, 0.62, 1.0],
-  [1.0, 0.54, 0.10, 1.0],
-  [0.44, 0.86, 1.0, 1.0],
+  [1.0, 0.54, 0.08, 1.0],
+  [0.42, 0.86, 1.0, 1.0],
 ];
 
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -71,11 +71,11 @@ void main() {
     float sl = length(du);
     vec2 u = sl > 1e-4 ? du / sl : vec2(0.0, 1.0);
     vec2 n = vec2(-u.y, u.x);
-    float w = aSize.x, pad = kind == ${K_FLAME} ? w * 0.45 : w * 0.8;
+    float w = aSize.x, pad = kind == ${K_FLAME} ? w * 0.20 : w * 0.75;
     float endT = q.y * 0.5 + 0.5;
     vec3 e = mix(a, b, endT);
-    // Keep thin sparks/ribbons at least ~1.5 px wide so they never vanish into sub-pixel aliasing
-    float minW = e.z / max(uProj.y * uSize.y * 0.5, 1.0) * (kind == ${K_SPARK} ? 1.5 : 1.1);
+    // Keep thin sparks/ribbons at least ~1.4 px wide so they never vanish into sub-pixel aliasing
+    float minW = e.z / max(uProj.y * uSize.y * 0.5, 1.0) * (kind == ${K_SPARK} ? 1.4 : 1.0);
     float rw = max(w, minW);
     e.xy += n * (q.x * rw) + u * (q.y < 0.0 ? -pad : pad);
     vP = transpose(V) * e;
@@ -157,50 +157,50 @@ layout(location = 0) out vec4 o;
 void main() {
   int kind = int(vKind + 0.5);
   float alpha = vMeta.z;
-  // Exposure-aware emissive scale: vivid in daylight, bright without hue-clipping to white at night
-  float emScale = uMisc.x / (1.0 + uMisc.x * 0.42);
+  // Exposure-aware emissive scale: vivid in daylight, saturated without blowing out white at night
+  float emScale = uMisc.x / (1.0 + uMisc.x * 0.68);
   float haz = haze(vP).a;
 
   if (kind == ${K_SPARK}) {
-    // Tapered glowing spark streak: bright hot-white core, vivid saturated outer streak
+    // Crisp glowing spark needle: bright hot-white head core, vivid saturated outer streak
     float y = v.y * 0.5 + 0.5; // 0 = head, 1 = tail
-    float taper = mix(1.0, 0.12, y);
-    float d = abs(v.x) / max(taper, 0.08);
-    float along = smoothstep(0.0, 0.12, y) * (1.0 - smoothstep(0.18, 1.0, y));
-    float body = exp(-d * d * 2.8) * along;
-    float core = exp(-d * d * 11.0) * smoothstep(0.0, 0.08, y) * (1.0 - smoothstep(0.08, 0.65, y));
+    float taper = mix(1.0, 0.08, y);
+    float d = abs(v.x) / max(taper, 0.06);
+    float along = smoothstep(0.0, 0.10, y) * (1.0 - smoothstep(0.14, 1.0, y));
+    float body = exp(-d * d * 3.2) * along;
+    float core = exp(-d * d * 13.0) * smoothstep(0.0, 0.06, y) * (1.0 - smoothstep(0.06, 0.55, y));
     float m = body * alpha;
     if (m < 0.004) discard;
-    vec3 col = mix(vCol.rgb, vec3(1.0, 0.99, 0.96), clamp(core * 0.78, 0.0, 0.85));
-    vec3 hdr = col * vCol.w * (0.9 + 1.4 * core) * emScale * haz;
+    vec3 col = mix(vCol.rgb, vec3(1.0, 0.99, 0.96), clamp(core * 0.72, 0.0, 0.80));
+    vec3 hdr = col * vCol.w * (1.0 + 1.3 * core) * emScale * haz;
     vec3 sqc = squeeze(hdr);
     float a = clamp(m * 0.92, 0.0, 0.96);
-    o = vec4(sqc * a + sqc * (0.28 * body * alpha), a);
+    o = vec4(sqc * a + sqc * (0.24 * body * alpha), a);
     return;
   }
 
   if (kind == ${K_FLAME}) {
-    // Sculpted exhaust boost jet: combustion flame (>=0) or pale-blue slipstream air jet (<0)
+    // Sculpted supersonic exhaust jet: pinched nozzle root, shock diamonds, tapering tip
     float y = v.y * 0.5 + 0.5; // 0 = exhaust mouth, 1 = tip
     bool airJet = vMeta.w < -0.5;
     float ph = abs(vMeta.w);
-    float flick = sin(y * 14.0 - uEye.w * 48.0 + ph * 19.0) * 0.08 + sin(y * 27.0 - uEye.w * 71.0 + ph * 7.0) * 0.04;
-    float width = pow(max(0.0, 1.0 - y), airJet ? 0.55 : 0.72) * (0.92 + 0.18 * sin(y * 9.0 - ph * 11.0)) + flick * y;
-    float x = abs(v.x) / max(width, 0.05);
-    float outer = (1.0 - smoothstep(0.35, 1.05, x)) * smoothstep(0.0, 0.09, y) * (1.0 - smoothstep(0.70, 1.0, y));
-    float core = (1.0 - smoothstep(0.0, 0.58, x)) * smoothstep(0.0, 0.06, y) * (1.0 - smoothstep(0.38, 0.85, y));
-    // Shock diamonds inside the jet
-    float diamond = (0.5 + 0.5 * cos(y * 20.0 - uEye.w * 28.0 + ph)) * (1.0 - smoothstep(0.0, 0.45, x)) * (1.0 - y);
+    float flick = sin(y * 15.0 - uEye.w * 48.0 + ph * 19.0) * 0.07 + sin(y * 29.0 - uEye.w * 71.0 + ph * 7.0) * 0.035;
+    float root = 0.52 + 0.48 * smoothstep(0.0, 0.16, y);
+    float width = root * pow(max(0.0, 1.0 - y), airJet ? 0.58 : 0.76) * (0.94 + 0.14 * sin(y * 10.0 - ph * 11.0)) + flick * y;
+    float x = abs(v.x) / max(width, 0.04);
+    float outer = (1.0 - smoothstep(0.30, 1.02, x)) * smoothstep(0.0, 0.08, y) * (1.0 - smoothstep(0.66, 1.0, y));
+    float core = (1.0 - smoothstep(0.0, 0.50, x)) * smoothstep(0.0, 0.06, y) * (1.0 - smoothstep(0.32, 0.78, y));
+    float diamond = (0.5 + 0.5 * cos(y * 22.0 - uEye.w * 30.0 + ph)) * (1.0 - smoothstep(0.0, 0.42, x)) * (1.0 - y);
     float mask = outer * alpha;
     if (mask < 0.004) discard;
     // Start boost (vCol.w > 4.8) pushes hotter toward incandescent white
-    float hot = clamp(core * 0.82 + diamond * 0.28 + (vCol.w > 4.8 ? 0.25 * (1.0 - y) : 0.0), 0.0, 0.95);
+    float hot = clamp(core * 0.62 + diamond * 0.24 + (vCol.w > 4.8 ? 0.30 * (1.0 - y) : 0.0), 0.0, 0.88);
     vec3 coreCol = airJet ? vec3(0.92, 0.98, 1.0) : vec3(1.0, 0.98, 0.92);
     vec3 col = mix(vCol.rgb, coreCol, hot);
-    vec3 hdr = col * vCol.w * (0.75 + 1.35 * core + 0.45 * diamond) * emScale * haz;
+    vec3 hdr = col * vCol.w * (0.85 + 1.15 * core + 0.40 * diamond) * emScale * haz;
     vec3 sqc = squeeze(hdr);
-    float a = clamp(mask * (airJet ? 0.58 : 0.86), 0.0, 0.94);
-    o = vec4(sqc * a + sqc * (0.22 * mask), a);
+    float a = clamp(mask * (airJet ? 0.56 : 0.84), 0.0, 0.92);
+    o = vec4(sqc * a + sqc * (0.20 * mask), a);
     return;
   }
 
@@ -265,12 +265,15 @@ void main() {
   // K_STAR: bounce comic stars (mode 0), spark level-up burst / contact glow (mode 1/2)
   float mode = vMeta.w;
   if (mode < 0.5) {
-    // Crisp 5-point impact star
+    // Crisp 5-point impact star with warm amber outline so it pops against bright daylight too
     float sd = starDist(v, 5.0, 0.40);
-    float a = (1.0 - smoothstep(0.68, 0.96, sd)) * alpha;
+    float a = (1.0 - smoothstep(0.72, 0.96, sd)) * alpha;
     if (a < 0.004) discard;
-    float core = 1.0 - smoothstep(0.0, 0.55, sd);
-    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0, 0.99, 0.94), core * 0.75) * vCol.w * emScale * haz);
+    float inner = 1.0 - smoothstep(0.45, 0.72, sd);
+    float core = 1.0 - smoothstep(0.0, 0.42, sd);
+    vec3 rim = vCol.rgb * vec3(0.65, 0.35, 0.08);
+    vec3 col = mix(rim, mix(vCol.rgb, vec3(1.0, 0.99, 0.92), core * 0.78), inner);
+    vec3 sqc = squeeze(col * vCol.w * emScale * haz);
     o = vec4(sqc * a, a);
   } else if (mode < 1.5) {
     // 4-point spark level-up burst flare
@@ -325,21 +328,22 @@ void main() {
   }
 
   if (kind == ${K_FLAME}) {
-    // Bold 3-step poster flame tongue: dark rim, vivid boost colour, crisp cream core
+    // Sleek 3-step poster afterburner tongue: pinched nozzle root, dark rim, vivid boost ink, crisp cream core
     float y = v.y * 0.5 + 0.5;
     bool airJet = vMeta.w < -0.5;
     float ph = abs(vMeta.w);
-    float wave = sin(y * 13.0 - uEye.w * 42.0 + ph * 17.0) * 0.09 * y;
-    float profile = pow(max(0.0, 1.0 - y), airJet ? 0.52 : 0.68) + wave;
+    float wave = sin(y * 14.0 - uEye.w * 42.0 + ph * 17.0) * 0.08 * y;
+    float root = 0.48 + 0.52 * smoothstep(0.0, 0.16, y);
+    float profile = root * pow(max(0.0, 1.0 - y), airJet ? 0.55 : 0.74) + wave;
     float edge = profile - abs(v.x);
-    float a = cut(edge) * cut(y - 0.02) * alpha;
+    float a = cut(edge) * cut(y - 0.03) * alpha;
     if (a < 0.01) discard;
-    float mid = cut(profile * 0.78 - abs(v.x)) * cut(0.84 - y);
-    float core = cut(profile * 0.44 - abs(v.x)) * cut(0.58 - y);
-    vec3 outerCol = airJet ? mix(vCol.rgb, NIGHT5, 0.25) : mix(vCol.rgb, inkDark, 0.22);
+    float mid = cut(profile * 0.76 - abs(v.x)) * cut(0.84 - y);
+    float core = cut(profile * 0.42 - abs(v.x)) * cut(0.56 - y);
+    vec3 outerCol = airJet ? mix(vCol.rgb, NIGHT5, 0.25) : mix(vCol.rgb, inkDark, 0.28);
     vec3 col = mix(outerCol, vCol.rgb, mid);
     col = mix(col, CREAM, core);
-    float outA = airJet ? a * 0.78 : a;
+    float outA = airJet ? a * 0.76 : a;
     o = vec4(col * outA, outA);
     return;
   }
@@ -348,10 +352,10 @@ void main() {
     // Flat stepped ink pool on the road under drifting rear wheels / exhausts
     float r = length(v);
     if (r >= 1.0) discard;
-    float outer = cut(0.95 - r);
-    float inner = cut(0.56 - r);
-    float a = outer * (0.24 + 0.24 * inner) * alpha * mix(0.85, 1.25, n);
-    vec3 col = mix(vCol.rgb, CREAM, inner * 0.35);
+    float outer = cut(0.94 - r);
+    float inner = cut(0.52 - r);
+    float a = outer * (0.20 + 0.22 * inner) * alpha * mix(0.85, 1.20, n);
+    vec3 col = mix(vCol.rgb, CREAM, inner * 0.25);
     o = vec4(col * a, a);
     return;
   }
@@ -387,10 +391,10 @@ void main() {
   if (kind == ${K_RING}) {
     // Crisp flat-ink shock ring with inner cream accent
     float r = length(v);
-    float t = max(vMeta.y, 0.05);
+    float t = max(vMeta.y * 0.68, 0.032);
     float outer = cut(t - abs(r - 0.82));
     float inner = cut(t * 0.45 - abs(r - 0.66));
-    float a = max(outer, inner * 0.75) * alpha * 0.90;
+    float a = max(outer, inner * 0.75) * alpha * 0.86;
     if (a < 0.01) discard;
     vec3 col = mix(vCol.rgb, CREAM, max(inner, cut(t * 0.42 - abs(r - 0.82))));
     o = vec4(col * a, a);
@@ -613,8 +617,9 @@ export class Sparks {
     // Reset instance output buffer for this frame
     this.count = 0;
 
-    // Track player boost & heading for camera FOV kick
+    // Track player boost, position & heading for camera FOV kick
     let playerBoost = 0, playerPush = 0, playerAhX = cah0, playerAhY = cah1, playerAhZ = cah2, playerSpeed = 0;
+    let playerFound = hasPlayer, plPosX = plX, plPosY = plY, plPosZ = plZ;
     const shapes = s.wheels?.shapes;
     const nSim = Math.min(simN, MAX_CARS);
 
@@ -646,9 +651,6 @@ export class Sparks {
         cs.px = sx; cs.py = sy; cs.pz = sz;
       }
 
-      // Check if this sim car is the player's car
-      const isPlayer = hasPlayer && (sx - plX) ** 2 + (sy - plY) ** 2 + (sz - plZ) ** 2 < 9;
-
       // Match to nearest skidder (wheel contact points + axes) and rendered car (dimensions)
       let sk = -1, bestSk = 12.25;
       for (let c = 0; c < skLim; c++) {
@@ -660,6 +662,9 @@ export class Sparks {
         const d2 = (carX[k] - sx) ** 2 + (carY[k] - sy) ** 2 + (carZ[k] - sz) ** 2;
         if (d2 < bestRc) { bestRc = d2; rc = cars[k]; }
       }
+
+      // Check if this sim car is the player's car (also works on saved .frm files without N.PLAYER)
+      const isPlayer = (hasPlayer && (sx - plX) ** 2 + (sy - plY) ** 2 + (sz - plZ) ** 2 < 9) || !!rc?.own;
 
       // Orientation axes (renderer world space: y up, right = cross(ahead, up))
       let ahX = 1, ahY = 0, ahZ = 0, upX = 0, upY = 1, upZ = 0, rtX = 0, rtY = 0, rtZ = 1;
@@ -677,6 +682,7 @@ export class Sparks {
 
       const spd = Math.hypot(cs.vx, cs.vy, cs.vz);
       if (isPlayer) {
+        playerFound = true; plPosX = sx; plPosY = sy; plPosZ = sz;
         playerBoost = boost; playerPush = push;
         playerAhX = ahX; playerAhY = ahY; playerAhZ = ahZ;
         playerSpeed = spd;
@@ -707,8 +713,8 @@ export class Sparks {
       const dist = Math.hypot(toX, toY, toZ);
       const aheadDot = toX * cah0 + toY * cah1 + toZ * cah2;
       if (dist > 145 || aheadDot < -7) continue;
-      // Don't draw particles right inside cockpit camera on top of the player's own lens
-      const ownInside = isPlayer && cam.inside;
+      // Don't draw particles right inside cockpit/bonnet camera on top of the player's own lens
+      const ownInside = isPlayer && dist < 3.0;
       const lod = isPlayer ? 1.0 : dist < 24 ? 0.9 : dist < 60 ? 0.55 : dist < 100 ? 0.30 : 0.16;
 
       // Car dimensions from measured shape or fallback
@@ -726,46 +732,49 @@ export class Sparks {
       if (drift !== 0 && !ownInside) {
         const outSign = drift > 0 ? 1 : -1; // drift > 0 left turn -> sparks fly right (+rt)
         const col = spPal[level];
-        const rates = [30, 56, 78, 102];
-        const widths = [0.028, 0.044, 0.056, 0.068];
+        const rates = [42, 78, 108, 136];
+        const widths = [0.014, 0.020, 0.026, 0.032];
         const lifes = [0.22, 0.34, 0.42, 0.50];
 
         // Ground light pool + tight rear-wheel contact flare (deterministic every frame)
         const rlX = wheelX(2), rlY = wheelY(2), rlZ = wheelZ(2);
         const rrX = wheelX(3), rrY = wheelY(3), rrZ = wheelZ(3);
-        const gRad = (0.85 + level * 0.45) * (isPlayer ? 1.0 : 0.85);
+        const gRad = (0.78 + level * 0.38) * (isPlayer ? 1.0 : 0.85) * (this.printed ? 0.85 : 1.0);
         const gInt = (0.20 + level * 0.16) * (0.90 + 0.10 * Math.sin(time * 38 + i * 5));
         if (dist < 85) {
-          this.put(K_GLOW, (rlX + rrX) * 0.5 - ahX * 0.25 + rtX * outSign * 0.22, Math.min(rlY, rrY) + 0.035, (rlZ + rrZ) * 0.5 - ahZ * 0.25 + rtZ * outSign * 0.22,
-            upX, upY, upZ, col[0], col[1], col[2], col[3], gRad * 1.15, gRad * 0.95, gInt, 0);
+          this.put(K_GLOW, (rlX + rrX) * 0.5 - ahX * 0.25 + rtX * outSign * 0.20, Math.min(rlY, rrY) + 0.035, (rlZ + rrZ) * 0.5 - ahZ * 0.25 + rtZ * outSign * 0.20,
+            upX, upY, upZ, col[0], col[1], col[2], col[3], gRad * 1.12, gRad * 0.92, gInt, 0);
         }
-        // Bright anchor glow right behind each rear tyre contact patch
-        const anchorR = (0.20 + level * 0.10) * (0.88 + 0.16 * Math.sin(time * 54 + i * 3));
+        // Tight anchor spark flash right behind each rear tyre contact patch
+        const anchorR = (0.12 + level * 0.055) * (0.88 + 0.16 * Math.sin(time * 54 + i * 3));
+        const anchorMode = this.printed ? 1 : 2;
         for (let w = 2; w < 4; w++) {
           const wx = w === 2 ? rlX : rrX, wy = w === 2 ? rlY : rrY, wz = w === 2 ? rlZ : rrZ;
-          const outBias = ((w === 3 ? 1 : -1) === outSign) ? 1.15 : 0.85;
-          this.put(K_STAR, wx - ahX * 0.18 + upX * 0.11, wy - ahY * 0.18 + upY * 0.11, wz - ahZ * 0.18 + upZ * 0.11,
-            0, 0, 2, col[0], col[1], col[2], col[3] * 1.1, anchorR * outBias, anchorR * outBias, (0.52 + level * 0.13) * outBias, 0);
+          const sideS = w === 3 ? 1 : -1;
+          const outBias = (sideS === outSign) ? 1.15 : 0.85;
+          this.put(K_STAR, wx - ahX * 0.22 + rtX * (sideS * 0.06) + upX * 0.08, wy - ahY * 0.22 + upY * 0.08, wz - ahZ * 0.22 + rtZ * (sideS * 0.06) + upZ * 0.08,
+            0, 0, anchorMode, col[0], col[1], col[2], col[3] * 1.1, anchorR * outBias, anchorR * outBias, (0.50 + level * 0.13) * outBias, time * 5 + w);
         }
 
-        // Level-up burst: crisp spray + starburst at both rear wheels
+        // Level-up burst: crisp low spray + starburst at both rear wheels
         if (levelUp && dt > 0) {
-          const burstN = Math.max(4, Math.round(11 * lod));
+          const burstN = Math.max(4, Math.round(12 * lod));
           for (let w = 2; w < 4; w++) {
             const wx = w === 2 ? rlX : rrX, wy = w === 2 ? rlY : rrY, wz = w === 2 ? rlZ : rrZ;
-            const bR = 0.55 + level * 0.16;
-            this.spawn(K_STAR, wx - ahX * 0.15 + upX * 0.16, wy + 0.16, wz - ahZ * 0.15 + upZ * 0.16,
-              cs.vx * 0.45, cs.vy * 0.45 + 0.4, cs.vz * 0.45, 0.20, bR, bR * 1.35, wy + 0.02,
-              col[0], col[1], col[2], col[3] * 1.4, 1);
+            const sideS = w === 3 ? 1 : -1;
+            const bR = 0.42 + level * 0.12;
+            this.spawn(K_STAR, wx - ahX * 0.20 + rtX * (sideS * 0.08), wy + 0.12, wz - ahZ * 0.20 + rtZ * (sideS * 0.08),
+              cs.vx * 0.45, cs.vy * 0.45 + 0.3, cs.vz * 0.45, 0.18, bR, bR * 1.25, wy + 0.02,
+              col[0], col[1], col[2], col[3] * 1.35, 1);
             for (let b = 0; b < burstN; b++) {
-              const a = (b / burstN) * Math.PI * 1.1 - 0.15 + this.rnd() * 0.25;
-              const backS = 5 + this.rnd() * 9;
-              const outS = (4 + this.rnd() * 8) * outSign * Math.cos(a * 0.5);
-              const upS = 2.2 + Math.sin(a) * 5.2 + this.rnd() * 2.0;
-              this.spawn(K_SPARK, wx - ahX * 0.12, wy + 0.06, wz - ahZ * 0.12,
+              const a = (b / burstN) * Math.PI * 0.95 + this.rnd() * 0.22;
+              const backS = 6.0 + this.rnd() * 8.5;
+              const outS = (3.8 + this.rnd() * 6.8) * outSign * Math.cos(a * 0.45);
+              const upS = 0.9 + Math.sin(a) * 2.4 + this.rnd() * 0.9;
+              this.spawn(K_SPARK, wx - ahX * 0.22 + rtX * (sideS * 0.08), wy + 0.05, wz - ahZ * 0.22 + rtZ * (sideS * 0.08),
                 cs.vx * 0.42 - ahX * backS + rtX * outS, cs.vy * 0.42 + upS, cs.vz * 0.42 - ahZ * backS + rtZ * outS,
-                lifes[level] * (0.75 + this.rnd() * 0.55), widths[level] * 1.35, 0.026 + level * 0.005, wy + 0.02,
-                col[0], col[1], col[2], col[3] * 1.3, 0);
+                lifes[level] * (0.75 + this.rnd() * 0.50), widths[level] * 1.25, 0.024 + level * 0.004, wy + 0.02,
+                col[0], col[1], col[2], col[3] * 1.25, 0);
             }
           }
         }
@@ -774,19 +783,20 @@ export class Sparks {
         if (dt > 0) {
           cs.sparkAcc += dt * rates[level] * lod;
           let emitN = Math.floor(cs.sparkAcc);
-          if (emitN > 10) emitN = 10;
+          if (emitN > 12) emitN = 12;
           cs.sparkAcc -= Math.floor(cs.sparkAcc);
           for (let e = 0; e < emitN; e++) {
             // Bias slightly toward outside rear wheel
             const w = this.rnd() < 0.62 ? (outSign > 0 ? 3 : 2) : (outSign > 0 ? 2 : 3);
             const wx = w === 2 ? rlX : rrX, wy = w === 2 ? rlY : rrY, wz = w === 2 ? rlZ : rrZ;
-            const backS = 5.5 + this.rnd() * (6.5 + level * 2.5);
-            const outS = (2.8 + this.rnd() * (4.5 + level * 1.8)) * outSign + (this.rnd() - 0.5) * 2.6;
-            const upS = 1.4 + this.rnd() * (2.6 + level * 1.1);
-            const spread = (this.rnd() - 0.5) * 0.24;
-            this.spawn(K_SPARK, wx - ahX * 0.14 + rtX * spread, wy + 0.04, wz - ahZ * 0.14 + rtZ * spread,
+            const sideS = w === 3 ? 1 : -1;
+            const backS = 6.0 + this.rnd() * (6.5 + level * 2.4);
+            const outS = (3.0 + this.rnd() * (4.4 + level * 1.8)) * outSign + (this.rnd() - 0.5) * 2.0;
+            const upS = 0.55 + this.rnd() * (1.45 + level * 0.45);
+            const spread = (this.rnd() - 0.5) * 0.18 + sideS * 0.08;
+            this.spawn(K_SPARK, wx - ahX * 0.24 + rtX * spread, wy + 0.04, wz - ahZ * 0.24 + rtZ * spread,
               cs.vx * 0.52 - ahX * backS + rtX * outS, cs.vy * 0.52 + upS, cs.vz * 0.52 - ahZ * backS + rtZ * outS,
-              lifes[level] * (0.65 + this.rnd() * 0.70), widths[level] * (0.8 + this.rnd() * 0.45), 0.020 + level * 0.0045, wy + 0.02,
+              lifes[level] * (0.65 + this.rnd() * 0.65), widths[level] * (0.8 + this.rnd() * 0.4), 0.020 + level * 0.004, wy + 0.02,
               col[0], col[1], col[2], col[3], 0);
           }
         }
@@ -795,46 +805,52 @@ export class Sparks {
       // ---- 2. BOOST FLAMES (exhausts while boost > 0) ----
       if (boostActive && !ownInside) {
         const bCol = boPal[boostOf];
-        const ign = cs.boostAge < 0.16 ? 1.0 + 0.45 * (1.0 - cs.boostAge / 0.16) ** 2 : 1.0;
+        const ign = cs.boostAge < 0.16 ? 1.0 + 0.42 * (1.0 - cs.boostAge / 0.16) ** 2 : 1.0;
         const endFade = smooth(0.0, 0.32, boost);
         const str = (0.42 + 0.58 * push) * endFade;
         const isSlip = boostOf === 5;
-        const exOff = clamp(halfW * (sh && sh[7] > 0.5 ? 0.32 : 0.42), 0.18, 0.52);
-        const rearX = loX - 0.02;
-        const baseY = floorY + 0.28;
+        const exOff = clamp(halfW * (sh && sh[7] > 0.5 ? 0.24 : 0.28), 0.16, 0.36);
+        const rearX = loX - 0.08;
+        const baseY = floorY + 0.31;
         const cOffY = baseY - sy;
 
         for (let side = -1; side <= 1; side += 2) {
           const exX = sx + ahX * rearX + rtX * (side * exOff) + upX * cOffY;
           const exY = sy + ahY * rearX + rtY * (side * exOff) + upY * cOffY;
           const exZ = sz + ahZ * rearX + rtZ * (side * exOff) + upZ * cOffY;
-          const flick = 1.0 + 0.12 * Math.sin(time * 53 + side * 2.1 + i * 7.3) + 0.06 * Math.sin(time * 89 + side * 4.7);
-          const fLen = (0.95 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0);
-          const fWid = (0.14 + 0.11 * str) * (0.88 + 0.28 * (ign - 1)) * (isSlip ? 1.12 : 1.0);
+          const flick = 1.0 + 0.11 * Math.sin(time * 53 + side * 2.1 + i * 7.3) + 0.05 * Math.sin(time * 89 + side * 4.7);
+          const fLen = (1.05 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0);
+          const fWid = (0.095 + 0.065 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0);
           const ph = (i * 0.37 + (side > 0 ? 0.5 : 0.0)) + 1.0;
           this.put(K_FLAME, exX, exY, exZ, -ahX * fLen, -ahY * fLen, -ahZ * fLen,
             bCol[0], bCol[1], bCol[2], bCol[3], fWid, fLen, clamp(str * 1.15, 0, 1), isSlip ? -ph : ph);
-          // Exhaust mouth core glow (extra punchy on ignition)
-          const mRad = (0.20 + 0.14 * str) * ign;
-          this.put(K_STAR, exX - ahX * 0.08, exY - ahY * 0.08, exZ - ahZ * 0.08,
-            0, 0, 2, bCol[0], bCol[1], bCol[2], bCol[3] * 1.1, mRad, mRad, clamp(str * 0.9 * ign, 0, 1), 0);
+          // Tight exhaust mouth glow (New look; in Poster look only a crisp 4-pt star pop on ignition)
+          if (!this.printed) {
+            const mRad = (0.10 + 0.06 * str) * ign;
+            this.put(K_STAR, exX - ahX * 0.08, exY - ahY * 0.08, exZ - ahZ * 0.08,
+              0, 0, 2, bCol[0], bCol[1], bCol[2], bCol[3] * 1.0, mRad, mRad, clamp(str * 0.72 * ign, 0, 0.9), 0);
+          } else if (cs.boostAge < 0.14) {
+            const mRad = 0.24 * (1.0 - cs.boostAge / 0.14);
+            this.put(K_STAR, exX - ahX * 0.06, exY - ahY * 0.06, exZ - ahZ * 0.06,
+              0, 0, 1, bCol[0], bCol[1], bCol[2], 1.0, mRad, mRad, 0.95, side * 0.4 + time * 8);
+          }
         }
 
         // Ground light pool behind exhausts
         if (dist < 80) {
-          this.put(K_GLOW, sx + ahX * (rearX - 0.65), floorY + 0.035, sz + ahZ * (rearX - 0.65),
-            upX, upY, upZ, bCol[0], bCol[1], bCol[2], bCol[3], 1.75 * str * ign, 1.35 * str * ign, 0.34 * str, 0);
+          this.put(K_GLOW, sx + ahX * (rearX - 0.60), floorY + 0.035, sz + ahZ * (rearX - 0.60),
+            upX, upY, upZ, bCol[0], bCol[1], bCol[2], bCol[3], 1.45 * str * ign, 1.15 * str * ign, 0.30 * str, 0);
         }
 
-        // Ignition pop ring + trailing embers/wisps
+        // Ignition pop embers + trailing embers/wisps
         if (boostJustStarted && dt > 0 && lod > 0.35 && !isSlip) {
           const exMidX = sx + ahX * (rearX - 0.1), exMidY = baseY, exMidZ = sz + ahZ * (rearX - 0.1);
           for (let e = 0; e < 6; e++) {
             const sp = (this.rnd() - 0.5) * exOff * 2.2;
             const backS = 10 + this.rnd() * 10;
-            this.spawn(K_SPARK, exMidX + rtX * sp, exMidY + (this.rnd() - 0.3) * 0.18, exMidZ + rtZ * sp,
-              cs.vx * 0.35 - ahX * backS + rtX * (this.rnd() - 0.5) * 4, cs.vy * 0.35 + (this.rnd() - 0.2) * 2.5, cs.vz * 0.35 - ahZ * backS + rtZ * (this.rnd() - 0.5) * 4,
-              0.24 + this.rnd() * 0.16, 0.048, 0.024, floorY + 0.02, bCol[0], bCol[1], bCol[2], bCol[3] * 1.2, 0);
+            this.spawn(K_SPARK, exMidX + rtX * sp, exMidY + (this.rnd() - 0.3) * 0.14, exMidZ + rtZ * sp,
+              cs.vx * 0.35 - ahX * backS + rtX * (this.rnd() - 0.5) * 3.5, cs.vy * 0.35 + (this.rnd() - 0.2) * 1.8, cs.vz * 0.35 - ahZ * backS + rtZ * (this.rnd() - 0.5) * 3.5,
+              0.22 + this.rnd() * 0.14, 0.024, 0.022, floorY + 0.02, bCol[0], bCol[1], bCol[2], bCol[3] * 1.2, 0);
           }
         }
         if (dt > 0 && str > 0.2) {
@@ -846,9 +862,9 @@ export class Sparks {
             const side = this.rnd() < 0.5 ? -1 : 1;
             const exX = sx + ahX * (rearX - 0.35) + rtX * (side * exOff), exZ = sz + ahZ * (rearX - 0.35) + rtZ * (side * exOff);
             const backS = 9 + this.rnd() * 9;
-            this.spawn(isSlip ? K_RIBBON : K_SPARK, exX, baseY + (this.rnd() - 0.5) * 0.14, exZ,
-              cs.vx * 0.35 - ahX * backS + rtX * (this.rnd() - 0.5) * 2.4, cs.vy * 0.35 + (this.rnd() - 0.3) * 1.8, cs.vz * 0.35 - ahZ * backS + rtZ * (this.rnd() - 0.5) * 2.4,
-              0.22 + this.rnd() * 0.16, isSlip ? 0.036 : 0.032, isSlip ? 0.035 : 0.020, floorY + 0.02,
+            this.spawn(isSlip ? K_RIBBON : K_SPARK, exX, baseY + (this.rnd() - 0.5) * 0.12, exZ,
+              cs.vx * 0.35 - ahX * backS + rtX * (this.rnd() - 0.5) * 2.0, cs.vy * 0.35 + (this.rnd() - 0.3) * 1.4, cs.vz * 0.35 - ahZ * backS + rtZ * (this.rnd() - 0.5) * 2.0,
+              0.20 + this.rnd() * 0.14, isSlip ? 0.028 : 0.018, isSlip ? 0.032 : 0.018, floorY + 0.02,
               bCol[0], bCol[1], bCol[2], bCol[3], 0);
           }
         }
@@ -864,7 +880,7 @@ export class Sparks {
         const tEm = this.printed ? 1.0 : 1.5 + 1.8 * tow;
         const flowSpeed = 2.4 + 2.4 * tow;
         const ribLen = 1.15 + 1.55 * tow;
-        const ribWid = (0.026 + 0.024 * tow) * (isPlayer ? 1.0 : 0.9);
+        const ribWid = (0.020 + 0.018 * tow) * (isPlayer ? 1.0 : 0.9);
         const baseA = smooth(0.02, 0.22, tow) * (0.30 + 0.58 * tow);
         for (let m = 0; m < nLines; m++) {
           const frac = (m + 0.5) / nLines;
@@ -1065,10 +1081,10 @@ export class Sparks {
     }
 
     // 4. Smooth boost FOV kick (up to +8% wider in 0.15 s, back in 0.5 s; only player behind/in-car cameras, never trackside)
-    const pDist = hasPlayer ? Math.hypot(plX - ex, plY - ey, plZ - ez) : 999;
+    const pDist = playerFound ? Math.hypot(plPosX - ex, plPosY - ey, plPosZ - ez) : 999;
     let isPlayerCam = false;
-    if (hasPlayer && pDist < 13.5) {
-      if (cam.inside || pDist < 3.5) {
+    if (playerFound && pDist < 13.5) {
+      if (pDist < 3.5) {
         isPlayerCam = true;
       } else if (this._hasPrevCam && dt > 0 && !s.leapt) {
         const eyeSpd = Math.hypot(ex - this._prevEyeX, ey - this._prevEyeY, ez - this._prevEyeZ) / dt;
@@ -1082,7 +1098,7 @@ export class Sparks {
       }
     }
     this._prevEyeX = ex; this._prevEyeY = ey; this._prevEyeZ = ez;
-    this._prevPlX = plX; this._prevPlY = plY; this._prevPlZ = plZ;
+    this._prevPlX = plPosX; this._prevPlY = plPosY; this._prevPlZ = plPosZ;
     this._prevPDist = pDist; this._hasPrevCam = true;
 
     if (!isPlayerCam && s.leapt) {
