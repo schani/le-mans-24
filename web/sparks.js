@@ -35,19 +35,19 @@ const BOOST_POS = [
   [0.10, 0.60, 1.0, 1.0],
   [1.0, 0.44, 0.04, 1.0],
   [1.0, 0.16, 0.62, 1.0],
-  [1.0, 0.54, 0.08, 1.0],
+  [1.0, 0.54, 0.08, 2.0],
   [0.42, 0.86, 1.0, 1.0],
 ];
 
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-const VS = HEAD + FRAME + COMMON + `
+const makeVS = (printed) => HEAD + FRAME + COMMON + `
 layout(location = 0) in vec4 aPos;  // world xyz, kind
 layout(location = 1) in vec4 aDir;  // world streak/axis vector, or (seed, age, mode, extra)
 layout(location = 2) in vec4 aCol;  // rgb colour, w intensity / secondary
 layout(location = 3) in vec4 aSize; // width/radius, length/height, alpha, phase/angle
-out vec2 v; out vec3 vP; flat out vec4 vCol, vMeta; flat out float vKind;
+out vec2 v; ${printed ? '' : 'out vec3 vP; '}flat out vec4 vCol, vMeta; flat out float vKind, vEm;
 
 vec4 clipEye(vec3 e) { return vec4(e.xy * uProj.xy, uProj.w > 0.5 ? uProj.z : e.z - 2.0 * uProj.z, e.z); }
 
@@ -59,26 +59,30 @@ void main() {
   vMeta = vec4(aDir.x, aDir.y, aSize.z, aSize.w);
   int kind = int(aPos.w + 0.5);
   vec3 rel = aPos.xyz - uEye.xyz;
+  float dRel = length(rel);
+  ${printed
+    ? 'vEm = 1.0 - smoothstep(140.0, 260.0, dRel);'
+    : 'float hk = rel.y * uHaze.y; float haz = exp(-min(uHaze.z * dRel * (abs(hk) > 1e-3 ? (1.0 - exp(-hk)) / hk : 1.0), 40.0)); vEm = (uMisc.x / (1.0 + uMisc.x * 0.68)) * haz;'}
   mat3 V = mat3(uView);
 
   if (kind == ${K_SPARK} || kind == ${K_FLAME} || kind == ${K_RIBBON}) {
     // Axis-aligned segment from rel to rel + aDir.xyz, padded cleanly at both ends so it never collapses straight-on
     vec3 a = V * rel, b = V * (rel + aDir.xyz);
-    if (max(a.z, b.z) <= 0.18) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vP = rel; return; }
+    if (max(a.z, b.z) <= 0.18) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); ${printed ? '' : 'vP = rel; '}return; }
     if (a.z < 0.18) a = mix(b, a, (b.z - 0.18) / max(b.z - a.z, 1e-5));
     else if (b.z < 0.18) b = mix(a, b, (a.z - 0.18) / max(a.z - b.z, 1e-5));
     vec2 sa = a.xy / a.z, sb = b.xy / b.z, du = sb - sa;
     float sl = length(du);
     vec2 u = sl > 1e-4 ? du / sl : vec2(0.0, 1.0);
     vec2 n = vec2(-u.y, u.x);
-    float w = aSize.x, pad = kind == ${K_FLAME} ? w * 0.20 : w * 0.75;
+    float w = aSize.x, pad = kind == ${K_FLAME} ? w * 0.18 : w * 0.75;
     float endT = q.y * 0.5 + 0.5;
     vec3 e = mix(a, b, endT);
-    // Keep thin sparks/ribbons at least ~1.4 px wide so they never vanish into sub-pixel aliasing
-    float minW = e.z / max(uProj.y * uSize.y * 0.5, 1.0) * (kind == ${K_SPARK} ? 1.4 : 1.0);
+    // Keep thin sparks/ribbons visible in pixels so they never vanish into sub-pixel aliasing
+    float minW = e.z / max(uProj.y * uSize.y * 0.5, 1.0) * (kind == ${K_SPARK} ? ${printed ? '2.4' : '1.4'} : 1.0);
     float rw = max(w, minW);
     e.xy += n * (q.x * rw) + u * (q.y < 0.0 ? -pad : pad);
-    vP = transpose(V) * e;
+    ${printed ? '' : 'vP = transpose(V) * e;'}
     vMeta = vec4(sl * 0.5 * (a.z + b.z), aSize.y, aSize.z, aSize.w);
     gl_Position = clipEye(e);
     return;
@@ -91,8 +95,8 @@ void main() {
     vec3 t1 = normalize(cross(up, fwd)), t2 = cross(up, t1);
     vec3 p = rel + t1 * (q.x * aSize.x) + t2 * (q.y * aSize.y);
     vec3 e = V * p;
-    if (e.z <= 0.15) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vP = p; return; }
-    vP = p;
+    if (e.z <= 0.15) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); ${printed ? '' : 'vP = p; '}return; }
+    ${printed ? '' : 'vP = p;'}
     vec4 g = clipEye(e);
     vec4 h = clipEye(e * (1.0 - min(0.045 / max(-p.y, 0.06), 0.45)));
     gl_Position = vec4(g.xy, h.z / h.w * g.w, g.w);
@@ -106,8 +110,8 @@ void main() {
     vec3 t1 = normalize(cross(ax, ref)), t2 = cross(ax, t1);
     vec3 p = rel + (t1 * q.x + t2 * q.y) * aSize.x;
     vec3 e = V * p;
-    if (e.z <= 0.15) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vP = p; return; }
-    vP = p;
+    if (e.z <= 0.15) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); ${printed ? '' : 'vP = p; '}return; }
+    ${printed ? '' : 'vP = p;'}
     vMeta = vec4(aSize.x, aSize.y, aSize.z, aSize.w);
     gl_Position = clipEye(e);
     return;
@@ -115,11 +119,11 @@ void main() {
 
   // Camera-facing billboard: smoke/dust/bounce puffs (K_PUFF) and stars/flares (K_STAR)
   vec3 e = V * rel;
-  if (e.z <= 0.25) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vP = rel; return; }
+  if (e.z <= 0.25) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); ${printed ? '' : 'vP = rel; '}return; }
   float ang = aSize.w, ca = cos(ang), sa = sin(ang);
   vec2 rq = vec2(q.x * ca - q.y * sa, q.x * sa + q.y * ca) * vec2(aSize.x, aSize.y);
   e.xy += rq;
-  vP = transpose(V) * e;
+  ${printed ? '' : 'vP = transpose(V) * e;'}
   vMeta = vec4(aDir.x, aDir.y, aSize.z, aDir.z);
   gl_Position = clipEye(e);
 }
@@ -151,15 +155,12 @@ float starDist(vec2 p, float points, float inner) {
 
 const NEW_FS = HEAD + FRAME + COMMON + SKYMAP + HAZE + LIGHT + VOLUME + SHAPES + `
 uniform sampler2D uNear;
-in vec2 v; in vec3 vP; flat in vec4 vCol, vMeta; flat in float vKind;
+in vec2 v; in vec3 vP; flat in vec4 vCol, vMeta; flat in float vKind, vEm;
 layout(location = 0) out vec4 o;
 
 void main() {
   int kind = int(vKind + 0.5);
   float alpha = vMeta.z;
-  // Exposure-aware emissive scale: vivid in daylight, saturated without blowing out white at night
-  float emScale = uMisc.x / (1.0 + uMisc.x * 0.68);
-  float haz = haze(vP).a;
 
   if (kind == ${K_SPARK}) {
     // Crisp glowing spark needle: bright hot-white head core, vivid saturated outer streak
@@ -172,7 +173,7 @@ void main() {
     float m = body * alpha;
     if (m < 0.004) discard;
     vec3 col = mix(vCol.rgb, vec3(1.0, 0.99, 0.96), clamp(core * 0.72, 0.0, 0.80));
-    vec3 hdr = col * vCol.w * (1.0 + 1.3 * core) * emScale * haz;
+    vec3 hdr = col * vCol.w * (1.0 + 1.3 * core) * vEm;
     vec3 sqc = squeeze(hdr);
     float a = clamp(m * 0.92, 0.0, 0.96);
     o = vec4(sqc * a + sqc * (0.24 * body * alpha), a);
@@ -197,7 +198,7 @@ void main() {
     float hot = clamp(core * 0.62 + diamond * 0.24 + (vCol.w > 4.8 ? 0.30 * (1.0 - y) : 0.0), 0.0, 0.88);
     vec3 coreCol = airJet ? vec3(0.92, 0.98, 1.0) : vec3(1.0, 0.98, 0.92);
     vec3 col = mix(vCol.rgb, coreCol, hot);
-    vec3 hdr = col * vCol.w * (0.85 + 1.15 * core + 0.40 * diamond) * emScale * haz;
+    vec3 hdr = col * vCol.w * (0.85 + 1.15 * core + 0.40 * diamond) * vEm;
     vec3 sqc = squeeze(hdr);
     float a = clamp(mask * (airJet ? 0.56 : 0.84), 0.0, 0.92);
     o = vec4(sqc * a + sqc * (0.20 * mask), a);
@@ -210,7 +211,7 @@ void main() {
     if (r2 >= 1.0) discard;
     float fall = (1.0 - r2); fall *= fall;
     float nightBoost = mix(0.32, 0.95, uHaze.w);
-    vec3 g = squeeze(vCol.rgb * (2.6 * nightBoost) * emScale * haz) * (fall * alpha * mix(0.34, 0.72, uHaze.w));
+    vec3 g = squeeze(vCol.rgb * (2.6 * nightBoost) * vEm) * (fall * alpha * mix(0.34, 0.72, uHaze.w));
     o = vec4(g, 0.0);
     return;
   }
@@ -244,7 +245,7 @@ void main() {
     float d = abs(v.x) / max(taper, 0.05);
     float a = exp(-d * d * 3.2) * taper * alpha;
     if (a < 0.004) discard;
-    vec3 sqc = squeeze(vCol.rgb * vCol.w * emScale * haz);
+    vec3 sqc = squeeze(vCol.rgb * vCol.w * vEm);
     o = vec4(sqc * a * 0.72 + sqc * (0.22 * a), a * 0.65);
     return;
   }
@@ -257,7 +258,7 @@ void main() {
     float inner = exp(-sq((r - 0.66) / max(thick * 0.7, 0.02)) * 3.0) * 0.45;
     float m = (ring + inner) * alpha;
     if (m < 0.004) discard;
-    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), ring * 0.55) * vCol.w * emScale * haz);
+    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), ring * 0.55) * vCol.w * vEm);
     o = vec4(sqc * m * 0.8 + sqc * (0.25 * m), clamp(m * 0.65, 0.0, 0.85));
     return;
   }
@@ -273,7 +274,7 @@ void main() {
     float core = 1.0 - smoothstep(0.0, 0.42, sd);
     vec3 rim = vCol.rgb * vec3(0.65, 0.35, 0.08);
     vec3 col = mix(rim, mix(vCol.rgb, vec3(1.0, 0.99, 0.92), core * 0.78), inner);
-    vec3 sqc = squeeze(col * vCol.w * emScale * haz);
+    vec3 sqc = squeeze(col * vCol.w * vEm);
     o = vec4(sqc * a, a);
   } else if (mode < 1.5) {
     // 4-point spark level-up burst flare
@@ -283,7 +284,7 @@ void main() {
     float halo = exp(-r * r * 5.0) * 0.65;
     float m = (star + halo) * alpha;
     if (m < 0.004) discard;
-    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), clamp(star * 0.7 + exp(-r * r * 14.0), 0.0, 0.92)) * vCol.w * emScale * haz);
+    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), clamp(star * 0.7 + exp(-r * r * 14.0), 0.0, 0.92)) * vCol.w * vEm);
     float a = clamp(star * alpha * 0.85, 0.0, 0.9);
     o = vec4(sqc * a + sqc * (halo * alpha * 0.55), a);
   } else {
@@ -293,7 +294,7 @@ void main() {
     float core = exp(-r2 * 6.0);
     float halo = (1.0 - r2); halo *= halo;
     float m = (core * 0.85 + halo * 0.45) * alpha;
-    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), core * 0.75) * vCol.w * emScale * haz);
+    vec3 sqc = squeeze(mix(vCol.rgb, vec3(1.0), core * 0.75) * vCol.w * vEm);
     o = vec4(sqc * m * 0.72, clamp(core * alpha * 0.55, 0.0, 0.65));
   }
 }
@@ -301,49 +302,61 @@ void main() {
 
 // Poster look: flat stepped inks, crisp cut() edges, bold dark accents, zero mushy alpha
 const POSTER_FS = HEAD + FRAME + COMMON + HUES + SHAPES + `
-in vec2 v; in vec3 vP; flat in vec4 vCol, vMeta; flat in float vKind;
+in vec2 v; flat in vec4 vCol, vMeta; flat in float vKind, vEm;
 layout(location = 0) out vec4 o;
 float cut(float x) { return clamp(x / max(fwidth(x), 1e-4) + 0.5, 0.0, 1.0); }
 
 void main() {
   int kind = int(vKind + 0.5);
-  float alpha = vMeta.z;
+  float alpha = vMeta.z * vEm;
   float n = uHaze.w;
   vec3 inkDark = mix(DARK, NIGHT3 * 0.55, n);
-  float farFade = 1.0 - smoothstep(140.0, 260.0, length(vP));
-  alpha *= farFade;
   if (alpha < 0.01) discard;
 
   if (kind == ${K_SPARK}) {
-    // Crisp pointed diamond/needle spark with bright cream core and hard outer colour
+    // Long pointed comic spark stroke: crisp dark/cream border + vivid flat level colour + bright cream core
     float y = v.y * 0.5 + 0.5;
-    float taper = mix(1.0, 0.04, y) * smoothstep(0.0, 0.14, y);
-    float shape = taper - abs(v.x);
-    float a = cut(shape) * alpha;
-    if (a < 0.01) discard;
-    float core = cut(taper * 0.48 - abs(v.x)) * step(y, 0.68);
-    vec3 col = mix(vCol.rgb, CREAM, core);
+    float taper = mix(1.0, 0.05, y) * smoothstep(0.0, 0.11, y);
+    float outer = cut(taper - abs(v.x));
+    if (outer < 0.01) discard;
+    float inner = cut(taper * 0.72 - abs(v.x)) * cut(y - 0.04) * cut(0.93 - y);
+    float core = cut(taper * 0.36 - abs(v.x)) * cut(y - 0.07) * cut(0.64 - y);
+    vec3 rimCol = mix(inkDark, CREAM, n * 0.72);
+    vec3 col = mix(rimCol, vCol.rgb, inner);
+    col = mix(col, CREAM, core);
+    float a = outer * clamp(alpha * 1.30, 0.0, 1.0);
     o = vec4(col * a, a);
     return;
   }
 
   if (kind == ${K_FLAME}) {
-    // Sleek 3-step poster afterburner tongue: pinched nozzle root, dark rim, vivid boost ink, crisp cream core
+    // Comic flame tongue: pointed tip with jagged asymmetric licks animated in ~12 Hz steps, 3 flat ink tones
     float y = v.y * 0.5 + 0.5;
     bool airJet = vMeta.w < -0.5;
     float ph = abs(vMeta.w);
-    float wave = sin(y * 14.0 - uEye.w * 42.0 + ph * 17.0) * 0.08 * y;
-    float root = 0.48 + 0.52 * smoothstep(0.0, 0.16, y);
-    float profile = root * pow(max(0.0, 1.0 - y), airJet ? 0.55 : 0.74) + wave;
-    float edge = profile - abs(v.x);
-    float a = cut(edge) * cut(y - 0.03) * alpha;
-    if (a < 0.01) discard;
-    float mid = cut(profile * 0.76 - abs(v.x)) * cut(0.84 - y);
-    float core = cut(profile * 0.42 - abs(v.x)) * cut(0.56 - y);
-    vec3 outerCol = airJet ? mix(vCol.rgb, NIGHT5, 0.25) : mix(vCol.rgb, inkDark, 0.28);
-    vec3 col = mix(outerCol, vCol.rgb, mid);
+    float tick = floor(uEye.w * 12.0 + ph * 3.7);
+    float s1 = hash12(vec2(tick, ph * 13.1));
+    float s2 = hash12(vec2(tick + 7.0, ph * 29.3));
+    float side = v.x < 0.0 ? 0.0 : 1.0;
+    float hSide = hash12(vec2(tick + side * 19.0, floor(y * 4.5 + s1 * 2.0)));
+    float saw = abs(fract(y * 3.5 + s1 * 0.9 + side * 0.43) * 2.0 - 1.0);
+    float tooth = (saw - 0.34) * (0.28 + 0.22 * hSide) * smoothstep(0.05, 0.22, y) * (1.0 - smoothstep(0.75, 1.0, y));
+    float bend = (s2 - 0.5) * 0.20 * y * y;
+    float ax = abs(v.x - bend);
+    float env = 0.72 * (0.34 + 0.66 * smoothstep(0.0, 0.17, y)) * pow(max(0.0, 1.0 - y), airJet ? 0.62 : 0.80);
+    float profile = env + tooth;
+    float outer = cut(profile - ax) * cut(y - 0.02);
+    if (outer < 0.01) discard;
+    float saw2 = abs(fract(y * 4.2 + s2 * 1.1 + side * 0.29) * 2.0 - 1.0);
+    float tooth2 = (saw2 - 0.44) * 0.16 * smoothstep(0.06, 0.20, y) * (1.0 - y);
+    float midP = max(0.0, (env * 0.78 + tooth * 0.58) - 0.05);
+    float coreP = max(0.0, env * (vCol.w > 1.5 ? 0.56 : 0.44) + tooth2) * cut((vCol.w > 1.5 ? 0.78 : 0.66) + s1 * 0.14 - y);
+    float mid = cut(midP - ax) * cut(y - 0.04) * cut(0.92 - y);
+    float core = cut(coreP - ax) * cut(y - 0.05);
+    vec3 rimCol = airJet ? mix(vCol.rgb, NIGHT5, 0.35) : mix(inkDark, vCol.rgb * 0.45, 0.24);
+    vec3 col = mix(rimCol, vCol.rgb, mid);
     col = mix(col, CREAM, core);
-    float outA = airJet ? a * 0.76 : a;
+    float outA = outer * (airJet ? 0.82 : 1.0) * clamp(alpha * 1.25, 0.0, 1.0);
     o = vec4(col * outA, outA);
     return;
   }
@@ -437,7 +450,7 @@ export class Sparks {
     this.s = s;
     const { gl } = s;
     this.printed = !!s.printed;
-    this.p = s.program(VS, this.printed ? POSTER_FS : NEW_FS, this.printed ? {} : { uNear: 23 });
+    this.p = s.program(makeVS(this.printed), this.printed ? POSTER_FS : NEW_FS, this.printed ? {} : { uNear: 23 });
     this.buf = new Float32Array(MAX_INST * WORDS);
     this.count = 0;
     this.vao = gl.createVertexArray();
@@ -715,7 +728,7 @@ export class Sparks {
       if (dist > 145 || aheadDot < -7) continue;
       // Don't draw particles right inside cockpit/bonnet camera on top of the player's own lens
       const ownInside = isPlayer && dist < 3.0;
-      const lod = isPlayer ? 1.0 : dist < 24 ? 0.9 : dist < 60 ? 0.55 : dist < 100 ? 0.30 : 0.16;
+      const lod = isPlayer ? 1.0 : dist < 24 ? 0.65 : dist < 55 ? 0.35 : dist < 95 ? 0.18 : 0.10;
 
       // Car dimensions from measured shape or fallback
       const sh = rc ? shapes?.get(rc.id)?.shape : null;
@@ -735,18 +748,20 @@ export class Sparks {
         const rates = [46, 92, 118, 144];
         const widths = [0.014, 0.020, 0.026, 0.032];
         const lifes = [0.22, 0.34, 0.42, 0.50];
+        const wMul = this.printed ? 1.65 : 1.0;
+        const lMul = this.printed ? 1.70 : 1.0;
 
         // Ground light pool + tight rear-wheel contact flare (deterministic every frame)
         const rlX = wheelX(2), rlY = wheelY(2), rlZ = wheelZ(2);
         const rrX = wheelX(3), rrY = wheelY(3), rrZ = wheelZ(3);
-        const gRad = (0.78 + level * 0.38) * (isPlayer ? 1.0 : 0.85) * (this.printed ? 0.85 : 1.0);
+        const gRad = (0.78 + level * 0.38) * (isPlayer ? 1.0 : 0.72) * (this.printed ? 0.80 : 0.92);
         const gInt = (0.20 + level * 0.16) * (0.90 + 0.10 * Math.sin(time * 38 + i * 5));
-        if (dist < 85) {
+        if (isPlayer || dist < 52) {
           this.put(K_GLOW, (rlX + rrX) * 0.5 - ahX * 0.25 + rtX * outSign * 0.20, Math.min(rlY, rrY) + 0.035, (rlZ + rrZ) * 0.5 - ahZ * 0.25 + rtZ * outSign * 0.20,
             upX, upY, upZ, col[0], col[1], col[2], col[3], gRad * 1.12, gRad * 0.92, gInt, 0);
         }
         // Tight anchor spark flash right behind each rear tyre contact patch
-        const anchorR = (0.12 + level * 0.055) * (0.88 + 0.16 * Math.sin(time * 54 + i * 3));
+        const anchorR = (0.12 + level * 0.055) * (this.printed ? 1.25 : 1.0) * (0.88 + 0.16 * Math.sin(time * 54 + i * 3));
         const anchorMode = this.printed ? 1 : 2;
         for (let w = 2; w < 4; w++) {
           const wx = w === 2 ? rlX : rrX, wy = w === 2 ? rlY : rrY, wz = w === 2 ? rlZ : rrZ;
@@ -773,7 +788,7 @@ export class Sparks {
               const upS = 0.9 + Math.sin(a) * 2.4 + this.rnd() * 0.9;
               this.spawn(K_SPARK, wx - ahX * 0.22 + rtX * (sideS * 0.08), wy + 0.05, wz - ahZ * 0.22 + rtZ * (sideS * 0.08),
                 cs.vx * 0.42 - ahX * backS + rtX * outS, cs.vy * 0.42 + upS, cs.vz * 0.42 - ahZ * backS + rtZ * outS,
-                lifes[level] * (0.75 + this.rnd() * 0.50), widths[level] * 1.25, 0.024 + level * 0.004, wy + 0.02,
+                lifes[level] * (0.75 + this.rnd() * 0.50), widths[level] * 1.25 * wMul, (0.024 + level * 0.004) * lMul, wy + 0.02,
                 col[0], col[1], col[2], col[3] * 1.25, 0);
             }
           }
@@ -796,7 +811,7 @@ export class Sparks {
             const spread = (this.rnd() - 0.5) * 0.18 + sideS * 0.08;
             this.spawn(K_SPARK, wx - ahX * 0.24 + rtX * spread, wy + 0.04, wz - ahZ * 0.24 + rtZ * spread,
               cs.vx * 0.52 - ahX * backS + rtX * outS, cs.vy * 0.52 + upS, cs.vz * 0.52 - ahZ * backS + rtZ * outS,
-              lifes[level] * (0.65 + this.rnd() * 0.65), widths[level] * (0.8 + this.rnd() * 0.4), 0.020 + level * 0.004, wy + 0.02,
+              lifes[level] * (0.65 + this.rnd() * 0.65), widths[level] * (0.8 + this.rnd() * 0.4) * wMul, (0.020 + level * 0.004) * lMul, wy + 0.02,
               col[0], col[1], col[2], col[3], 0);
           }
         }
@@ -825,8 +840,8 @@ export class Sparks {
           const exY = oy + jahY * rearX + jrtY * (side * exOff) + jupY * cOffY;
           const exZ = oz + jahZ * rearX + jrtZ * (side * exOff) + jupZ * cOffY;
           const flick = 1.0 + 0.11 * Math.sin(time * 53 + side * 2.1 + i * 7.3) + 0.05 * Math.sin(time * 89 + side * 4.7);
-          const fLen = (1.05 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0);
-          const fWid = (0.095 + 0.065 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0);
+          const fLen = (1.05 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0) * (this.printed ? 1.12 : 1.0);
+          const fWid = (0.095 + 0.065 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0) * (this.printed ? 1.42 : 1.0);
           const ph = (i * 0.37 + (side > 0 ? 0.5 : 0.0)) + 1.0;
           this.put(K_FLAME, exX, exY, exZ, -fahX * fLen, -fahY * fLen, -fahZ * fLen,
             bCol[0], bCol[1], bCol[2], bCol[3], fWid, fLen, clamp(str * 1.15, 0, 1), isSlip ? -ph : ph);
@@ -843,9 +858,10 @@ export class Sparks {
         }
 
         // Ground light pool behind exhausts
-        if (dist < 80) {
+        if (isPlayer || dist < 50) {
+          const gr = isPlayer ? 1.0 : 0.72;
           this.put(K_GLOW, sx + ahX * (rearX - 0.60), floorY + 0.035, sz + ahZ * (rearX - 0.60),
-            upX, upY, upZ, bCol[0], bCol[1], bCol[2], bCol[3], 1.45 * str * ign, 1.15 * str * ign, 0.30 * str, 0);
+            upX, upY, upZ, bCol[0], bCol[1], bCol[2], bCol[3], 1.38 * str * ign * gr, 1.08 * str * ign * gr, 0.30 * str, 0);
         }
 
         // Ignition pop embers + trailing embers/wisps
