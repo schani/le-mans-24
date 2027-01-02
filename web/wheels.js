@@ -506,10 +506,11 @@ export class Wheels {
     for (const [id, car] of cars) {
       const o = S.get(id); if (!o?.shape) continue;
       let fr = pool.get(id); if (!fr) pool.set(id, fr = { m: new Float32Array(12), shape: o.shape });
-      const m = fr.m, ah = car.ahead, up = car.up, rt = car.right, ca = car.at;
+      const m = fr.m, jb = car.jelly, ah = jb ? jb.iAh : car.ahead, up = jb ? jb.iUp : car.up, rt = jb ? jb.iRt : car.right, ca = jb ? jb.at : car.at;
       m[0] = ah[0]; m[1] = ah[1]; m[2] = ah[2]; m[3] = -(ah[0] * ca[0] + ah[1] * ca[1] + ah[2] * ca[2]);
       m[4] = up[0]; m[5] = up[1]; m[6] = up[2]; m[7] = -(up[0] * ca[0] + up[1] * ca[1] + up[2] * ca[2]) - o.floor;
       m[8] = rt[0]; m[9] = rt[1]; m[10] = rt[2]; m[11] = -(rt[0] * ca[0] + rt[1] * ca[1] + rt[2] * ca[2]);
+      fr.floor = o.floor;
       if (this.s.wx?.film) { const dt = this.s.time - fr.time; fr.time = this.s.time; fr.speed = Math.abs(car.speed ?? 0); fr.run = (fr.run ?? 0) + (dt > 0 && dt < 0.1 ? dt * Math.min(0.55, fr.speed * 0.008) : 0); }
       fr.shape = o.shape; frames.set(id, fr);
     }

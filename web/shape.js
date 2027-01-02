@@ -100,7 +100,7 @@ export class Shape {
       m.seen = this.count;
       const level = c.d < UPTO[0] ? 0 : c.d < UPTO[1] ? 1 : 2;
       let place = this._places[pn]; if (!place) this._places[pn] = place = new Float32Array(16); pn++;
-      const ah = c.ahead, up = c.up, rt = c.right, at = c.at;
+      const b = c.jelly ?? c, ah = b.ahead, up = b.up, rt = b.right, at = b.at;
       place[0] = ah[0]; place[1] = ah[1]; place[2] = ah[2]; place[3] = c.steer ?? 0;
       place[4] = up[0]; place[5] = up[1]; place[6] = up[2]; place[7] = lights;
       place[8] = rt[0]; place[9] = rt[1]; place[10] = rt[2]; place[11] = m.lamps; if (m.lamps) this.s.moulds.set(c.id, m.lamps);
