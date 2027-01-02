@@ -130,7 +130,7 @@ The program on the disc can do them, but starts races from its settings file (`L
 
 ### The new simulation
 
-"Simulation: New, realistic" or "New, arcade" in the settings of the race swaps how the cars drive. The original stays what is chosen at first, and while it is, no line of the new one is loaded: the comparison below holds for it bit for bit.
+"Simulation: New, realistic", "New, arcade" or "New, bananas" in the settings of the race swaps how the cars drive. The original stays what is chosen at first, and while it is, no line of the new one is loaded: the comparison below holds for it bit for bit.
 
 The new one (`engine/sim/`, C++, 350 KB of WebAssembly) was written from scratch. It takes 120 steps per second, each made of eight finer ones, so 960 in a second for body and wheels; at 120 pictures per second every picture shows a step of its own and nothing in between has to be made up. It reads what the disc knows about each car (masses, gears, springs, wings, tyre sizes), its collision mesh with the kerbs, and its racing line, and adds:
 
@@ -146,6 +146,18 @@ The new one (`engine/sim/`, C++, 350 KB of WebAssembly) was written from scratch
 | In your hands (`web/touch.js`) | A gamepad's two motors speak for the tyres, brakes, kerbs and the gearbox |
 
 **Arcade.** "New, arcade" is the same simulation at 120 steps per second, set up to drive like the original game (`SimWeather.style`). The weather of the day, the road's memory, heat and the drivers' moods stay out of it. A real racing slick of 1998 holds a Porsche at about 1.5 g; the original lets it corner at 2.5 g. So here the tyres hold as much as the original's, keep holding when they slide, and need no warming up; the cars carry their weight lower and turn in at once; the brakes stop them as hard as the original's; the turbo does not keep you waiting; grass and gravel cost less. The other drivers have the same cars and drive accordingly: their Porsche laps Suzuka in 1:51 instead of 2:11.
+
+**Bananas.** "New, bananas" is for fun only, closer to a kart game than to racing. A Porsche gets round all six big circuits without the brake, and the computer never brakes or lifts for you.
+
+![A Porsche drifting with pink sparks in the New look, and boosting with pink flames in the Poster look](docs/bananas.jpg)
+
+- **Drift.** Hold the handbrake button (X or Space, B, LB or RB) and steer: the car hops, swings its tail out and stays on that side until you let go. The stick makes the bend tighter or wider. A tight drift costs speed, and that takes the place of the brake.
+- **Sparks.** Blue, orange and pink after 0.6, 1.2 and 2 seconds with the stick well into the bend, slower otherwise. Let go for a boost of 0.5, 1.1 or 1.8 seconds.
+- **Rocket start.** A ring closes around the third start lamp. Press the gas when it locks, just after the third red light. Too early, and the wheels only spin.
+- **Slipstream.** Stay close behind another car for a good second, and you are slung past.
+- **Bounce.** Walls and cars throw you back like rubber. Nothing breaks, and nobody lies on the roof for long.
+
+The bodies wobble like jelly, but only for the eye: the steering is as precise as in arcade. The other drivers drift, boost and use the slipstream under the same physics. On Easy you can win without ever drifting, on Normal you will want to learn it. With manual gears only the space bar drifts, because the other buttons are needed for shifting. The code is in `engine/sim/fun.h` and the files it names, `web/jelly.js`, `web/sparks.js`, `web/funsound.js` and `web/funhud.js`; the other modes load none of the last three.
 
 **Pit stops.** In the original the computer drives through the pit lane; here you do, held at 60 km/h. The pit menu opens at the entry: choose tyres, downforce and fuel with the D-pad (I J K L) and confirm with A (Z). Then stop anywhere in the lane and the crew gets to work. If you leave the menu alone, it confirms itself 2.5 seconds after you have stopped. You can also drive straight through.
 
@@ -195,6 +207,7 @@ The reference is the original program running in an emulator (Flycast's interpre
 | `node verify/shell.mjs` | The page itself: menu, start, pause, restart, quit, a race to the finish, the replay and back to the menu |
 | `node verify/rows.mjs` | The rows of circuits and cars and the list of settings on the posters: they move along when another one is chosen, up and down, every small car is in colour and in one piece, and the large ones never drive through each other, however quickly one is chosen after the other |
 | `node verify/simcar.mjs`, `simtyre.mjs`, `simroad.mjs`, `simdriver.mjs` | The new simulation: car, tyres, road and drivers against known figures (braking distances, balance, slides, speeds in corners, heat, a stint, a road that gathers rubber, laps on all ten tracks, a race of 24) |
+| `node verify/simfun.mjs` | Bananas: hop, drift, sparks, boosts, rocket start, slipstream, bounces, jelly, rivals, sounds, and a replay that must agree bit for bit |
 | `node verify/padfeel.mjs` | What a (simulated) gamepad's motors are told in a realistic race |
 | `node verify/simdata.mjs`, `simbridge.mjs` | The new simulation in the game: data of all cars and tracks, start, steps in between, cones, pit stop, rescue, and a replay that must agree bit for bit |
 | `node verify/posters.mjs` | The posters in the page: all three with keys, mouse and a (simulated) controller, a race that must have the chosen circuit, car and settings, and back |
