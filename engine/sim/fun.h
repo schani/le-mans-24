@@ -10,7 +10,13 @@ static inline bool sim_fun() { return sim_weather.style > 1.5; }
 
 struct DriftState { f64 room[24]; };   // drift.cpp: give the numbers names
 struct TowState   { f64 room[12]; };   // tow.cpp: slipstream and start
-struct JellyState { f64 room[24]; };   // jelly.cpp
+struct JellyState {
+  f64 roll, pitch, heave, sway, surge, squash;
+  f64 v_roll, v_pitch, v_heave, v_sway, v_surge, v_squash;
+  f64 acc_x, acc_y, acc_z;
+  f64 prev_hop, prev_hop_v, prev_push, air_time, trav_base, init;
+  f64 pad[3];
+};   // jelly.cpp
 struct Boost { f64 left, whole, gain, of; }; // seconds left and in all; share of top speed on top; SimFun.boost_of
 struct FunState { DriftState drift; TowState tow; JellyState jelly; Boost boost; };
 
