@@ -8,4 +8,69 @@ const drive = (r, raw) => { r.hands.step({ steer: 0, throttle: 0, brake: 0, hand
 { const r = await start(), script = k => ({ throttle: 1, steer: Math.sin(k / 40), handbrake: k % 300 > 120 ? 1 : 0 }); for (let k = 0; k < 400; k++) drive(r, script(k)); const t0 = r.sim.save(), h0 = r.hands.save(); for (let k = 400; k < 900; k++) drive(r, script(k)); const a = r.sim.save(); r.sim.restore(t0); r.hands.restore(h0); for (let k = 400; k < 900; k++) drive(r, script(k)); const b = r.sim.save();
   ok(Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0, 'replay', 'the same bits after going back 500 steps');
   const f32 = new Float32Array(SIM_SLOT_WORDS), u32 = new Uint32Array(f32.buffer); packSim(r.sim, 1, [{ raceIdx: 0, carPtr: 0 }], f32, u32, 0, 1, 1); ok(u32[SIM_FUN_OFF] === SIM_FUN_WORDS && f32[SIM_FUN_OFF + 1 + 10 - 1] === Math.fround(r.fun.tow_car), 'packed', 'SimFun reaches the ring'); }
+// bounce, never-stuck, slipstream and start
+{
+  const sim = await openSim(wasm), c0 = B.cars.get('porsche64'), upZ = q => 1 - 2 * (q[1] * q[1] + q[2] * q[2]);
+  const wrap = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
+  const hOf = q => Math.atan2(2 * (q[1] * q[2] + q[0] * q[3]), 1 - 2 * (q[2] * q[2] + q[3] * q[3]));
+  // 1. Shallow & steep wall bounce
+  sim.clear(8); sim.weather.style = 2; sim.track(B.track.collision, B.track.line); sim.car(0, c0.physics, c0.name, { trim: 1, fuel: 40 });
+  const l0 = sim.line(300, 0, 0), lx = -Math.sin(l0.heading), ly = Math.cos(l0.heading), dL = sim.wall(l0.x, l0.y, l0.z + 0.5, lx, ly, 30);
+  const runWall = (deg, kmh) => {
+    const rad = deg * Math.PI / 180, dist = Math.min(dL - 2.6, Math.max(2.6, (kmh / 3.6) * 0.08 * Math.sin(rad) + 1.8));
+    sim.place(0, l0.x + lx * (dL - dist), l0.y + ly * (dL - dist), l0.z, l0.heading + rad, kmh / 3.6);
+    Object.assign(sim.inputs[0], { mode: 1, throttle: 1, brake: 0, steer: 0, auto_gear: 1, auto_clutch: 1, lights: 0 });
+    let hit = -1, v0 = 0, vA = 0, maxB = 0, hop = 0, err05 = 99;
+    for (let k = 0; k < 160; k++) {
+      const pv = sim.cars[0].speed; sim.step();
+      if (hit < 0 && sim.funs[0].bounce > 0.8) { hit = k; v0 = pv; }
+      if (hit >= 0) {
+        maxB = Math.max(maxB, sim.funs[0].bounce);
+        const g = sim.ground(sim.cars[0].pos[0], sim.cars[0].pos[1], sim.cars[0].pos[2] + 2);
+        if (g.found) hop = Math.max(hop, sim.cars[0].pos[2] - g.z);
+        if (k - hit === 6) vA = sim.cars[0].speed;
+        if (k - hit === 60) { const cl = sim.line(...sim.cars[0].pos); err05 = Math.abs(wrap(hOf(sim.cars[0].q) - cl.heading)) * 57.3; }
+      }
+    }
+    return { keep: v0 > 1 ? vA / v0 : 0, maxB, hop, err05 };
+  };
+  const sh = runWall(15, 180), st = runWall(90, 180);
+  ok(sh.keep >= 0.90 && sh.maxB > 5 && st.hop > 0.12 && st.err05 < 20, 'bounce-wall', `15deg keep ${(sh.keep * 100).toFixed(0)}% b=${sh.maxB.toFixed(1)}, 90deg hop ${st.hop.toFixed(2)}m err@0.5s ${st.err05.toFixed(0)}deg`);
+  // 2. Self-righting from upside down
+  sim.place(0, l0.x, l0.y, l0.z, l0.heading, 0);
+  sim.poses[0].pos.set([l0.x, l0.y, l0.z + 0.6]); sim.poses[0].q.set([0, 1, 0, 0]); sim.poses[0].vel.set([0, 0, 0]); sim.poses[0].omega.set([0, 0, 0]);
+  sim.inputs[0].mode = 2; sim.step(); Object.assign(sim.inputs[0], { mode: 1, throttle: 1, auto_gear: 1, auto_clutch: 1 });
+  let tUp = -1; for (let k = 0; k < 180; k++) { sim.step(); if (tUp < 0 && upZ(sim.cars[0].q) > 0.9) tUp = k / 120; }
+  ok(tUp > 0 && tUp < 1.1, 'never-stuck-upright', `upside-down upright in ${tUp.toFixed(2)}s`);
+  // 3. Slipstream charge, sling and lockout
+  sim.car(1, c0.physics, c0.name, { trim: 1, fuel: 40 });
+  const fx = Math.cos(l0.heading), fy = Math.sin(l0.heading);
+  sim.place(1, l0.x + fx * 18, l0.y + fy * 18, l0.z, l0.heading, 45);
+  sim.place(0, l0.x, l0.y, l0.z, l0.heading, 45);
+  Object.assign(sim.inputs[0], { mode: 1, throttle: 0.6, brake: 0, auto_gear: 1, auto_clutch: 1, lights: 0 });
+  Object.assign(sim.inputs[1], { mode: 1, throttle: 0.7, brake: 0, auto_gear: 1, auto_clutch: 1, lights: 0 });
+  let slingT = -1, towCar = -1, locked = true;
+  for (let k = 0; k < 240; k++) {
+    sim.step(); const f = sim.funs[0];
+    if (f.tow_car >= 0) towCar = f.tow_car;
+    if (slingT < 0 && f.boost_of === 5 && f.boost > 0) slingT = k / 120;
+    else if (slingT >= 0 && f.boost > 0.05 && f.tow > 0.01) locked = false;
+  }
+  ok(slingT > 1.0 && slingT < 1.5 && towCar === 1 && locked, 'slipstream', `slung at ${slingT.toFixed(2)}s behind car ${towCar} locked=${locked}`);
+  // 4. Rocket start (best vs too early)
+  const testStart = press => {
+    sim.place(0, l0.x, l0.y, l0.z, l0.heading, 0); sim.inputs[1].mode = 0;
+    let b0 = 0, of0 = 0, s0 = 0;
+    for (let k = 0; k < 300; k++) {
+      const rem = Math.max(0, (240 - k) / 120);
+      Object.assign(sim.inputs[0], rem > 0
+        ? { mode: 1, lights: rem, throttle: rem <= press ? 1 : 0, brake: 1, handbrake: 1, gear: 0, auto_gear: 0, auto_clutch: 1 }
+        : { mode: 1, lights: 0, throttle: 1, brake: 0, handbrake: 0, gear: 1, auto_gear: 1, auto_clutch: 1 });
+      sim.step(); if (k === 240) { b0 = sim.funs[0].boost; of0 = sim.funs[0].boost_of; s0 = sim.funs[0].start; }
+    }
+    return { b0, of0, s0 };
+  };
+  const sg = testStart(0.95), sb = testStart(1.8);
+  ok(sg.of0 === 4 && sg.b0 > 1.7 && sg.s0 > 0.95 && sb.s0 === -1 && sb.b0 === 0, 'rocket-start', `best=${sg.b0.toFixed(2)}s(s=${sg.s0.toFixed(2)}) early=${sb.s0}`);
+}
 process.exitCode = bad ? 1 : 0;
