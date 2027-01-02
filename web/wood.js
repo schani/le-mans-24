@@ -30,23 +30,6 @@ void main() { E = 1.2 / 512.0; o = vec4(0.36, 0.40, 0.30, 0.0); vec2 p = uv; con
   else if (uLayer == 3) for (int c = 0; c < 9; c++) { float g = float(c); vec2 b = c == 8 ? vec2(0.5) : vec2(0.5) + 0.27 * vec2(cos(g * 0.785 + 0.3 * h1(g)), sin(g * 0.785 + 0.3 * h1(g))), q = p - b; float a = atan(q.y, q.x), r = length(q), k = 26.0, id = floor(a / 6.28319 * k + 0.5 + g * 0.3), off = abs(a / 6.28319 * k + 0.5 + g * 0.3 - id - 0.5) / k * 6.28319 * r, l = 0.17 * (0.7 + 0.45 * h1(id + g * 31.0)); put(vec4(vec3(0.30 + 0.30 * h1(id * 3.0 + g * 7.0) + 0.6 * r) * vec3(0.97, 1.0, 0.94), smoothstep(0.0065, 0.003, off) * smoothstep(l, l - 0.02, r))); }
   else if (uLayer == 4) for (int i = 0; i < 90; i++) { float f = float(i), x = 0.5 + 0.38 * (h1(f) - 0.5) * 2.0 * (1.0 - 0.6 * f / 90.0), y = 0.72 * (1.0 - f / 90.0) + 0.02; y = 0.02 + 0.76 * h1(f + 17.0) * (1.0 - abs(x - 0.5) * 1.3); leaf(p, vec2(x, y), PI * 0.5 - (x - 0.5) * 1.1 + 0.5 * (h1(f + 2.0) - 0.5), 0.17 + 0.08 * h1(f + 3.0), 0.020 + 0.012 * h1(f + 4.0), h1(f + 5.0)); }
   else { float b = value(vec2(p.x * 14.0 + 1.6 * value(p * vec2(6.0, 4.0), 6.0), p.y * 5.0), 64.0) * 0.55 + value(p * vec2(38.0, 16.0), 38.0) * 0.45; o = vec4(vec3(0.22 + 0.56 * smoothstep(0.2, 0.75, b)) * vec3(1.0, 0.98, 0.95), 1.0); } }`;
-// GPU BC3 (DXT5) encoder for static RGBA8 tree atlases (4:1 memory reduction with 8-bit alpha endpoints)
-const BC3_FS = HEAD + `uniform sampler2DArray uSrc; uniform int uLayer, uMip; uniform ivec2 uOff, uSize; layout(location = 0) out uvec4 o;
-uint pack565(vec3 c) { vec3 q = clamp(c, 0.0, 1.0); return (uint(floor(q.r * 31.0 + 0.5)) << 11u) | (uint(floor(q.g * 63.0 + 0.5)) << 5u) | uint(floor(q.b * 31.0 + 0.5)); }
-vec3 unpack565(uint u) { return vec3(float(u >> 11u) / 31.0, float((u >> 5u) & 63u) / 63.0, float(u & 31u) / 31.0); }
-void main() { ivec2 base = (ivec2(gl_FragCoord.xy) - uOff) * 4; vec4 c[16]; vec3 loC = vec3(1e9), hiC = vec3(-1e9); float loA = 1.0, hiA = 0.0, loIn = 1.0, hiIn = 0.0;
-  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec4 t = texelFetch(uSrc, ivec3(min(base + ivec2(x, y), uSize - 1), uLayer), uMip); int p = y * 4 + x; c[p] = t; loC = min(loC, t.rgb); hiC = max(hiC, t.rgb); loA = min(loA, t.a); hiA = max(hiA, t.a); if (t.a > 0.002 && t.a < 0.998) { loIn = min(loIn, t.a); hiIn = max(hiIn, t.a); } }
-  uint a0 = uint(clamp(floor(hiA * 255.0 + 0.5), 0.0, 255.0)), a1 = uint(clamp(floor(loA * 255.0 + 0.5), 0.0, 255.0)), aLo = a0 | (a1 << 8u), aHi = 0u;
-  if (a0 > a1) { float f0 = float(a0) / 255.0, f1 = float(a1) / 255.0, inv = 7.0 / (f0 - f1), err8 = 0.0;
-    for (int p = 0; p < 16; p++) { int k = clamp(int(floor((c[p].a - f1) * inv + 0.5)), 0, 7); float v = mix(f1, f0, float(k) / 7.0), d = c[p].a - v; err8 += d * d; uint code = k == 7 ? 0u : k == 0 ? 1u : uint(8 - k); int bit = 16 + p * 3; if (bit < 32) { aLo |= code << uint(bit); if (bit > 29) aHi |= code >> uint(32 - bit); } else aHi |= code << uint(bit - 32); }
-    if ((loA <= 0.002 || hiA >= 0.998) && loIn <= hiIn) { uint b0 = uint(clamp(floor(loIn * 255.0 + 0.5), 0.0, 255.0)), b1 = uint(clamp(floor(hiIn * 255.0 + 0.5), 0.0, 255.0)); uint bLo = b0 | (b1 << 8u), bHi = 0u; float g0 = float(b0) / 255.0, g1 = float(b1) / 255.0, inv5 = b1 > b0 ? 5.0 / (g1 - g0) : 0.0, err6 = 0.0;
-      for (int p = 0; p < 16; p++) { float a = c[p].a, v; uint code; if (a <= 0.002) { code = 6u; v = 0.0; } else if (a >= 0.998) { code = 7u; v = 1.0; } else if (b0 == b1) { code = 0u; v = g0; } else { int k = clamp(int(floor((a - g0) * inv5 + 0.5)), 0, 5); v = mix(g0, g1, float(k) * 0.2); code = k == 0 ? 0u : k == 5 ? 1u : uint(k + 1); } float d = a - v; err6 += d * d; int bit = 16 + p * 3; if (bit < 32) { bLo |= code << uint(bit); if (bit > 29) bHi |= code >> uint(32 - bit); } else bHi |= code << uint(bit - 32); }
-      if (err6 < err8) { aLo = bLo; aHi = bHi; } } }
-  vec3 inset = (hiC - loC) * 0.0625; uint c0 = pack565(hiC - inset), c1 = pack565(loC + inset); if (c0 < c1) { uint t = c0; c0 = c1; c1 = t; }
-  uint cEnd = c0 | (c1 << 16u), cIdx = 0u;
-  if (c0 > c1) { vec3 e0 = unpack565(c0), e1 = unpack565(c1), d = e0 - e1; float inv = 3.0 / max(dot(d, d), 1e-8);
-    for (int p = 0; p < 16; p++) { int k = clamp(int(floor(dot(c[p].rgb - e1, d) * inv + 0.5)), 0, 3); uint code = k == 3 ? 0u : k == 0 ? 1u : k == 2 ? 2u : 3u; cIdx |= code << uint(p * 2); } }
-  o = uvec4(aLo, aHi, cEnd, cIdx); }`;
 // ---- drawing. aAt: middle of a twig, in heights and half widths of the tree; aOff: from there to its corner, in heights; aN: direction outwards, light that gets there; aIs: number of the twig (0: wood), layer; aSoft: as aN, but on average over its surroundings in the crown. iAt: place of the tree and its turn; iForm: height, half width, tint, moment in the wind
 export const TREE = `
 layout(location = 0) in vec3 aAt; layout(location = 1) in vec3 aOff; layout(location = 2) in vec4 aN; layout(location = 3) in vec2 aUv; layout(location = 4) in uvec2 aIs; layout(location = 5) in vec4 iAt; layout(location = 6) in vec4 iForm; layout(location = 7) in vec4 aSoft; uniform vec4 uTwigs; uniform vec2 uSwap; uniform float uHalf; // how many there are; how many are left at least; share that is drawn; size. uSwap: metres over which the picture takes over; uHalf: half width of the form
@@ -408,7 +391,7 @@ function buildWood() {
   return WOOD_MESH = { data: data.slice(0, vLen * B), tri: tri.slice(0, iLen), forms };
 }
 export class Wood {
-  constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 }); this.bc3P = s.s3tc ? s.program(SCREEN, BC3_FS, { uSrc: 27 }) : null;
+  constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 });
     // the forms, all in one buffer (grown once per worker)
     const { data, tri, forms } = buildWood(), B = 44;
     this.forms = forms.map(f => ({ ...f }));
@@ -435,70 +418,26 @@ export class Wood {
       }
     }
     all.buffer.transfer?.(0); dBuf.transfer?.(0);
-    if (this.bc3P && s.s3tc) {
-      const fmt = s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT, bp = this.bc3P;
-      const cf = gl.createFramebuffer(), cr = gl.createRenderbuffer(), pbo = gl.createBuffer();
-      gl.bindRenderbuffer(gl.RENDERBUFFER, cr); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA32UI, 128, 128);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 6 * 349568, gl.STREAM_COPY);
-      s.plain(); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, raw); gl.activeTexture(gl.TEXTURE0);
-      gl.uniform2i(bp.u.uOff, 0, 0);
-      let off = 0;
-      for (let k = 0; k < 6; k++) {
-        gl.uniform1i(bp.u.uLayer, k);
-        for (let l = 0; l < 10; l++) {
-          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2);
-          gl.viewport(0, 0, bw, bw); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uSize, n, n); gl.drawArrays(gl.TRIANGLES, 0, 3);
-          gl.readPixels(0, 0, bw, bw, gl.RGBA_INTEGER, gl.UNSIGNED_INT, off);
-          off += bw * bw * 16;
-        }
-      }
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(raw);
-      const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, 10, fmt, 512, 512, 6);
-      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(T, k, v);
-      if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2);
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo); off = 0;
-      for (let k = 0; k < 6; k++) for (let l = 0; l < 10; l++) {
-        const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2), bytes = bw * bw * 16;
-        gl.compressedTexSubImage3D(T, l, 0, 0, k, n, n, 1, fmt, bytes, off); off += bytes;
-      }
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.deleteBuffer(pbo); this.leaf = t;
-    } else this.leaf = raw;
+    this.leaf = raw;
     gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.leafP = null; }
   // takes the pictures of only the forms planted on the current track, at twice the size
   portraits(used) { this.usedForms = used; const key = used.join(','); if (this.bakedKey === key) return; this.bakedKey = key; const { s } = this, { gl } = s, w = 1024, h = 256, T = gl.TEXTURE_2D_ARRAY;
     if (this.sides) { gl.deleteTexture(this.sides); gl.deleteTexture(this.faces); this.sides = this.faces = null; }
     if (!used.length) return;
     const make = (W, H, l, f = gl.RGBA8, layers = used.length) => { const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, l, f, W, H, layers); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(T, k, v); return t; }, rb = (f, W = w * 2, H = h * 2) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorage(gl.RENDERBUFFER, f, W, H); return r; };
-    const pack = !!(this.bc3P && s.s3tc), fmt = pack ? s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT : gl.RGBA8;
     // faces only carry smooth crown normals + AO (and poster look samples them at mip 1+); half size saves 75%
-    this.sides = make(w, h, 6, fmt); this.faces = make(w >> 1, h >> 1, 5);
-    const scratch = pack ? make(w, h, 6, gl.RGBA8, 1) : null;
+    this.sides = make(w, h, 6); this.faces = make(w >> 1, h >> 1, 5);
     const p = this.takeP, big = gl.createFramebuffer(), mid = gl.createFramebuffer(), small = gl.createFramebuffer(), parts = [rb(gl.RGBA8), rb(gl.RGBA8), rb(gl.DEPTH_COMPONENT16), rb(gl.RGBA8, w, h)];
     gl.bindFramebuffer(gl.FRAMEBUFFER, big); parts.slice(0, 3).forEach((r, i) => gl.framebufferRenderbuffer(gl.FRAMEBUFFER, i < 2 ? gl.COLOR_ATTACHMENT0 + i : gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, r));
     gl.bindFramebuffer(gl.FRAMEBUFFER, mid); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, parts[3]);
-    let cf = null, cr = null, pbo = null, packOff = 0;
-    if (pack) { cr = rb(gl.RGBA32UI, 256, 64); cf = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr); pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, used.length * 349440, gl.STREAM_COPY); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
     s.plain();
     used.forEach((idx, k) => { const f = this.forms[idx]; f.layer = k; gl.bindVertexArray(this.vao); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.leaf); gl.activeTexture(gl.TEXTURE0); gl.bindFramebuffer(gl.FRAMEBUFFER, big); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.clearDepth(1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.CULL_FACE); gl.useProgram(p.p); gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]);
       for (let i = 0; i < SIDES; i++) { const a = i / SIDES * 2 * Math.PI; gl.viewport(i * w * 2 / SIDES, 0, w * 2 / SIDES, h * 2); gl.uniform4f(p.u.uSide, Math.cos(a), Math.sin(a), f.W, f.reach); gl.uniform4f(p.u.uTwigs, f.left, f.size, s.style ? 1 : 0.6, 0); gl.drawElements(gl.TRIANGLES, f.count, gl.UNSIGNED_SHORT, f.first * 2); }
-      gl.disable(gl.DEPTH_TEST); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, pack ? scratch : this.sides, 0, pack ? 0 : k); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      gl.disable(gl.DEPTH_TEST); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.sides, 0, k); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, mid); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, mid); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.faces, 0, k); gl.blitFramebuffer(0, 0, w, h, 0, 0, w >> 1, h >> 1, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      if (pack) {
-        gl.bindTexture(T, scratch); gl.generateMipmap(T);
-        const bp = this.bc3P; s.plain(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, scratch); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(bp.u.uLayer, 0); gl.uniform2i(bp.u.uOff, 0, 0);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-        for (let l = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2; gl.viewport(0, 0, bw, bh); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uSize, mw, mh); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, bw, bh, gl.RGBA_INTEGER, gl.UNSIGNED_INT, packOff); packOff += bw * bh * 16; }
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      }
     });
-    if (pack) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(scratch);
-      gl.bindTexture(T, this.sides); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
-      for (let k = 0, off = 0; k < used.length; k++) for (let l = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bytes = (mw >> 2) * (mh >> 2) * 16; gl.compressedTexSubImage3D(T, l, 0, 0, k, mw, mh, 1, fmt, bytes, off); off += bytes; }
-      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.deleteBuffer(pbo);
-    } else { gl.bindTexture(T, this.sides); gl.generateMipmap(T); }
+    gl.bindTexture(T, this.sides); gl.generateMipmap(T);
     gl.bindTexture(T, this.faces); gl.generateMipmap(T); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x);
     if (this.squares) for (let i = 0; i < this.squares.length; i++) { const sq = this.squares[i], sf = sq.f, sform = sq.form; for (let ti = 0, to = 0; ti < sq.n; ti++, to += 12) { const f = this.forms[sform[ti]]; sf[to + 10] = sf[to + 5] * f.rw; sf[to + 11] = f.layer + sf[to + 6] * 0.99; } } }
   idle() { const { gl } = this.s; if (!this.sides) return; gl.deleteTexture(this.sides); gl.deleteTexture(this.faces); this.sides = this.faces = this.bakedKey = null; }
