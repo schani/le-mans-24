@@ -1,16 +1,50 @@
 // The bodies of the cars, rounded. The original's have 1200 to 1500 triangles, and one could count the corners on wings, wheel arches and roofs. In the car's own frame a body never changes, so every model is taken from the game's
 // polygon stream once, rounded in a worker (rounder.js), and drawn from then on in the place of the original's triangles, with the pictures, colours and states that the game gives to its parts.
-import { N } from './world.js'; import { WORDS } from './rounder.js';
+import { N } from './world.js'; import { WORDS, rounded, trim } from './rounder.js';
 const FAR = 60, UPTO = [9, 28, 1e9], KEEP = 64, TWO = 2; // metres up to which cars are rounded; up to which distance each level of exactness (rounder.js) is used; most models; most of them at work at once
 const KINDS = ['solid', 'stickers', 'glass'], LIKE = 0.45, sort = (R, q, t) => R[q + 3] * 32768 + R[q + 5] * 8 + t; // share of a cut car's parts that a model must have in just the same way; a part's picture, number of corners and kind as one number
+// Geometry fingerprint independent of VRAM texture addresses (tcw/tsp) and Dreamcast per-frame lighting/env-UVs
+function geomKey(parts) {
+  let h1 = 2166136261, h2 = 0x9e3779b9;
+  const mix = x => { h1 = Math.imul(h1 ^ x, 16777619); h2 = Math.imul(h2 + x, 0x85ebca6b) ^ (h2 >>> 13); };
+  mix(parts.length);
+  const head = parts[0]?.head;
+  if (head) { mix(1); for (let j = 0; j < 3; j++) mix(Math.round(head.at[j] * 50)); } else mix(0);
+  for (let pi = 0; pi < parts.length; pi++) {
+    const p = parts[pi], v = p.v, n = p.n, hasBase = p.hasBase, useUv = p.useUv;
+    mix(n); mix(p.t | (p.plain ? 8 : 0) | (p.over ? 16 : 0) | (p.flat ? 32 : 0) | (hasBase ? 64 : 0));
+    let sx = 0, sy = 0, sz = 0;
+    for (let i = 0, o = 0; i < n; i++, o += 11) {
+      sx += v[o]; sy += v[o + 1]; sz += v[o + 2];
+      if (useUv) { mix(Math.round(v[o + 6] * 512)); mix(Math.round(v[o + 7] * 512)); }
+      if (!hasBase) mix(v[o + 8] | 0);
+      else if (p.t === 2) mix(v[o + 8] >>> 24);
+    }
+    mix(Math.round(sx / n * 20)); mix(Math.round(sy / n * 20)); mix(Math.round(sz / n * 20));
+  }
+  return (h1 >>> 0) * 4294967296 + (h2 >>> 0);
+}
 export class Shape {
-  constructor(s) { this.s = s; this._by = new Map(); this._replaced = new Set(); this._cut = new Set(); this._carPool = []; this._near = []; this._places = []; this._bodies = []; this._extras = []; this._wholeRecs = []; this.clear(); if (globalThis.Worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; } }
-  clear() { const { gl } = this.s; clearTimeout(this.idle); this.worker?.terminate(); this.worker = null; for (const m of this.models?.values() ?? []) if (m.vao) { gl.deleteVertexArray(m.vao); m.buffers.forEach(b => gl.deleteBuffer(b)); } this.models = new Map(); this.last = new Map(); this.waiting = new Map(); this.count = 0; }
-  // hands a model to the worker
-  ask(m, parts) { const id = this.id = (this.id ?? 0) + 1; this.waiting.set(id, m); clearTimeout(this.idle); if (!this.worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; } this.worker.postMessage({ id, parts }, parts.map(p => p.v.buffer)); }
-  done(r) { const m = this.waiting.get(r.id); if (!m) return; this.waiting.delete(r.id); if (r.data) this.load(m, r); if (!this.waiting.size) { clearTimeout(this.idle); this.idle = setTimeout(() => { if (!this.waiting.size) { this.worker?.terminate(); this.worker = null; } }, 4000); } }
+  constructor(s) { this.s = s; this._by = new Map(); this._replaced = new Set(); this._cut = new Set(); this._carPool = []; this._near = []; this._places = []; this._bodies = []; this._extras = []; this._wholeRecs = []; this.cache = new Map(); this.inflight = new Map(); this._use = 0; this._dropTimer = 0; this.clear(); }
+  clear(drop = false) { const { gl } = this.s; clearTimeout(this.idle); this.idle = 0; this.worker?.terminate(); this.worker = null; this.models = new Map(); this.last = new Map(); this.waiting = new Map(); this.inflight = new Map(); this.count = 0;
+    if (drop) { clearTimeout(this._dropTimer); this._dropTimer = 0; for (const g of this.cache.values()) { gl.deleteVertexArray(g.vao); g.buffers.forEach(b => gl.deleteBuffer(b)); } this.cache.clear(); }
+    else { for (const g of this.cache.values()) g.refs = 0; clearTimeout(this._dropTimer); this._dropTimer = this.cache.size ? setTimeout(() => { this._dropTimer = 0; if (!this.models.size && !this.waiting.size) this.clear(true); }, 30000) : 0; } }
+  attach(m, g) { if (m._g === g) return; if (m._g) m._g.refs--; m._g = g; g.refs++; g.used = ++this._use; m.vao = g.vao; m.buffers = g.buffers; m.levels = g.levels; m.extra = g.extra; m.lamps = g.lamps; m.size = g.size; m.wide = g.wide; }
+  evictCache() { const { gl } = this.s; while (this.cache.size >= 48) { let old = null; for (const g of this.cache.values()) if (!g.refs && (!old || g.used < old.used)) old = g; if (!old) break; gl.deleteVertexArray(old.vao); old.buffers.forEach(b => gl.deleteBuffer(b)); this.cache.delete(old.gk); } }
+  // hands a model to the worker (or serves it synchronously from the GPU geometry cache / for the player's own car)
+  ask(m, parts) { if (this._dropTimer) { clearTimeout(this._dropTimer); this._dropTimer = 0; }
+    const gk = m._gk = geomKey(parts), hit = this.cache.get(gk);
+    if (hit) { this.attach(m, hit); const q = this.waiting; q.set(-1, null); queueMicrotask(() => q.delete(-1)); return; }
+    if (parts.own) { try { const r = rounded(parts, { needEdges: false }); trim(); const g = this.upload(gk, r); this.attach(m, g); const w = this.inflight.get(gk); if (w) { this.inflight.delete(gk); for (const o of w) this.attach(o, g); } } catch (e) { console.warn('A car stays as it is: ' + e.message); } const q = this.waiting; q.set(-1, null); queueMicrotask(() => q.delete(-1)); return; }
+    const existing = this.inflight.get(gk); if (existing) { existing.push(m); return; }
+    this.inflight.set(gk, [m]); const id = this.id = (this.id ?? 0) + 1; this.waiting.set(id, gk); clearTimeout(this.idle);
+    if (!this.worker) { const w = this.worker = new Worker(new URL('rounder.js', import.meta.url), { type: 'module', name: 'rounder' }); w.onmessage = ({ data }) => this.done(data); w.onerror = () => { this.broken = true; }; }
+    this.worker.postMessage({ id, parts }, parts.map(p => p.v.buffer)); }
+  done(r) { const gk = this.waiting.get(r.id); if (gk === undefined) return; this.waiting.delete(r.id); const waiters = this.inflight.get(gk); this.inflight.delete(gk);
+    if (r.data && waiters) { const g = this.cache.get(gk) ?? this.upload(gk, r); for (const m of waiters) this.attach(m, g); }
+    if (!this.waiting.size) { clearTimeout(this.idle); this.idle = setTimeout(() => { if (!this.waiting.size) { this.worker?.terminate(); this.worker = null; } }, 4000); } }
   // makes room: the model that has not been seen for the longest time goes
-  forget() { let old = null; for (const [key, m] of this.models) if (m.vao && (!old || m.seen < old[1].seen)) old = [key, m]; if (!old || this.count - old[1].seen < 240) return false; const { gl } = this.s, [key, m] = old; gl.deleteVertexArray(m.vao); m.buffers.forEach(b => gl.deleteBuffer(b)); m.vao = null; this.models.delete(key); for (const [id, l] of this.last) if (l.delete(m) && !l.size) this.last.delete(id); return true; }
+  forget() { let old = null; for (const [key, m] of this.models) if (m.vao && (!old || m.seen < old[1].seen)) old = [key, m]; if (!old || this.count - old[1].seen < 240) return false; const [key, m] = old; if (m._g) { m._g.refs--; m._g = null; } m.vao = null; this.models.delete(key); for (const [id, l] of this.last) if (l.delete(m) && !l.size) this.last.delete(id); return true; }
   // The helmet is a separate moving object. Measure its crown in car coordinates
   // once, using the same inverse projection as for the body.
   helmet(pic,c,list) {
@@ -125,9 +159,10 @@ export class Shape {
   // the corners of a car in its own frame; none if the game has cut it
   take(pic, c, parts) { const { recs: R, idx: I, scene: s, sceneU: U } = pic, V = pic.corners, F = pic.cornersF ?? (this._takeF?.buffer === V.buffer && this._takeF.byteOffset === V.byteOffset && this._takeF.length >= V.length ? this._takeF : this._takeF = new Float32Array(V.buffer, V.byteOffset, V.length)), Q = s.subarray(N.SCENE + 16, N.SCENE + 32); let o = -1; for (let k = 0; k < U[N.CARS]; k++) if (U[N.CAR + k * 16] === c.id && !U[N.CAR + k * 16 + 1]) o = N.CAR + k * 16; if (o < 0) return null; const unit = i => (i << 22 >> 22) / 511, sx = Q[11] / Q[0], sy = Q[11] / Q[5], list = [];
     for (const r of parts) { const { q, t } = r, n = R[q + 5], v = new Float64Array(n * 11); for (let i = 0; i < n; i++) { const k = I[R[q + 4] + i] * 8, w = 1 / (Q[11] * F[k + 2]), x = (F[k] / 320 - 1) * w * sx - s[o + 13], y = (1 - F[k + 1] / 240) * w * sy - s[o + 14], z = w - s[o + 15], g = V[k + 7]; if (!(w >= 1.001)) return null; const a0 = unit(g), b0 = unit(g >>> 10), d0 = unit(g >>> 20), l = Math.hypot(a0, b0, d0) || 1, a = a0 / l, b = b0 / l, d = d0 / l, e = i * 11; for (let j = 0; j < 3; j++) { const m = o + 4 + j * 3; v[e + j] = x * s[m] + y * s[m + 1] + z * s[m + 2]; v[e + 3 + j] = g ? Math.round((a * s[m] + b * s[m + 1] + d * s[m + 2]) * 256) / 256 : 0; if (!(Math.abs(v[e + j]) <= 3.9)) return null; } v[e + 6] = F[k + 3]; v[e + 7] = F[k + 4]; v[e + 8] = V[k + 5]; }
-      const col = R[q + 9], grey = (col & 255) < 35 && (col & 255) === (col >> 8 & 255) && (col & 255) === (col >> 16 & 255);
-      list.push({ n, v, t, plain: !t && grey && (!col && !v[8] || r.c === 0) && !v[6] && !v[7], tcw: R[q + 3], over: t === 4, flat: !(R[q] >>> 1 & 1) }); } return list; }
-  load(m, { data, index, levels, extra, lamps }) { m.lamps = lamps; const { gl } = this.s, B = WORDS * 4; m.vao = gl.createVertexArray(); gl.bindVertexArray(m.vao); const v = gl.createBuffer(), i = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, v); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, B, 20); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, B, 24); for (const k of [0, 1, 2, 4]) gl.enableVertexAttribArray(k); gl.bindVertexArray(null); m.buffers = [v, i]; m.levels = levels; m.extra = extra; m.size = data.length; m.wide = index.BYTES_PER_ELEMENT; }
+      const col = R[q + 9], grey = (col & 255) < 35 && (col & 255) === (col >> 8 & 255) && (col & 255) === (col >> 16 & 255), geo = R[q + 10] >>> 24;
+      list.push({ n, v, t, plain: !t && grey && (!col && !v[8] || r.c === 0) && !v[6] && !v[7], tcw: R[q + 3], over: t === 4, flat: !(R[q] >>> 1 & 1), hasBase: (geo === 1 || geo === 3 || geo === 4) && col !== 0, useUv: !(r.c === 0 && t === 0) }); } list.own = !!c.own; return list; }
+  upload(gk, { data, index, levels, extra, lamps }) { this.evictCache(); const { gl } = this.s, B = WORDS * 4, vao = gl.createVertexArray(); gl.bindVertexArray(vao); const v = gl.createBuffer(), i = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, v); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, B, 20); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, B, 24); for (const k of [0, 1, 2, 4]) gl.enableVertexAttribArray(k); gl.bindVertexArray(null); const g = { gk, vao, buffers: [v, i], levels, extra, lamps, size: data.length, wide: index.BYTES_PER_ELEMENT, refs: 0, used: ++this._use }; this.cache.set(gk, g); return g; }
+  load(m, r) { this.attach(m, this.upload(m._gk ?? Symbol(), r)); }
   // draws one part; `coarse`: for shadows
   draw({ m, level, k }, coarse = 0) { const { gl } = this.s, [first, count] = k < 0 ? m.extra : m.levels[Math.min(level + coarse, UPTO.length - 1)][k]; if (count) gl.drawElements(gl.TRIANGLES, count, m.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, first * m.wide); }
 }
