@@ -8,7 +8,7 @@ const race = {
   time: ['Start time', '41400', hours],
   weather: ['Weather', 'dry', Object.entries(KINDS).map(([kind, k]) => [kind, k.text])],
   graphics: ['Graphics', 'new', [['new', 'New'], ['poster', 'Poster'], ['original', 'Original']]],
-  sim: ['Simulation', 'original', [['original', 'Original'], ['new', 'New, realistic'], ['arcade', 'New, arcade']]],
+  sim: ['Simulation', 'original', [['original', 'Original'], ['new', 'New, realistic'], ['arcade', 'New, arcade'], ['bananas', 'New, bananas']]],
   laps: ['Laps', 3, 1, 99], ai: ['Opponents', 11, 0, 23], grid: ['Grid position', 12, 1, 24],
   level: ['Difficulty', '2', [['1', 'Normal'], ['2', 'Intermediate'], ['3', 'Hard']]],
   gears: ['Gears', 'auto', [['auto', 'Automatic'], ['manual', 'Manual']]],
@@ -73,5 +73,5 @@ export function fields(s, more = false) {
 }
 export function options(saved) {
   const { mode } = saved, [tp, tm] = saved.track.split(' '), [cp, cm] = saved.car.split(' ');
-  const ini = ['[LeMans24 - RC1]', 'm_skipUI 1', `m_raceType ${mode}`, `m_raceLaps ${saved.laps}`, `m_aiCars ${mode === '1' ? 0 : saved.ai}`, `m_gridPosition ${mode === '1' ? 1 : saved.grid}`, `m_difficultyLevel ${saved.level}`, `m_secondsIntoDay ${saved.time}`, `m_track1Path ${tp}`, `m_track1ModelName ${tm}`, `m_carPath ${cp}`, `m_carModelName ${cm}`, ...saved.weather !== 'dry' && saved.graphics === 'new' && saved.sim !== 'original' ? ['# weather ' + saved.weather + ' ' + crypto.getRandomValues(new Uint32Array(1))[0]] : [], ...saved.gears === 'manual' ? ['# gears manual'] : [], ...saved.sim !== 'original' ? ['# sim new', ...saved.sim === 'arcade' ? ['# feel arcade'] : ['# day ' + crypto.getRandomValues(new Uint32Array(1))[0] % 1e6], `# aids ${saved.aids}`] : [], ''].join('\n');
+  const ini = ['[LeMans24 - RC1]', 'm_skipUI 1', `m_raceType ${mode}`, `m_raceLaps ${saved.laps}`, `m_aiCars ${mode === '1' ? 0 : saved.ai}`, `m_gridPosition ${mode === '1' ? 1 : saved.grid}`, `m_difficultyLevel ${saved.level}`, `m_secondsIntoDay ${saved.time}`, `m_track1Path ${tp}`, `m_track1ModelName ${tm}`, `m_carPath ${cp}`, `m_carModelName ${cm}`, ...saved.weather !== 'dry' && saved.graphics === 'new' && saved.sim !== 'original' ? ['# weather ' + saved.weather + ' ' + crypto.getRandomValues(new Uint32Array(1))[0]] : [], ...saved.gears === 'manual' ? ['# gears manual'] : [], ...saved.sim !== 'original' ? ['# sim new', ...saved.sim === 'arcade' ? ['# feel arcade'] : saved.sim === 'bananas' ? ['# feel bananas'] : ['# day ' + crypto.getRandomValues(new Uint32Array(1))[0] % 1e6], `# aids ${saved.aids}`] : [], ''].join('\n');
   const exact = saved.graphics === 'original'; return { ini, graphics: saved.graphics, options: { inks: saved.inks, exact }, exact, motors: saved.motors, wide: !exact && saved.shape !== '4:3', lines: saved.res === 'max' ? 0 : 480 * saved.res, pack: saved.vibration, ...(exact || saved.rate === '30') && { smooth: 1 } }; }

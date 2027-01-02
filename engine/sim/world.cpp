@@ -1,10 +1,12 @@
 // World stepping, external C API, event log, complete pointer-free save/restore block.
-#include "car.h"
+#include "fun.h"
 
 SimWeather sim_weather;
 
 static CarDef defs[CARS];
-static SimWorld world;
+// (what bananas add lies behind the rest of the world, and is saved with it)
+static struct FunWorld { SimWorld world; FunState state[CARS]; SimFun out[CARS]; } all;
+static SimWorld &world = all.world;
 
 OUTSIDE(f64, sim_water)(int slot, int wheel, int lift) {
   if ((unsigned)slot >= CARS || (unsigned)wheel >= WHEELS) return 0;
@@ -30,6 +32,13 @@ SimCone *sim_world_cones(int *&count_ptr) {
 
 SimRoadState *sim_world_road() { return &world.road; }
 
+FunState &fun_state(int slot) { return all.state[slot]; }
+SimFun &fun_out(int slot) { return all.out[slot]; }
+int fun_slot(const CarState &c) { return (int)(&c - world.car); }
+CarState &fun_car(int slot) { return world.car[slot]; }
+const SimCarState *fun_cars() { return world.out_cars; }
+OUTSIDE(SimFun *, sim_funs)() { return all.out; }
+
 void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
   if (world.event_n >= MAX_EVENTS) return;
   SimEvent &e = world.events[world.event_n++];
@@ -44,7 +53,7 @@ void sim_event(int car, int other, f64 speed, f64 push, V3 at, V3 normal) {
 OUTSIDE(void, sim_new)(int inner) {
   sim_clear();
   __builtin_memset(defs, 0, sizeof(defs));
-  __builtin_memset(&world, 0, sizeof(world));
+  __builtin_memset(&all, 0, sizeof(all));
   world.weather = {};
   sim_weather = world.weather;
   world.inner = inner > 0 ? inner : INNER;
@@ -71,6 +80,7 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
   world.inputs[slot].mode = 1;
   world.inputs[slot].gear = c.gear;
   car_export(defs[slot], c, world.inputs[slot], world.out_cars[slot]);
+  fun_new(slot);
   if (sim_driver_car) sim_driver_car(slot);
   return 1;
 }
@@ -86,6 +96,7 @@ OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed) 
     for (int i = 0; i < WHEELS; i++) sim_tyre_fit(defs[slot].tyre[i >> 1], world.car[slot].tyre[i], sim_weather.tyre_start, prev_cmp);
   }
   world.inputs[slot].gear = world.car[slot].gear;
+  fun_new(slot);
   if (sim_driver_new) sim_driver_new(slot, world.driver[slot]);
   car_export(defs[slot], world.car[slot], world.inputs[slot], world.out_cars[slot]);
 }
@@ -116,7 +127,7 @@ OUTSIDE(SimCarState *, sim_cars)() { return world.out_cars; }
 OUTSIDE(SimEvent *, sim_events)() { return world.events; }
 OUTSIDE(int, sim_event_count)() { return world.event_n; }
 OUTSIDE(void *, sim_world)() { return &world; }
-OUTSIDE(int, sim_world_size)() { return (int)sizeof(world); }
+OUTSIDE(int, sim_world_size)() { return (int)sizeof(all); }
 
 OUTSIDE(void, sim_step)() {
   sim_weather = world.weather;
@@ -158,6 +169,17 @@ OUTSIDE(void, sim_step)() {
     }
   }
 
+  // Bananas: the drivers' orders as hop, drift, start and slipstream leave them, for this step only
+  const bool is_fun = sim_fun(); SimInput changed[CARS]; const SimInput *orders = world.inputs;
+  if (is_fun) {
+    orders = changed;
+    for (int i = 0; i < CARS; i++) {
+      changed[i] = world.inputs[i]; all.out[i].bounce = 0;
+      const int mode = (int)changed[i].mode;
+      if (world.car[i].active && defs[i].loaded && (mode == 1 || mode == 3)) fun_controls(i, changed[i]);
+    }
+  }
+
   // 1c. Once per 120 Hz step: mass with fuel, controls, wake
   for (int i = 0; i < CARS; i++) {
     CarState &c = world.car[i];
@@ -166,7 +188,7 @@ OUTSIDE(void, sim_step)() {
     if (mode != 1 && mode != 3) continue;
     c.prev_vel_cg = c.vel;
     car_mass_update(defs[i].spec, c, true);
-    drive_controls(defs[i].spec, c, world.inputs[i], STEP);
+    drive_controls(defs[i].spec, c, orders[i], STEP);
   }
 
   car_wake(defs, world.car, world.inputs, world.step_count);
@@ -180,7 +202,7 @@ OUTSIDE(void, sim_step)() {
       CarState &c = world.car[i];
       int mode = (int)world.inputs[i].mode;
       if (!c.active || !defs[i].loaded || (mode != 1 && mode != 3)) continue;
-      car_step_forces(defs[i], c, world.inputs[i], h);
+      car_step_forces(defs[i], c, orders[i], h);
     }
 
     // Contacts every second finer step
@@ -190,14 +212,14 @@ OUTSIDE(void, sim_step)() {
         CarState &c = world.car[i];
         int mode = (int)world.inputs[i].mode;
         if (!c.active || !defs[i].loaded || mode == 0) continue;
-        car_to_body(defs[i].spec, c, world.inputs[i], bodies[nb]);
+        car_to_body(defs[i].spec, c, orders[i], bodies[nb]);
         body_slot[nb++] = i;
       }
       if (nb > 0) {
         sim_contacts(bodies, nb, 2.0 * h);
         for (int b = 0; b < nb; b++) {
           int slot = body_slot[b];
-          car_from_body(defs[slot].spec, world.car[slot], world.inputs[slot], bodies[b]);
+          car_from_body(defs[slot].spec, world.car[slot], orders[slot], bodies[b]);
         }
       }
     }
@@ -245,6 +267,7 @@ OUTSIDE(void, sim_step)() {
     }
 
     car_export(defs[i], c, world.inputs[i], world.out_cars[i]);
+    if (is_fun && mode != 2) fun_after(i, orders[i]);
   }
   if (sim_road_step) sim_road_step(STEP);
   world.step_count++;

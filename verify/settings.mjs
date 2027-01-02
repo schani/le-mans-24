@@ -21,7 +21,7 @@ for (const kind of ['damp','showers','rain','storm']) {
 }
 s.graphics = 'original'; assert.doesNotMatch(options(s).ini, /# weather/);
 console.log('All hours, weather kinds, fresh seeds and graphics checked');
-for (const graphics of ['original','poster','new']) for (const sim of ['original','new','arcade']) {
+for (const graphics of ['original','poster','new']) for (const sim of ['original','new','arcade','bananas']) {
   const v = settings(info, { graphics, sim, track: 'tracks/brno brno' });
   assert.ok(fields(v).some(f => f.id === 'weather')); assert.doesNotMatch(options(v).ini, /# weather/);
   for (let i = 0; i < 4; i++) {

@@ -1,5 +1,5 @@
 // Rigid body, suspension geometry/forces, steering, aerodynamics and wake.
-#include "car.h"
+#include "fun.h"
 
 static inline f64 bilinear4(const f64 gx[4], const f64 gy[4], const f64 v[16], f64 x, f64 y) {
   int ix = 0, iy = 0;
@@ -651,6 +651,8 @@ void car_step_forces(const CarDef &def, CarState &c, const SimInput &inp, f64 h)
 
   // Exact angular momentum reaction of spinning wheels + engine flywheel: M_body = M_ext - dH_rot/dt - omega x H_rot
   M_b -= dH_rot;
+
+  if (sim_fun()) fun_forces(def, c, inp, {m, fb_tyre, F_b, M_b, h});
 
   // 8. Chassis acceleration in body frame: total mass in XY, sprung mass in Z; sprung Ixx/Iyy + total Izz
   V3 a_b;

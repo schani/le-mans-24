@@ -1,6 +1,6 @@
 // Reads what the new graphics (scene.js) need from the game's memory: with every picture the cameras, the sun and the time of day; once per race the whole track, with everything that is out of sight.
 // Nothing is ever written there. Addresses and structures are the original's; classes are known by their method tables.
-import { HEAP } from './engine.js'; import { CARS } from './ta.js';
+import { HEAP } from './engine.js'; import { CARS, SIM_FUN_AT, SIM_FUN_WORDS } from './ta.js';
 const ENVIRONMENT = 0x8c27a898, SWITCH = [0x8c1f03a4, 0x8c1f03bc]; // lmWorldEnvironment; lmTrackLightTextureSwitcher, lmLightTextureSwitcherUnnoticable: other textures at night
 const TIMED = [0x8c1ea508, 0x8c1edc3c]; // lmTrackMeshSurfaceDayTransitionTimer, lmMultipleMaterialsMeshSurface: their colours depend on the time of day
 const GREY = 0x8c1ec7bc, COLOURED = 0x8c1ec5d4; // vlKamuiGeometrySet_PIT: corners with a brightness; vlKamuiGeometrySet_PCT: with a colour
@@ -30,7 +30,9 @@ export function wheels(e, out) { const { u32, f32 } = e, U = out._u32 ??= new Ui
   // When the new simulation runs, append each wheel's own steer, camber, spin, travel and brake heat for wheels.js (28 floats/car)
   const sv = e.simView; if (sv && sv.nCars > 0) { const base = 4 + n * 24, sf = sv.f32, off = sv.off, m = Math.min(24, sv.nCars); U[2] = m; U[3] = base;
     for (let i = 0; i < m; i++) { const sb = off + 4 + i * 88, o = base + i * 28; out[o] = sf[sb]; out[o + 1] = sf[sb + 2]; out[o + 2] = -sf[sb + 1]; out[o + 3] = 0;
-      for (let k = 0; k < 4; k++) { const sw = sb + 26 + k * 15, q = o + 4 + k * 6; out[q] = sf[sw + 7]; out[q + 1] = sf[sw + 8]; out[q + 2] = sf[sw + 9]; out[q + 3] = sf[sw + 10]; out[q + 4] = sf[sw + 6]; out[q + 5] = sf[sw + 12]; } } } }
+      for (let k = 0; k < 4; k++) { const sw = sb + 26 + k * 15, q = o + 4 + k * 6; out[q] = sf[sw + 7]; out[q + 1] = sf[sw + 8]; out[q + 2] = sf[sw + 9]; out[q + 3] = sf[sw + 10]; out[q + 4] = sf[sw + 6]; out[q + 5] = sf[sw + 12]; } }
+    // bananas: behind them the number of words per car (0: another way of driving), then for every car what engine/sim/sim.h calls SimFun
+    const at = base + m * 28, from = off + SIM_FUN_AT; if (U[at] = sv.u32[from]) for (let k = 1; k <= m * SIM_FUN_WORDS; k++) out[at + k] = sf[from + k]; } }
 export function notes(e, out) {
   const { u32, f32, simView: sv } = e, U = out._u32 ??= new Uint32Array(out.buffer, out.byteOffset, out.length), x = e.x.sceneExtra() >> 2, E = e.r32(ENVIRONMENT) >>> 0; out.fill(0);
   for (let k = 0; k < 4; k++) U[k] = u32[x + k]; const n = U[0], g = U[1], c = U[2];

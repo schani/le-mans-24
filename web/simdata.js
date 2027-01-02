@@ -9,11 +9,11 @@ export function parseIni(ini) {
   for (const m of s.matchAll(/^\s*(m_\w+)\s+(\S+)/gm)) kv[m[1]] = m[2];
   const sim = /^\s*#\s*sim\s+(\S+)/m.exec(s)?.[1]?.toLowerCase() ?? 'original';
   const aids = /^\s*#\s*aids\s+(\S+)/m.exec(s)?.[1]?.toLowerCase() ?? 'auto';
-  const arcade = /^\s*#\s*feel\s+arcade\b/m.test(s);
+  const bananas = /^\s*#\s*feel\s+bananas\b/m.test(s), arcade = bananas || /^\s*#\s*feel\s+arcade\b/m.test(s); // (bananas are arcade cars, and more)
   const manual = /^\s*#\s*gears\s+manual\b/m.test(s);
   const w = /^\s*#\s*weather\s+(\w+)(?:\s+(\d+))?/m.exec(s), weather = { kind: w?.[1] ?? 'dry', seed: +(w?.[2] ?? 1) };
   const day = +(/^\s*#\s*day\s+(\d+)/m.exec(s)?.[1] ?? weather.seed); // (which day: wind and air of the realistic simulation)
-  return { weather, day, seconds: +(kv.m_secondsIntoDay ?? 43200), trackPath: kv.m_track1Path ?? '', trackModel: kv.m_track1ModelName ?? '', carPath: kv.m_carPath ?? '', carModel: kv.m_carModelName ?? '', raceType: +(kv.m_raceType ?? 2), laps: +(kv.m_raceLaps ?? 3), ai: +(kv.m_aiCars ?? 0), difficulty: +(kv.m_difficultyLevel ?? 2), sim, aids, manual, arcade };
+  return { weather, day, seconds: +(kv.m_secondsIntoDay ?? 43200), trackPath: kv.m_track1Path ?? '', trackModel: kv.m_track1ModelName ?? '', carPath: kv.m_carPath ?? '', carModel: kv.m_carModelName ?? '', raceType: +(kv.m_raceType ?? 2), laps: +(kv.m_raceLaps ?? 3), ai: +(kv.m_aiCars ?? 0), difficulty: +(kv.m_difficultyLevel ?? 2), sim, aids, manual, arcade, bananas };
 }
 const teams = t => {
   const map = new Map();

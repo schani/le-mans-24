@@ -24,7 +24,7 @@ const WF = {
 const IF = { mode: fOff('SimInput', 'mode'), brake: fOff('SimInput', 'brake') };
 const NF = { pos: fOff('SimCone', 'pos'), q: fOff('SimCone', 'q'), active: fOff('SimCone', 'active') };
 
-export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_SLOT_WORDS = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
+export const SIM_CARS = 24, SIM_HEAD = 4, SIM_CAR_WORDS = 88, SIM_CONES = 128, SIM_CONE_WORDS = 8, SIM_CONES_OFF = SIM_HEAD + SIM_CARS * SIM_CAR_WORDS, SIM_FUN_WORDS = FIELDS.SimFun.size, SIM_FUN_OFF = SIM_CONES_OFF + SIM_CONES * SIM_CONE_WORDS, SIM_SLOT_WORDS = SIM_FUN_OFF + 1 + SIM_CARS * SIM_FUN_WORDS, SIM_SLOTS = 8, SIM_RING_BYTES = SIM_SLOTS * SIM_SLOT_WORDS * 4;
 export const DEVICE = { WHEEL: 0, GAMEPAD: 1, KEYBOARD: 2 };
 export const AIDS = {
   // Without help the stick still asks for grip, not for an angle: a thumb has two centimetres for what a steering wheel does in two turns, and the 30 degrees the wheels can turn are three times what the tyres can use. What goes is the help: no right foot that eases off, no anti-lock brakes, and the wheels follow a slide only half the way, as the caster of a real car does; the rest is the driver's.
@@ -55,7 +55,8 @@ export class Hands {
   save() { return [this.delta, this.gear, this.revHold, this.reversing ? 1 : 0, this.want, this.foot, this.pull, this.hold]; }
   restore(s) { [this.delta, this.gear, this.revHold] = s; this.reversing = !!s[3]; this.want = s[4] ?? 0; this.foot = s[5] ?? 1; this.pull = s[6] ?? 0; this.hold = s[7] ?? 0; }
   // raw: { steer (-1..1, + left), throttle (0..1), brake (0..1), handbrake (0..1), shiftUp, shiftDown, device }
-  step(raw, car, out, { manual = false, aids = 'auto', maxSteer = 0.45, lock = 0, speedLimit = 0, wet = 0, arcade = false } = {}) {
+  // bananas (SimWeather.style 2): arcade, and the sim is told how the player holds the stick and the drift button (engine/sim/drift.cpp)
+  step(raw, car, out, { bananas = false, manual = false, aids = 'auto', maxSteer = 0.45, lock = 0, speedLimit = 0, wet = 0, arcade = false } = {}) {
     const dev = raw.device ?? DEVICE.GAMEPAD;
     const preset = AIDS[aids] ?? AIDS.auto, style = arcade ? ARCADE : REAL;
     const isWheel = dev === DEVICE.WHEEL;
@@ -111,6 +112,7 @@ export class Hands {
     out.mode = 1; out.throttle = thr; out.brake = brk; out.clutch = 0; out.handbrake = hb; out.steer = outSteer;
     out.abs = preset.abs; out.tc = preset.tc; if (wet && preset.foot && !isWheel) out.tc = preset.tc * (1 - 0.8 * wet * (arcade ? 1 : 0.4)); out.stability = isWheel ? 0 : aids === 'off' ? 0 : Math.max(preset.stability, style.stability) * (1 - wet); // (rain is to be felt: wheels that spin, a tail that steps out. So the helpers do not hide it, in arcade least of all)
     out.speed_limit = speedLimit; out.skill = 0; out.side = 0;
+    if (bananas) { out.stick = x; out.drift = hb > 0.5 ? 1 : 0; out.handbrake = 0; out.lights = 0; }
   }
 }
 
@@ -160,6 +162,8 @@ export function packSim(sim, nCars, meta, f32, u32, off, seq, tick, conesMeta = 
       f32[q + 14] = cn[wo + wWr];
     }
   }
+  const fun = sim.weather?.style === 2 && !!sim.funs; u32[off + SIM_FUN_OFF] = fun ? SIM_FUN_WORDS : 0;
+  if (fun) for (let i = 0; i < nCars; i++) { const fn = sim.funs[i].numbers, b = off + SIM_FUN_OFF + 1 + i * SIM_FUN_WORDS; for (let k = 0; k < SIM_FUN_WORDS; k++) f32[b + k] = fn[k]; } // (bananas: world.js hands it on to the painter)
   if (nCones > 0) {
     const cStates = sim.coneStates, nPos = NF.pos, nQ = NF.q, nAct = NF.active;
     for (let i = 0; i < nCones; i++) {
@@ -398,7 +402,7 @@ export class Bridge {
     sim.clear(0);
     this.rain = ini.weather && roadWeather(sim, ini.weather, ini.seconds);
     const wet = this.rain ? sim.weather.wet : readWetness(e);
-    sim.weather.wet = wet; sim.weather.style = ini.arcade ? 1 : 0; // (the cars are built accordingly)
+    sim.weather.wet = wet; sim.weather.style = ini.bananas ? 2 : ini.arcade ? 1 : 0; // (the cars are built accordingly)
     this.climate = ini.arcade || !ini.trackModel ? null : new Climate(ini.trackModel, ini.seconds, ini.day, this.rain); this.climate?.update(0, sim.weather);
     this.touch = ini.arcade ? null : new Touch(); // (arcade: the original's own orders to the pad)
     if (!sim.track(bundle.track.collision, bundle.track.line)) throw new Error('sim_track failed');
@@ -651,6 +655,7 @@ export class Bridge {
       const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
       const inPit = ((raw.pitMask >>> m.slot) & 1) !== 0;
       const finished = ((raw.finMask >>> m.slot) & 1) !== 0;
+      if (ini.bananas) inp.stick = inp.drift = 0; // (hands.step() sets them while the player drives)
 
       if (!effStarted) {
         const stageThr = car.rpm < 0.65 * (car.rpm_max || 7000) ? 0.75 : 0.22;
@@ -753,7 +758,7 @@ export class Bridge {
       } else if (finished) {
         inp.mode = 3; inp.skill = 0.45; inp.speed_limit = inPit ? 16.67 : 35; inp.auto_gear = 1; inp.auto_clutch = 1;
       } else if (m.isPlayer) {
-        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, lock: m.lock, wet: sim.weather.wet, speedLimit: inPit ? 16.67 : 0, arcade: ini.arcade });
+        this.hands.step(raw, car, inp, { manual: ini.manual, aids: ini.aids, maxSteer: m.maxSteer, lock: m.lock, wet: sim.weather.wet, speedLimit: inPit ? 16.67 : 0, arcade: ini.arcade, bananas: ini.bananas });
       } else {
         inp.mode = 3; inp.skill = aiSkill; inp.speed_limit = inPit ? 16.67 : 0; inp.auto_gear = 1; inp.auto_clutch = 1;
       }

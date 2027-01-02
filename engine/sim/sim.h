@@ -21,7 +21,7 @@ static constexpr int CARS = 24, WHEELS = 4, INNER = 8, CONES = 128; static const
 // ---- FOR THE OUTSIDE. Structures between these two lines consist of f64 only (also flags and counters): engine/sim/fields.mjs makes the table of their fields for JavaScript. ----
 struct SimWeather { f64 air = 22, road = 32, wet = 0, wind_x = 0, wind_y = 0, density = 1.2, tyre_wear = 1, fuel_use = 1, tyre_start = 80, style = 0, film = 0, pools = 0, line = 0,
   gust = 0, sun = 0.5, rubber = 0.5, evolve = 1; }; // gust: how much the wind swells and turns, 0 steady to 1; sun: how strongly it heats and dries the road, 0 night or cloud to 1; rubber: what lies on the road at the start, 0 green to 1 after a long race; evolve: how fast the road changes while cars drive on it, 0 not at all, 1 as in reality
-  // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp)
+  // wet 0 to 1; rates 0 off, 1 real; tyre_start: temperature of the tyres when a car is placed (out of their blankets); style: 0 real cars, 1 arcade, to be set before sim_car(): the same simulation with tyres that hold as much as the original game's and do not let go, low and nimble cars (arcade() in cars.cpp, style in tyre.cpp); 2 bananas: arcade cars that drift, bounce and wobble (fun.h). Whoever asks for a share takes clamp(style, 0, 1); only bananas: sim_fun()
 struct SimInput { // what a driver does; stays until it is changed
   f64 mode;       // 0 no car, 1 simulated, 2 led from outside (SimPose; others collide with it), 3 simulated, with the module's own driver (driver.cpp), who fills in the rest
   f64 throttle, brake, clutch, handbrake; // 0 to 1; clutch 1 pressed
@@ -30,6 +30,7 @@ struct SimInput { // what a driver does; stays until it is changed
   f64 auto_gear, auto_clutch, abs, tc, stability; // helps, 0 off to 1. auto_clutch also lifts and blips when changing by hand
   f64 speed_limit; // the pit lane's, m/s: the engine is cut above it; 0 none
   f64 skill, side; // for mode 3: 0 to 1; metres beside his line that he should keep (to the left; formation, overtaking orders), 0 none
+  f64 stick, drift, lights; // bananas only: the stick as the player holds it, -1 to 1, + to the left; the drift button, 0 or 1; seconds until the start, 0 once the race is on
 };
 struct SimPose { V3 pos; Q q; V3 vel, omega; }; // the car's zero, in the world (omega too)
 struct SimWheelState {
@@ -60,6 +61,15 @@ struct SimGround { f64 found, z; V3 normal; f64 grip, drag, surface; };    // gr
 struct SimRoad { f64 found, rubber, marbles, dirt, water, temp; }; // what lies on the road at a place: 0 to 1, 0 to 1, 0 to 1, mm, degrees
 struct SimLine { f64 found, s, side, left, right, heading, curve, slope, bank, speed, x, y, z; };    // the nearest point of the disc's racing line: metres along it, how far beside it, width of the road to each side of the line, its direction, 1/m (+ to the left), rise per metre along and across, the disc's speed there, the point
 struct SimCone { V3 pos; Q q; V3 vel, omega; f64 active, hit; };       // a trackside cone: world pose & velocity; active: 1 placed; hit: 1 once struck
+struct SimFun { // bananas only (fun.h): what the pictures, the sound and the gamepad's motors need to know of a car
+  f64 drift, angle, hop;               // the side it drifts to, + left, 0 no drift; how far the nose points into the bend from the way the car goes (rad, + left); height of the hop, m
+  f64 charge, level;                   // seconds of charge in full steering; sparks: 0 none, 1 blue, 2 orange, 3 pink
+  f64 boost, boost_of, push;           // seconds left; what gave it: 1, 2, 3 the sparks' levels, 4 the start, 5 a slipstream; 0 to 1: how hard it pushes now
+  f64 tow, tow_car;                    // slipstream: 0 to 1, 1 and it slings; the car ahead, -1 none
+  f64 start;                           // what became of the start: 0 nothing, 0 to 1 how good the boost was, -1 too early
+  f64 bounce, bounce_x, bounce_y;      // hardest bounce of this step (m/s), and from where in the car's axes
+  f64 roll, pitch, heave, sway, surge, squash; // jelly: how the body stands beside the place that SimCarState gives it: rad, rad (+ nose down), m up, m to the left, m ahead; squash 0 as it is, + flatter and wider, - taller and thinner (share of the height)
+};
 // ---- END OF THE OUTSIDE ----
 
 enum { AIR, ROAD, KERB, PIT, PAINT, GRASS, DEEP_GRASS, GRAVEL, DEEP_GRAVEL, DIRT, SURFACES }; // SimWheelState.surface
@@ -118,6 +128,7 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed); // on its wheels, at rest in itself, rolling at this speed in the fitting gear
 OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the pits: this much fuel in the tank (kg, below 0: as it is); tyres: 0 keep, 1 soft slick, 2 hard slick, 3 intermediate, 4 wet
 OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSIDE(SimPose *, sim_poses)(); OUTSIDE(SimCarState *, sim_cars)(); OUTSIDE(SimEvent *, sim_events)(); OUTSIDE(int, sim_event_count)(); // since the last step
+OUTSIDE(SimFun *, sim_funs)();                                         // bananas: all CARS of them
 OUTSIDE(f64, sim_lock)(int slot);                                     // how far the road wheels of this car turn at steer 1 (rad)
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
