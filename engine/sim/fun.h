@@ -8,7 +8,13 @@
 #include "car.h"
 static inline bool sim_fun() { return sim_weather.style > 1.5; }
 
-struct DriftState { f64 room[24]; };   // drift.cpp: give the numbers names
+struct DriftState { // drift.cpp: hop, drift, sparks and boost state (24 f64s)
+  f64 phase, side, want_side, prev_btn;
+  f64 hop_t, hop_h, hop_cd, air_time;
+  f64 blend, exit_t, exit_lat, s_filt;
+  f64 angle, charge, level, boost_push;
+  f64 v_top, v_gear_max, shift_cd, spare[5];
+};
 struct TowState   { f64 room[12]; };   // tow.cpp: slipstream and start
 struct JellyState { f64 room[24]; };   // jelly.cpp
 struct Boost { f64 left, whole, gain, of; }; // seconds left and in all; share of top speed on top; SimFun.boost_of
