@@ -706,7 +706,7 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
       // 3. Unstick a car that is pinned/wedged at standstill while actively trying to drive
       if (ts && fun_car && has_ln) {
         const CarState &cw = fun_car(slot_of[i]);
-        const bool trying = cw.throttle_eff > 0.35 && cw.brake_torque[0] < 50.0 && ts->prev_lights <= 0.0;
+        const bool trying = ts->prev_lights <= 0.0 && ((bodies[i].mode == 3) || (cw.throttle_eff > 0.35 && cw.brake_torque[0] < 50.0));
         if (trying && s_xy < 2.2) {
           ts->stuck_t += h;
           if (ts->stuck_t > 0.70) {
@@ -715,17 +715,17 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
             const f64 dl = length(to_rd);
             if (dl > 0.5) {
               to_rd = to_rd * (1.0 / dl);
-              bodies[i].pos.x += to_rd.x * min(1.2, dl * 0.5);
-              bodies[i].pos.y += to_rd.y * min(1.2, dl * 0.5);
+              bodies[i].pos.x += to_rd.x * min(1.8, dl * 0.6);
+              bodies[i].pos.y += to_rd.y * min(1.8, dl * 0.6);
             }
-            bodies[i].vel.x = t_trk.x * 8.0 + (dl > 0.5 ? to_rd.x * 2.0 : 0.0);
-            bodies[i].vel.y = t_trk.y * 8.0 + (dl > 0.5 ? to_rd.y * 2.0 : 0.0);
+            bodies[i].vel.x = t_trk.x * 10.0 + (dl > 0.5 ? to_rd.x * 2.5 : 0.0);
+            bodies[i].vel.y = t_trk.y * 10.0 + (dl > 0.5 ? to_rd.y * 2.5 : 0.0);
             bodies[i].vel.z = max(bodies[i].vel.z, 0.8);
             ts->bounce_t = max(ts->bounce_t, 0.45);
             ts->stuck_t = 0.0;
           }
         } else {
-          ts->stuck_t = max(0.0, ts->stuck_t - 3.0 * h);
+          ts->stuck_t = max(0.0, ts->stuck_t - (s_xy < 2.5 ? 1.0 : 3.0) * h);
         }
       }
     }

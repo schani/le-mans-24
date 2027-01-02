@@ -349,7 +349,6 @@ export class Bridge {
     this.attached = false; this.race = 0; this.meta = []; this.conesMeta = []; this.byPtr = new Map();
     this.seq = 0; this.lastSlot = 0; this.tick = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
-    this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log = { length: 0, f: new Float64Array(4096 * 4), u: new Uint32Array(4096 * 4) };
     this._raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, lights: 0, pitMask: 0, finMask: 0, holdMask: 0 };
     this._slStage = 0; this._slElap = 0; this._slSub = 0;
@@ -944,6 +943,7 @@ export class Bridge {
     for (const m of meta) {
       e.u8[HEAP + (m.cp + 0x420 & 0xffffff)] = 0;
       e.u8[HEAP + (m.cp + 0x421 & 0xffffff)] = 0;
+      if (this.ini.bananas) { e.w32(m.carPtr + 0x1f4, 1); e.w32(m.carPtr + 0x2a0, 0); }
       m.lastFuelLitres = e.rf(m.cp + 0x450);
       m.lastDcWear = e.rf(m.cp + 0xec);
     }
@@ -952,7 +952,7 @@ export class Bridge {
       let bestSound = null;
       for (const ev of pendingEvents) {
         const m = meta[ev.slot]; if (!m) continue;
-        e.u8[HEAP + (m.cp + (ev.other < 0 ? 0x420 : 0x421) & 0xffffff)] = 1;
+        if (!this.ini.bananas) e.u8[HEAP + (m.cp + (ev.other < 0 ? 0x420 : 0x421) & 0xffffff)] = 1;
         const prev = e.rf(m.cp + 0x424);
         if (ev.push > prev) e.f32[HEAP + (m.cp + 0x424 & 0xffffff) >> 2] = ev.push;
         // Directional bodywork damage bits at carPtr+0x1f4 (fn_8c052484: 2 front, 8 rear, 4 left, 16 right; skip cones other === -3 and bananas)
