@@ -42,11 +42,14 @@ const BIRDS = { france: [PIGEON, SWALLOW, CRANE], england: [CROW, GULL, GOOSE], 
 // ---- drawing
 export const AIR = `layout(location = 0) in vec3 aAt; layout(location = 1) in vec3 aNormal; layout(location = 2) in vec4 aColour; layout(location = 3) in vec2 aUv; layout(location = 4) in vec4 iAt; layout(location = 5) in vec4 iForm; layout(location = 6) in vec4 iTint; // iAt: place from the camera, turn; iForm: size, beat of the wings or number of its own, up and down, leaning; iTint: its two colours, how far the wings beat, burner (birds: 0 broad wings, 1 pointed ones, 2 a long neck)
 vec3 packed(float k) { return vec3(floor(k / 65536.0), floor(mod(k, 65536.0) / 256.0), mod(k, 256.0)) / 255.0; }
-vec3 turnedBy(vec3 p) { float c = cos(iForm.w), s = sin(iForm.w); p = vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); c = cos(iForm.z); s = sin(iForm.z); p = vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); c = cos(iAt.w); s = sin(iAt.w); return vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c); }
 vec3 aloft(out vec3 n) { vec3 p = aAt; n = aNormal; int what = int(aColour.a * 255.0 + 0.5); float beat = iForm.y, far = iTint.z;
   if (what == ${WING}) { float z = abs(p.z), side = sign(p.z), a = far * sin(beat) + 0.10, b = a + far * 0.85 * sin(beat - 1.0) - 0.12, in1 = min(z, 0.42), out1 = z - in1; if (iTint.w > 0.5 && iTint.w < 1.5) { float k = out1 / 0.58; p.x = 0.21 - 0.62 * out1 - (0.21 - p.x) * (1.0 - 0.8 * k); } p.y += in1 * sin(a) + out1 * sin(b); p.z = side * (in1 * cos(a) + out1 * cos(b)); a = z > 0.42 ? b : a; n = vec3(0.0, cos(a), -side * sin(a)); }
   else if (iTint.w > 1.5 && p.x > 0.24 && iForm.y != 0.0) p.x = 0.24 + (p.x - 0.24) * 2.6;
-  if (far > 0.0) p.y -= 0.09 * far * sin(beat); n = turnedBy(n); return iAt.xyz + turnedBy(p) * iForm.x; }
+  if (far > 0.0) p.y -= 0.09 * far * sin(beat);
+  float cr = cos(iForm.w), sr = sin(iForm.w), cp = cos(iForm.z), sp = sin(iForm.z), cy = cos(iAt.w), sy = sin(iAt.w);
+  n = vec3(n.x, n.y * cr - n.z * sr, n.y * sr + n.z * cr); n = vec3(n.x * cp - n.y * sp, n.x * sp + n.y * cp, n.z); n = vec3(n.x * cy - n.z * sy, n.y, n.x * sy + n.z * cy);
+  p = vec3(p.x, p.y * cr - p.z * sr, p.y * sr + p.z * cr); p = vec3(p.x * cp - p.y * sp, p.x * sp + p.y * cp, p.z); p = vec3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy);
+  return iAt.xyz + p * iForm.x; }
 vec4 dyed() { int what = int(aColour.a * 255.0 + 0.5); vec3 c = aColour.rgb; if (what == ${FIRST}) c *= packed(iTint.x); if (what == ${SECOND}) c *= packed(iTint.y); if (what == ${WING}) c = mix(packed(iTint.x), packed(iTint.y), smoothstep(0.55, 0.95, abs(aUv.x))); return vec4(c, float(what)); }
 `;
 // the pattern on a balloon or an airship. q: around and along it, a, b: its colours, k: number of its own. And how much of a rotor's disc covers what is behind
