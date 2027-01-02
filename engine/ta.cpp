@@ -4,7 +4,7 @@
 #include "scene.h"
 extern "C" { void js_ta(u32 p); void js_lists(u32 bits); }
 namespace {
-const u32 BASE = 0x5800000, CORNERS = 1 << 16, INDICES = CORNERS * 3, RECORDS = 6144, VOLUME = 1 << 13, LOG = 8192; // the memory behind the graphics memory is free
+const u32 BASE = HEAP + 0x1a80000, CORNERS = 1 << 16, INDICES = CORNERS * 3, RECORDS = 6144, VOLUME = 1 << 13, LOG = 8192; // in the 8 MB gap between 0xa4 and 0xa5 VRAM
 struct Rec { u32 pcw, isp, tsp, tcw, i0, n, first, count; f32 z; u32 offs, kind, node; }; // i0, n: triangles (in shadow volumes: first, count = triangles of `volume`); z: mean depth of the triangles' corners; offs: the material's colour before lighting, if known (for sprites the offset colour); kind, node: which object drew it (scene.cpp)
 struct Corner { float x, y, z, u, v; u32 base, offs, normal; };
 struct Head { u32 corners, indices, volume, over, n[5]; } head; // n: records in each of the five lists

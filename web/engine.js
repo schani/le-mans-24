@@ -1,11 +1,11 @@
 // Host side of the engine: memory image, disc file system, device registers. Runs in the browser and in Node (tests).
 import { Device } from './device.js'; import { Lists } from './ta.js';
 const SECTOR_MS = +(globalThis.process?.env.SECTOR ?? 3); // loading: average time for reading and unpacking 2048 bytes, measured
-export const HEAP = 0x1000000, VRAM = HEAP + 0x3000000, SRAM = HEAP + 0x1100000;
+export const HEAP = 0x400000, VRAM = HEAP + 0x1280000, SRAM = HEAP + 0x1080000;
 export const hex = a => (a >>> 0).toString(16).padStart(8, '0');
 export class Engine {
   // opts: { wasm, disc, sinTable, overrides: {path: Uint8Array}, log, frame(engine) -> promise|void, suspending: bool, pvr, audio, pad() }
-  constructor(opts) { Object.assign(this, { log: console.log, overrides: {}, pages: 2048 }, opts); this.memory = new WebAssembly.Memory({ initial: this.pages, maximum: this.pages }); this.u8 = new Uint8Array(this.memory.buffer); this.u16 = new Uint16Array(this.memory.buffer); this.u32 = new Uint32Array(this.memory.buffer); this.f32 = new Float32Array(this.memory.buffer);
+  constructor(opts) { Object.assign(this, { log: console.log, overrides: {}, pages: 744 }, opts); this.memory = new WebAssembly.Memory({ initial: this.pages, maximum: this.pages }); this.u8 = new Uint8Array(this.memory.buffer); this.u16 = new Uint16Array(this.memory.buffer); this.u32 = new Uint32Array(this.memory.buffer); this.f32 = new Float32Array(this.memory.buffer);
     this.handles = new Map(); this.nextHandle = 0x1000; this.cwd = '/'; this.chains = new Map(); this.skipChains = new Set([0x8c21db30, 0x8c218148, 0x8c219188, 0x8c21812e]); // clock, disc and controller servers: done by the host
     this.regs = new Map(); this.frames = 0; this.device = new Device(this); const ini = this.overrides['/LEMANS.INI']; this.manual = !!ini && /^# gears manual$/m.test(new TextDecoder().decode(ini)); }
   // Manual gears: the original can do them, but only its own menu can switch them on ("Transmission": the word 0xc in the set-up of the player's car, 1 automatic, 0 manual). A line "# gears manual" in LEMANS.INI, a comment for the game, does the same here. Called with every vertical blank, until the set-up is there, long before the car is made.
@@ -31,7 +31,7 @@ export class Engine {
       case 8: { const p = this.path(this.str(a), b ? this.handles.get(b).dir : this.cwd); const f = this.file(p); if (this.trace) this.log('open', p, f ? f.size : 'missing'); if (!f) return 0; const h = this.nextHandle++; this.handles.set(h, { f, pos: 0, p }); return h; }
     } }
   // device registers: windows of plain memory at a05f0000 (system, graphics) and a0700000 (sound); `device` hooks give some of them behaviour
-  win(a) { return a - 0xa05f0000 < 0x10000 && a >= 0xa05f0000 ? HEAP + 0x1400000 + (a & 0xffff) : a - 0xa0700000 < 0x20000 && a >= 0xa0700000 ? HEAP + 0x1410000 + (a & 0x1ffff) : 0; }
+  win(a) { return a - 0xa05f0000 < 0x10000 && a >= 0xa05f0000 ? HEAP + 0x1010000 + (a & 0xffff) : a - 0xa0700000 < 0x20000 && a >= 0xa0700000 ? HEAP + 0x1020000 + (a & 0x1ffff) : 0; }
   hwRead(a, n) { a >>>= 0; const v = this.device?.read(a, n); if (v !== undefined) return v; const w = this.win(a); if (w) return n === 4 ? this.u32[w >> 2] : n === 2 ? this.u16[w >> 1] : this.u8[w]; if (!this.regs.has(a)) { this.regs.set(a, 0); if (this.trace) this.log('hw read', hex(a), n); } return this.regs.get(a); }
   hwWrite(a, v, n) { a >>>= 0; if (this.device?.write(a, v >>> 0, n)) return; const w = this.win(a); if (w) { if (n === 4) this.u32[w >> 2] = v; else if (n === 2) this.u16[w >> 1] = v; else this.u8[w] = v; return; } if (!this.regs.has(a) && this.trace) this.log('hw write', hex(a), hex(v), n); this.regs.set(a, v >>> 0); }
   async init() {

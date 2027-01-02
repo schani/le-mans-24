@@ -3,7 +3,7 @@
 #include "driver.h"
 #include "../build/arm/tables.h"
 extern "C" void js_log(const char *s, u32 a, u32 b, u32 c); void driverRun();
-static u8 *const RAM = (u8 *)(HEAP + 0x1100000); static const u32 RAMMASK = 0x1fffff; // sound memory
+static u8 *const RAM = (u8 *)(HEAP + 0x1080000); static const u32 RAMMASK = 0x1fffff; // sound memory
 alignas(4) static u8 reg[0x8000]; // registers: 16 bits each, 4 bytes apart
 static inline u32 g(u32 a) { return *(u16 *)(reg + a); } static inline void p(u32 a, u32 v) { *(u16 *)(reg + a) = v; }
 #ifdef LIVE
@@ -149,7 +149,7 @@ static const u32 IDLE = 0xeafffffe; static void powerOn() { request = latched = 
 static bool idle; static void start() { powerOn(); idle = *(u32 *)RAM == IDLE; } // the console's boot program leaves an endless loop in place of a driver
 
 // ---- interface to the host
-static i16 *const OUT = (i16 *)(HEAP + 0x1440000); enum { OUTN = 32768 }; // ring buffer of stereo samples
+static i16 *const OUT = (i16 *)(HEAP + 0x1040000); enum { OUTN = 32768 }; // ring buffer of stereo samples
 extern "C" { u32 soundPc() { return pc; } i32 soundClocks() { return clocks; } u32 soundSamples; u32 soundOut() { return (u32)OUT; } u32 soundIrq() { return hostIrq; } u32 soundRegs() { return (u32)reg; }
   u32 soundQuiet() { for (Voice &v : voice) v.upQuiet(); return (u32)quietAt; } } // where to write the list above; call it again afterwards
 extern "C" void soundReset() { __builtin_memset(reg, 0, sizeof reg); __builtin_memset(voice, 0, sizeof voice); __builtin_memset(&fx, 0, sizeof fx); fx.mask = 0x7fff; fx.count = 1; fx.dirty = true; hostIrq = running = false; armReset = 0; clocks = 0; for (auto &t : timer) t = {1, 1};

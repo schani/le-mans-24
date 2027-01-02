@@ -1,8 +1,9 @@
 // Notes about the picture that is being drawn: cameras, which object of the game's scene a group of polygons belongs to, and the surface normals of the cars. For web/scene.js; the game itself knows nothing about it.
 // The game keeps a list of the visible nodes of its scene (class vlDisplayListPerNode) and lets them draw themselves one after another. All notes live outside of the console's memory.
+#define NO_FUEL
 #include "../build/gen/all.h"
 #include "scene.h"
-u32 *const sideNotes = (u32 *)0x6000000; // 2 MB
+u32 *const sideNotes = (u32 *)(HEAP + 0x1f40000); // 2 MB, in the 8 MB gap between 0xa4 and 0xa5 VRAM
 namespace {
 const u32 OBJECTS = 4096, SCENES = 6, GROUPS = 8, CARS = 32, DEVICE = 0x8c23ddc0, GROUP = 0x8c1f1be8, PAINT = 0x8c1efe84, OTHER = 0x8c1e95fc, LAMPS = 0x8c1f1048; // the render device; method tables of lmStaticSceneNodeGroup (the track), lmCarMeshSurfaceReflection3 and lmCarMeshForceOpaque (car bodies), lmTrackCaronaSet (lights beside the track)
 struct Object { u32 node, table, colour; } object[OBJECTS]; u32 last; // the numbers go round: parameters for the later lists are sent some time after they were made
