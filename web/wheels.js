@@ -1,10 +1,13 @@
 // Wheels. The game's own are tyres of 128 triangles with a picture of a rim in them. For all cars nearby they are replaced here: tyre with side wall, letters and tread, rim, brake disc that glows after hard braking, calliper. Where a wheel is, how large, how it is steered and how far it has turned is read from the corners of the game's wheel in every picture, so nothing is guessed.
 // Spokes that turn fast are blurred by formula: the share of the time that a spoke is in front of a point while the shutter is open.
 import { PLACE, SKYMAP, HAZE, SHADOW, LIGHT } from './glsl.js'; import { F, AROUND } from './shaders.js'; import { decode } from './render.js';
-const TABLES = [0x1eb2f0, 0x1e9584], FAR = 70, NEARBY = 16, MID = 32, MOST = 96, WORDS = 20, SHELLS = 5, NONE = new Float32Array(8); // objects of the game that wheels are made of; metres up to which they are replaced; and drawn with all corners; most wheels; numbers for each; layers that make spokes thick
-const RIM_A = 128, RIM_COS = new Float64Array(RIM_A), RIM_SIN = new Float64Array(RIM_A);
-for (let i = 0; i < RIM_A; i++) { const a = i / RIM_A * 2 * Math.PI; RIM_COS[i] = Math.cos(a); RIM_SIN[i] = Math.sin(a); }
-const RIM_RING = new Float64Array(RIM_A), RIM_POW = new Float64Array(25), RIM_L = new Float64Array(RIM_A * 4), RIM_RGB = new Uint8Array(RIM_A * 12), RIM_ORD = new Int32Array(RIM_A * 4), RIM_RAD = [0.5, 0.6, 0.7, 0.8];
+const TABLES = [0x1eb2f0, 0x1e9584], FAR = 70, NEARBY = 16, MID = 32, MOST = 96, WORDS = 20, SHELLS = 5, NONE = new Float32Array(8), DEFAULT_LOOK = { kind: 0, count: 10, col: [0.3, 0.3, 0.31], paint: 0.1 }; // objects of the game that wheels are made of; metres up to which they are replaced; and drawn with all corners; most wheels; numbers for each; layers that make spokes thick
+const RIM_A = 128, RIM_COS = new Float64Array(RIM_A), RIM_SIN = new Float64Array(RIM_A), FFT_RE = new Float64Array(RIM_A), FFT_IM = new Float64Array(RIM_A), BITREV = new Uint8Array(RIM_A);
+for (let i = 0; i < RIM_A; i++) { const a = i / RIM_A * 2 * Math.PI; RIM_COS[i] = Math.cos(a); RIM_SIN[i] = Math.sin(a); let r = 0, v = i; for (let b = 0; b < 7; b++) { r = r << 1 | v & 1; v >>= 1; } BITREV[i] = r; }
+const RIM_POW = new Float64Array(25), RIM_L = new Float64Array(RIM_A * 4), RIM_RGB = new Uint8Array(RIM_A * 12), RIM_ORD = new Int32Array(RIM_A * 4), RIM_RAD = [0.5, 0.6, 0.7, 0.8];
+const SCR_STAMP = new Uint32Array(65536), SCR_X = new Float64Array(1024), SCR_Y = new Float64Array(1024), SCR_Z = new Float64Array(1024), SCR_U = new Float64Array(1024), SCR_V = new Float64Array(1024), SCR_I = new Int32Array(1024), SCR_R = new Float64Array(1024); let scrGen = 0;
+const nextStamp = () => { if (++scrGen === 0xffffffff) { SCR_STAMP.fill(0); scrGen = 1; } return scrGen; };
+const nthDesc = (ord, vals, n, k) => { let lo = 0, hi = n - 1; while (lo < hi) { const p = vals[ord[lo + hi >> 1]]; let i = lo, j = hi; while (i <= j) { while (vals[ord[i]] > p) i++; while (vals[ord[j]] < p) j--; if (i <= j) { const t = ord[i]; ord[i] = ord[j]; ord[j] = t; i++; j--; } } if (k <= j) hi = j; else if (k >= i) lo = i; else break; } };
 const VS = F + PLACE + `
 layout(location = 0) in vec4 aP; layout(location = 1) in vec3 aN; layout(location = 2) in vec4 iA; layout(location = 3) in vec4 iB; layout(location = 4) in vec4 iC; layout(location = 5) in vec4 iD; layout(location = 6) in vec4 iE; // aP: radius, place along the axis, angle, part. iA: middle, radius; iB: axis outwards, half width; iC: up, radius of the rim; iD: turned by, blur (angles), kind of rim, heat; iE: colour of the rim, side
 out vec3 vP, vN; out vec3 vR; flat out float vPart; flat out vec4 vD, vE, vAxis; flat out vec4 vSize; void main() { vec3 a = iB.xyz, e2 = normalize(iC.xyz - a * dot(a, iC.xyz)), e1 = cross(a, e2); float r = aP.w < 0.5 ? mix(iC.w, iA.w, aP.x) : iC.w * aP.x, z = aP.y * iB.w, c = cos(aP.z), s = sin(aP.z); vec3 d = e1 * c + e2 * s, t = e2 * c - e1 * s, p = d * r + a * z;
@@ -66,17 +69,52 @@ const SPOKES = LOOK + `void main() { float slope, still, hub, ring, q, turn, px,
   vec3 a = vAxis.xyz, n = normalize(vN); float edge = clamp(slope * 0.42, -1.0, 1.0); edge = sign(edge) * smoothstep(0.35, 1.0, abs(edge)) * still * (1.0 - hub) * (1.0 - ring) * (1.0 - smoothstep(0.03, 0.14, b * count)); vec3 t = normalize(cross(a, vN)); n = normalize(n + t * edge * 0.9); float ao; if (vPart > 11.5) { float u = 1.0 - cover, u2 = u * u, u4 = u2 * u2, c5 = 1.0 - u4 * u; ao = 1.0 - 0.1625 * cover * (u + 2.0 * u2 + 3.0 * u2 * u + 4.0 * u4) / max(c5, 1e-4); cover = c5; } else ao = mix(1.0, 0.35, (vPart - 6.0) / ${SHELLS - 1}.0); ao *= mix(0.75, 1.0, smoothstep(0.25, 0.6, q));
   vec3 m = rim; vec3 c = shine(m * 0.30, n, mix(0.30, 0.42, 1.0 - still), m * 0.75, 0.35, ao * mix(0.72, 1.0, ring), 1.0); o = vec4(squeeze(hazed(c, vP) * uMisc.x), cover); }`;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = v => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }, base3 = (a, b, c) => { const x = unit(sub(b, a)), z = unit(cross(x, sub(c, a))); return [x, cross(z, x), z]; };
-// corners and triangles; n: how many steps around; single: composite all 5 spoke shells into 1 for distant wheels
-function shape(n, single = false) { const V = [], I = [], ring = (P, part, smooth = true) => { const m = P.length, N = P.map((p, i) => { const a = P[Math.max(0, i - 1)], b = P[Math.min(m - 1, i + 1)], s = part === 0 ? 0.55 : 1, x = -(b[1] - a[1]) * -1, y = -(b[0] - a[0]) * s, l = Math.hypot(x, y) || 1; return [x / l, y / l]; }), first = V.length / 7; for (let k = 0; k <= n; k++) for (let i = 0; i < m; i++) V.push(P[i][0], P[i][1], k / n * 2 * Math.PI, part, P[i][2] ?? N[i][0], P[i][3] ?? N[i][1], 0); for (let k = 0; k < n; k++) for (let i = 0; i < m - 1; i++) { const a = first + k * m + i, b = a + m; I.push(a, b, a + 1, a + 1, b, b + 1); } };
-  // from the back of the tyre over the tread to its front
-  ring([[0, -0.80, -0.5, -1], [0.3, -0.97, 0, -1], [0.62, -1.0, 0.12, -1], [0.86, -0.95, 0.5, -0.86], [0.965, -0.84, 0.86, -0.5], [1.0, -0.68, 1, -0.08], [1.006, 0, 1, 0], [1.0, 0.68, 1, 0.08], [0.978, 0.79, 0.94, 0.34], [0.935, 0.89, 0.74, 0.67], [0.82, 0.97, 0.42, 0.91], [0.62, 1.0, 0.12, 1], [0.3, 0.97, -0.05, 1], [0, 0.84, -0.4, 0.9]], 0);
-  ring([[1.03, 0.80, 0.8, 0.6], [1.035, 0.88, 0.5, 0.86], [1.0, 0.90, -0.3, 0.95], [0.965, 0.86, -0.9, 0.4], [0.95, 0.70, -1, 0.05], [0.93, 0.2, -1, 0], [0.92, -0.75, -1, 0]], 1); ring([[0.95, -0.62, 0, 1], [0.0, -0.62, 0, 1]], 2); ring([[0.80, 0.12, 1, 0], [0.80, 0.28, 1, 0]], 3); ring([[0.80, 0.28, 0, 1], [0.36, 0.28, 0, 1]], 3); ring([[0.36, 0.28, 0.6, 0.8], [0.30, 0.42, 0.9, 0.4], [0.18, 0.45, 0, 1], [0, 0.45, 0, 1]], 4);
-  // calliper: a box around the disc, behind the axle
-  { const A = [0.35, 1.25], k = 6, lo = 0.44, hi = 0.885, z = 0.42, face = (P, N) => { const f = V.length / 7; P.forEach(([r, y, t]) => V.push(r, y, t, 5, ...N)); I.push(f, f + 1, f + 2, f + 2, f + 1, f + 3); }; for (let i = 0; i < k; i++) { const a = A[0] + (A[1] - A[0]) * i / k, b = A[0] + (A[1] - A[0]) * (i + 1) / k; face([[lo + 0.05, z, a], [hi - 0.03, z, a], [lo + 0.05, z, b], [hi - 0.03, z, b]], [0, 1, 0]); face([[hi - 0.03, z, a], [hi, z - 0.06, a], [hi - 0.03, z, b], [hi, z - 0.06, b]], [0.7, 0.7, 0]); face([[hi, z - 0.06, a], [hi, 0, a], [hi, z - 0.06, b], [hi, 0, b]], [1, 0, 0]); face([[lo + 0.05, z, a], [lo, z - 0.06, a], [lo + 0.05, z, b], [lo, z - 0.06, b]], [-0.7, 0.7, 0]); face([[lo, z - 0.06, a], [lo, 0.29, a], [lo, z - 0.06, b], [lo, 0.29, b]], [-1, 0, 0]); } for (const [t, s] of [[A[0], -1], [A[1], 1]]) face([[lo + 0.03, z, t], [hi - 0.02, z, t], [lo, 0.29, t], [hi, 0.29, t]], [0, 0, s]); }
-  // Recessed drive, anodised centre lock and its machined seat.
-  ring([[0.205,0.62,1,0],[0.205,0.711,0.8,0.6],[0.177,0.75,0,1],[0.108,0.75,0,1]],1);
-  ring([[0.145,0.738,1,0],[0.145,0.91,1,0],[0.124,0.938,0,1],[0.07,0.938,0,1],[0.05,0.88,-1,0],[0,0.88,0,1]],11);
-  const solid = I.length; if (single) { const y = q => 0.60 + 0.235 * q * q; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 12); } else for (let s = SHELLS - 1; s >= 0; s--) { const y = q => 0.60 + 0.235 * q * q - s * 0.044; ring([0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96].map(q => [q, y(q) + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s); } return { V, I, solid }; }
+// corners and triangles for all 3 LODs packed directly into typed arrays
+const RINGS1 = [
+  [[0, -0.80, -0.5, -1], [0.3, -0.97, 0, -1], [0.62, -1.0, 0.12, -1], [0.86, -0.95, 0.5, -0.86], [0.965, -0.84, 0.86, -0.5], [1.0, -0.68, 1, -0.08], [1.006, 0, 1, 0], [1.0, 0.68, 1, 0.08], [0.978, 0.79, 0.94, 0.34], [0.935, 0.89, 0.74, 0.67], [0.82, 0.97, 0.42, 0.91], [0.62, 1.0, 0.12, 1], [0.3, 0.97, -0.05, 1], [0, 0.84, -0.4, 0.9]],
+  [[1.03, 0.80, 0.8, 0.6], [1.035, 0.88, 0.5, 0.86], [1.0, 0.90, -0.3, 0.95], [0.965, 0.86, -0.9, 0.4], [0.95, 0.70, -1, 0.05], [0.93, 0.2, -1, 0], [0.92, -0.75, -1, 0]],
+  [[0.95, -0.62, 0, 1], [0.0, -0.62, 0, 1]], [[0.80, 0.12, 1, 0], [0.80, 0.28, 1, 0]], [[0.80, 0.28, 0, 1], [0.36, 0.28, 0, 1]],
+  [[0.36, 0.28, 0.6, 0.8], [0.30, 0.42, 0.9, 0.4], [0.18, 0.45, 0, 1], [0, 0.45, 0, 1]]
+], PARTS1 = [0, 1, 2, 3, 3, 4], RINGS2 = [
+  [[0.205, 0.62, 1, 0], [0.205, 0.711, 0.8, 0.6], [0.177, 0.75, 0, 1], [0.108, 0.75, 0, 1]],
+  [[0.145, 0.738, 1, 0], [0.145, 0.91, 1, 0], [0.124, 0.938, 0, 1], [0.07, 0.938, 0, 1], [0.05, 0.88, -1, 0], [0, 0.88, 0, 1]]
+], PARTS2 = [1, 11], SPOKE_Q = [0.0, 0.12, 0.215, 0.24, 0.5, 0.75, 0.96];
+let wheelGeo = null;
+function geometry() {
+  if (wheelGeo) return wheelGeo;
+  const specs = [[64, false], [28, true], [16, true]];
+  let totalV = 0, totalI = 0;
+  for (const [n, single] of specs) { totalV += (n + 1) * (41 + (single ? 7 : 7 * SHELLS)) + 128; totalI += n * (33 + (single ? 6 : 6 * SHELLS)) * 6 + 192; }
+  const V = new Float32Array(totalV * 7), I = new Uint16Array(totalI), parts = [];
+  let vi = 0, ii = 0;
+  for (const [n, single] of specs) {
+    const firstI = ii, ring = (P, part) => {
+      const m = P.length, first = vi;
+      for (let k = 0; k <= n; k++) { const ang = k / n * 2 * Math.PI; for (let i = 0; i < m; i++) { const p = P[i], o = vi++ * 7; V[o] = p[0]; V[o + 1] = p[1]; V[o + 2] = ang; V[o + 3] = part; V[o + 4] = p[2]; V[o + 5] = p[3]; V[o + 6] = 0; } }
+      for (let k = 0; k < n; k++) for (let i = 0; i < m - 1; i++) { const a = first + k * m + i, b = a + m; I[ii++] = a; I[ii++] = b; I[ii++] = a + 1; I[ii++] = a + 1; I[ii++] = b; I[ii++] = b + 1; }
+    };
+    for (let r = 0; r < RINGS1.length; r++) ring(RINGS1[r], PARTS1[r]);
+    { const lo = 0.44, hi = 0.885, z = 0.42, face = (r0, y0, t0, r1, y1, t1, r2, y2, t2, r3, y3, t3, nx, ny, nz) => { const f = vi; let o = vi * 7; vi += 4; V[o] = r0; V[o + 1] = y0; V[o + 2] = t0; V[o + 3] = 5; V[o + 4] = nx; V[o + 5] = ny; V[o + 6] = nz; V[o + 7] = r1; V[o + 8] = y1; V[o + 9] = t1; V[o + 10] = 5; V[o + 11] = nx; V[o + 12] = ny; V[o + 13] = nz; V[o + 14] = r2; V[o + 15] = y2; V[o + 16] = t2; V[o + 17] = 5; V[o + 18] = nx; V[o + 19] = ny; V[o + 20] = nz; V[o + 21] = r3; V[o + 22] = y3; V[o + 23] = t3; V[o + 24] = 5; V[o + 25] = nx; V[o + 26] = ny; V[o + 27] = nz; I[ii++] = f; I[ii++] = f + 1; I[ii++] = f + 2; I[ii++] = f + 2; I[ii++] = f + 1; I[ii++] = f + 3; };
+      for (let i = 0; i < 6; i++) { const a = 0.35 + 0.9 * i / 6, b = 0.35 + 0.9 * (i + 1) / 6; face(lo + 0.05, z, a, hi - 0.03, z, a, lo + 0.05, z, b, hi - 0.03, z, b, 0, 1, 0); face(hi - 0.03, z, a, hi, z - 0.06, a, hi - 0.03, z, b, hi, z - 0.06, b, 0.7, 0.7, 0); face(hi, z - 0.06, a, hi, 0, a, hi, z - 0.06, b, hi, 0, b, 1, 0, 0); face(lo + 0.05, z, a, lo, z - 0.06, a, lo + 0.05, z, b, lo, z - 0.06, b, -0.7, 0.7, 0); face(lo, z - 0.06, a, lo, 0.29, a, lo, z - 0.06, b, lo, 0.29, b, -1, 0, 0); }
+      face(lo + 0.03, z, 0.35, hi - 0.02, z, 0.35, lo, 0.29, 0.35, hi, 0.29, 0.35, 0, 0, -1); face(lo + 0.03, z, 1.25, hi - 0.02, z, 1.25, lo, 0.29, 1.25, hi, 0.29, 1.25, 0, 0, 1); }
+    for (let r = 0; r < RINGS2.length; r++) ring(RINGS2[r], PARTS2[r]);
+    const solid = ii - firstI;
+    if (single) ring(SPOKE_Q.map(q => [q, 0.60 + 0.235 * q * q + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 12);
+    else for (let s = SHELLS - 1; s >= 0; s--) ring(SPOKE_Q.map(q => [q, 0.60 + 0.235 * q * q - s * 0.044 + (q < 0.23 ? 0.05 : 0), q ? -0.47 * q : 0, 1]), 6 + s);
+    parts.push({ solid, spokes: ii - firstI - solid, first: firstI });
+  }
+  return wheelGeo = { V, I, parts };
+}
+let letterCanvas = null;
+function makeLetters() {
+  if (letterCanvas) return letterCanvas;
+  const c = new OffscreenCanvas(2048, 128), x = c.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, 2048, 128); x.fillStyle = '#fff'; x.textBaseline = 'middle';
+  const put = (t, font, at, wide) => { x.font = font; x.save(); x.translate(at, 68); x.scale(wide / x.measureText(t).width, 1); x.fillText(t, 0, 0); x.restore(); };
+  put('LE MANS 24', 'italic 900 118px Arial, Helvetica, sans-serif', 60, 1080); put('RACING SLICK', '700 62px Arial, Helvetica, sans-serif', 1330, 480);
+  for (const at of [1180, 1860]) for (let j = 0; j < 3; j++) x.fillRect(at + j * 34, 30, 22, 74);
+  return letterCanvas = c;
+}
 export class Wheels {
   reflected() {
     const { gl } = this.s;
@@ -120,10 +158,10 @@ export class Wheels {
   }
   dry() { const Y = this.s.style?.wheel, U = { ...this.s.style?.units, uLetters: 28 }; return this.s.program(VS, Y?.fs ?? FS, U); }
   wet() { return this.s.program(VS, FS.replace('void main()', '\n#define WET\nvoid main()'), { uLetters: 28 }); }
-  constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; if (!s.wetStart) this.p = this.dry(); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = [];
-    const A = shape(64), B = shape(28, true), C = shape(16, true); const offB = A.V.length / 7, offC = offB + B.V.length / 7; this.parts = [A, B, C].map((x, k) => ({ solid: x.solid, spokes: x.I.length - x.solid, first: k === 0 ? 0 : k === 1 ? A.I.length : A.I.length + B.I.length })); this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...A.V, ...B.V, ...C.V]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([...A.I, ...B.I.map(i => i + offB), ...C.I.map(i => i + offC)]), gl.STATIC_DRAW); this.at = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);
-    // what is written on the tyres
-    const c = new OffscreenCanvas(2048, 128), x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 2048, 128); x.fillStyle = '#fff'; x.textBaseline = 'middle'; const put = (t, font, at, wide) => { x.font = font; x.save(); x.translate(at, 68); x.scale(wide / x.measureText(t).width, 1); x.fillText(t, 0, 0); x.restore(); }; put('LE MANS 24', 'italic 900 118px Arial, Helvetica, sans-serif', 60, 1080); put('RACING SLICK', '700 62px Arial, Helvetica, sans-serif', 1330, 480); for (const at of [1180, 1860]) for (let j=0;j<3;j++) x.fillRect(at+j*34, 30, 22, 74); this.letters = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.texStorage2D(gl.TEXTURE_2D, 12, gl.R8, 2048, 128); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); if (s.aniso) gl.texParameterf(gl.TEXTURE_2D, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.bindTexture(gl.TEXTURE_2D, null); }
+  constructor(s) { this.s = s; const { gl } = s; const Y = s.style?.wheel, U = { ...s.style?.units, uLetters: 28 }; if (!s.wetStart) this.p = this.dry(); this.q = s.program(VS, Y?.spokes ?? SPOKES, U); this.known = new Map(); this.cars = new Map(); this._rimTex = new Map(); this.data = new Float32Array(MOST * WORDS); this.list = Array.from({ length: MOST }, () => ({ d: 0, cx: 0, cy: 0, cz: 0, ax: 0, ay: 0, az: 0, ux: 0, uy: 0, uz: 0, angle: 0, k: null })); this.n = 0; this._near = []; this._ids = new Map(); this._all = []; this._seen = new Map(); this._seenList = []; this._laterR = []; this._laterK = []; this._laterS = []; this._laterO = []; this._frames = new Map(); this._framePool = new Map(); this._order = []; this._cuts = [0, 0, 0, 0];
+    const G = geometry(); this.parts = G.parts; this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, G.V, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.I, gl.STATIC_DRAW); this.at = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW); for (let k = 0; k < 7; k++) { gl.enableVertexAttribArray(k); if (k > 1) gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null);
+    // what is written on the tyres (uploaded on first draw, after shader compilation finishes, so it never stalls the constructor behind the shader queue)
+    this.letters = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.texStorage2D(gl.TEXTURE_2D, 12, gl.R8, 2048, 128); if (s.aniso) gl.texParameterf(gl.TEXTURE_2D, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.bindTexture(gl.TEXTURE_2D, null); this._lettersReady = false; }
   // finds the wheels in the picture; marks what they replace (`skip` in the lists of scene.js)
   find(pic, lists, cars, cam, time) {
     const R = pic.recs, C = pic.corners, X = this.floats?.buffer === C.buffer && this.floats.byteOffset === C.byteOffset && this.floats.length === C.length ? this.floats : this.floats = new Float32Array(C.buffer, C.byteOffset, C.length);
@@ -151,7 +189,6 @@ export class Wheels {
         }
       }
     }
-    const P = i => { const q = i * 8, w = gz / Math.max(X[q + 2], 1e-9), a = (X[q] / 320 - 1) * w * gx, b = (1 - X[q + 1] / 240) * w * gy; return [m0 * a + m1 * b + m2 * w, m3 * a + m4 * b + m5 * w, m6 * a + m7 * b + m8 * w]; };
     const all = this._all; all.length = 0;
     for (let li = 0; li < 2; li++) { const list = li ? lists.glass : lists.solid; for (let i = 0, L = list.length; i < L; i++) { const r = list[i]; if (r.c === 2 || r.c === 4) { const t = R[r.q + 10] & 0x1fffff; if (t === TABLES[0] || t === TABLES[1]) all.push(r); } } }
     this.round = (this.round ?? 0) + 1;
@@ -167,7 +204,7 @@ export class Wheels {
       sig = Math.imul(sig ^ C[i2 + 3], 0x01000193) ^ C[i2 + 4];
       let k = this.known.get(key);
       if (!k || k.sig !== sig || k.until < this.round) {
-        k = this.study(r, pic, P, near);
+        k = this.study(r, pic, X, M, gx, gy, gz, near);
         if (k === undefined) { laterR[nl] = r; laterK[nl] = key; laterS[nl] = sig; laterO[nl] = null; nl++; continue; }
         k.sig = sig; k.until = 1e12; this.known.set(key, k);
       }
@@ -179,7 +216,7 @@ export class Wheels {
     // then what belongs to them
     for (let i = 0; i < nl; i++) {
       const r = laterR[i]; let k = laterO[i];
-      if (!k) { const key = laterK[i]; k = this.belongs(r, pic, X, M, gx, gy, gz, P, seenList); k.sig = laterS[i]; k.until = k.of ? 1e12 : this.round + 90 + (key & 63); this.known.set(key, k); }
+      if (!k) { const key = laterK[i]; k = this.belongs(r, pic, X, M, gx, gy, gz, seenList); k.sig = laterS[i]; k.until = k.of ? 1e12 : this.round + 90 + (key & 63); this.known.set(key, k); }
       if (k.of && seen.has(k.of)) r.skip = true;
     }
     this.measure(pic, lists, ids, cam, X, M, gx, gy, gz);
@@ -189,13 +226,79 @@ export class Wheels {
     order.sort((a, b) => a.d - b.d);
   }
   // looks at a new object: a tyre? undefined: may be part of one
-  study({ q, t }, pic, P, near) { const R = pic.recs, n = R[q + 5], f = R[q + 4]; if (t !== 4 || n < 120 || n > 1200) return undefined; const idx = pic.idx.subarray(f, f + n), set = [...new Set(idx)], V = new Map(set.map(i => [i, P(i)])), mid = [0, 1, 2].map(k => set.reduce((a, i) => a + V.get(i)[k], 0) / set.length); let car = null, best = 3.2; for (const c of near) { const d = Math.hypot(...sub(c.at, mid)); if (d < best) { best = d; car = c; } } if (!car) return undefined; const off = dot(sub(mid, car.at), car.right), side = Math.sign(off); if (Math.abs(off) < 0.4) return undefined;
-    let a = [0, 0, 0]; for (let k = 0; k < n; k += 3) { const A = V.get(idx[k]), m = cross(sub(V.get(idx[k + 1]), A), sub(V.get(idx[k + 2]), A)), l = Math.hypot(...m) || 1, z = dot(m, car.right) / l; if (Math.abs(z) > 0.7) { const s = Math.sign(z) * side; a = [a[0] + m[0] * s, a[1] + m[1] * s, a[2] + m[2] * s]; } } if (!Math.hypot(...a)) return undefined; a = unit(a); const e1 = unit(sub(car.ahead, a.map(x => x * dot(car.ahead, a)))), e2 = cross(a, e1), L = set.map(i => { const p = sub(V.get(i), mid); return { i, x: dot(p, e1), y: dot(p, e2), z: dot(p, a) }; });
-    let cx = 0, cy = 0; for (let k = 0; k < 8; k++) { const w = k * Math.PI / 8, c = Math.cos(w), s = Math.sin(w), D = L.map(p => p.x * c + p.y * s), m = (Math.max(...D) + Math.min(...D)) / 2; cx += m * c / 4; cy += m * s / 4; } for (const p of L) { p.x -= cx; p.y -= cy; p.r = Math.hypot(p.x, p.y); } const big = Math.max(...L.map(p => p.r)), rim = L.filter(p => p.r > big * 0.85), z0 = Math.min(...rim.map(p => p.z)), z1 = Math.max(...rim.map(p => p.z)), H = (z1 - z0) / 2; if (big < 0.24 || big > 0.48 || H < 0.08 || H > 0.28) return undefined; const zc = (z0 + z1) / 2; for (const p of L) p.z -= zc; const inner = Math.min(...L.filter(p => p.z > 0.3 * H).map(p => p.r));
-    // three corners far from each other tell later where the wheel is
-    const A = L.reduce((b, p) => p.r > b.r ? p : b), D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), B = L.reduce((b, p) => D(p, A) > D(b, A) ? p : b, A), area = p => Math.hypot(...cross([B.x - A.x, B.y - A.y, B.z - A.z], [p.x - A.x, p.y - A.y, p.z - A.z])), E = L.reduce((b, p) => area(p) > area(b) ? p : b, A), at = p => idx.indexOf(p.i), v = p => [p.x, p.y, p.z];
-    const b3 = base3(v(A), v(B), v(E));
-    return { tyre: true, c0: idx.indexOf(A.i), c1: idx.indexOf(B.i), c2: idx.indexOf(E.i), ax: A.x, ay: A.y, az: A.z, b0x: b3[0][0], b0y: b3[0][1], b0z: b3[0][2], b1x: b3[1][0], b1y: b3[1][1], b1z: b3[1][2], b2x: b3[2][0], b2y: b3[2][1], b2z: b3[2][2], long: D(A, B), R: big, R106_2: (big * 1.06) ** 2, H, Hlim: H * 1.35 + 0.03, rim: inner > big * 0.45 && inner < big * 0.86 ? inner : big * 0.7, side, front: dot(sub(mid, car.at), car.ahead) > 0, car: car.id, heat: 0, speed: 0, spin: 0, brake: 0, hasLast: false, lx: 0, ly: 0, lz: 0, la: 0, lt: 0 }; }
+  study({ q, t }, pic, X, M, gx, gy, gz, near) {
+    const R = pic.recs, n = R[q + 5], f = R[q + 4]; if (t !== 4 || n < 120 || n > 1200) return undefined;
+    const idx = pic.idx, m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8];
+    const gen = nextStamp(); let nv = 0, mx = 0, my = 0, mz = 0;
+    for (let k = f, e = f + n; k < e; k++) {
+      const vi = idx[k];
+      if (SCR_STAMP[vi] !== gen) {
+        SCR_STAMP[vi] = gen; const p = vi * 8, ww = gz / Math.max(X[p + 2], 1e-9), pa = (X[p] / 320 - 1) * ww * gx, pb = (1 - X[p + 1] / 240) * ww * gy;
+        const px = m0 * pa + m1 * pb + m2 * ww, py = m3 * pa + m4 * pb + m5 * ww, pz = m6 * pa + m7 * pb + m8 * ww;
+        SCR_I[nv] = vi; SCR_X[nv] = px; SCR_Y[nv] = py; SCR_Z[nv] = pz; SCR_U[nv] = k - f;
+        mx += px; my += py; mz += pz; nv++;
+        if (nv >= 1024) return undefined;
+      }
+    }
+    mx /= nv; my /= nv; mz /= nv;
+    let car = null, best = 3.2;
+    for (let i = 0; i < near.length; i++) { const c = near[i], ca = c.at, d = Math.hypot(ca[0] - mx, ca[1] - my, ca[2] - mz); if (d < best) { best = d; car = c; } }
+    if (!car) return undefined;
+    const rt = car.right, ca = car.at, off = (mx - ca[0]) * rt[0] + (my - ca[1]) * rt[1] + (mz - ca[2]) * rt[2], side = Math.sign(off);
+    if (Math.abs(off) < 0.4) return undefined;
+    let ax = 0, ay = 0, az = 0;
+    for (let k = f, e = f + n; k < e; k += 3) {
+      let p = idx[k] * 8, ww = gz / Math.max(X[p + 2], 1e-9), pa = (X[p] / 320 - 1) * ww * gx, pb = (1 - X[p + 1] / 240) * ww * gy;
+      const x0 = m0 * pa + m1 * pb + m2 * ww, y0 = m3 * pa + m4 * pb + m5 * ww, z0 = m6 * pa + m7 * pb + m8 * ww;
+      p = idx[k + 1] * 8; ww = gz / Math.max(X[p + 2], 1e-9); pa = (X[p] / 320 - 1) * ww * gx; pb = (1 - X[p + 1] / 240) * ww * gy;
+      const u0 = m0 * pa + m1 * pb + m2 * ww - x0, u1 = m3 * pa + m4 * pb + m5 * ww - y0, u2 = m6 * pa + m7 * pb + m8 * ww - z0;
+      p = idx[k + 2] * 8; ww = gz / Math.max(X[p + 2], 1e-9); pa = (X[p] / 320 - 1) * ww * gx; pb = (1 - X[p + 1] / 240) * ww * gy;
+      const v0 = m0 * pa + m1 * pb + m2 * ww - x0, v1 = m3 * pa + m4 * pb + m5 * ww - y0, v2 = m6 * pa + m7 * pb + m8 * ww - z0;
+      const nx = u1 * v2 - u2 * v1, ny = u2 * v0 - u0 * v2, nz = u0 * v1 - u1 * v0, l = Math.hypot(nx, ny, nz) || 1;
+      const z = (nx * rt[0] + ny * rt[1] + nz * rt[2]) / l;
+      if (Math.abs(z) > 0.7) { const s = Math.sign(z) * side; ax += nx * s; ay += ny * s; az += nz * s; }
+    }
+    const aL = Math.hypot(ax, ay, az); if (!aL) return undefined;
+    ax /= aL; ay /= aL; az /= aL;
+    const ah = car.ahead, ahDotA = ah[0] * ax + ah[1] * ay + ah[2] * az;
+    let e1x = ah[0] - ax * ahDotA, e1y = ah[1] - ay * ahDotA, e1z = ah[2] - az * ahDotA;
+    const e1L = Math.hypot(e1x, e1y, e1z) || 1; e1x /= e1L; e1y /= e1L; e1z /= e1L;
+    const e2x = ay * e1z - az * e1y, e2y = az * e1x - ax * e1z, e2z = ax * e1y - ay * e1x;
+    for (let i = 0; i < nv; i++) {
+      const px = SCR_X[i] - mx, py = SCR_Y[i] - my, pz = SCR_Z[i] - mz;
+      SCR_X[i] = px * e1x + py * e1y + pz * e1z; SCR_Y[i] = px * e2x + py * e2y + pz * e2z; SCR_Z[i] = px * ax + py * ay + pz * az;
+    }
+    let cx = 0, cy = 0;
+    for (let k = 0; k < 8; k++) {
+      const w = k * Math.PI / 8, cc = Math.cos(w), ss = Math.sin(w);
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < nv; i++) { const d = SCR_X[i] * cc + SCR_Y[i] * ss; if (d < lo) lo = d; if (d > hi) hi = d; }
+      const md = (hi + lo) * 0.5; cx += md * cc * 0.25; cy += md * ss * 0.25;
+    }
+    let big = 0;
+    for (let i = 0; i < nv; i++) { SCR_X[i] -= cx; SCR_Y[i] -= cy; const r = Math.hypot(SCR_X[i], SCR_Y[i]); SCR_R[i] = r; if (r > big) big = r; }
+    const big85 = big * 0.85; let z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < nv; i++) if (SCR_R[i] > big85) { const z = SCR_Z[i]; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+    const H = (z1 - z0) * 0.5; if (big < 0.24 || big > 0.48 || H < 0.08 || H > 0.28) return undefined;
+    const zc = (z0 + z1) * 0.5, z3 = 0.3 * H; let inner = Infinity, iA = 0;
+    for (let i = 0; i < nv; i++) { SCR_Z[i] -= zc; if (SCR_Z[i] > z3 && SCR_R[i] < inner) inner = SCR_R[i]; if (SCR_R[i] > SCR_R[iA]) iA = i; }
+    const Ax = SCR_X[iA], Ay = SCR_Y[iA], Az = SCR_Z[iA];
+    let iB = iA, bestD = 0;
+    for (let i = 0; i < nv; i++) { const d = Math.hypot(SCR_X[i] - Ax, SCR_Y[i] - Ay, SCR_Z[i] - Az); if (d > bestD) { bestD = d; iB = i; } }
+    const abx = SCR_X[iB] - Ax, aby = SCR_Y[iB] - Ay, abz = SCR_Z[iB] - Az;
+    let iE = iA, bestAr = 0;
+    for (let i = 0; i < nv; i++) {
+      const dx = SCR_X[i] - Ax, dy = SCR_Y[i] - Ay, dz = SCR_Z[i] - Az;
+      const ar = Math.hypot(aby * dz - abz * dy, abz * dx - abx * dz, abx * dy - aby * dx);
+      if (ar > bestAr) { bestAr = ar; iE = i; }
+    }
+    const invAB = bestD || 1, b0x = abx / invAB, b0y = aby / invAB, b0z = abz / invAB;
+    const aex = SCR_X[iE] - Ax, aey = SCR_Y[iE] - Ay, aez = SCR_Z[iE] - Az;
+    let b2x = b0y * aez - b0z * aey, b2y = b0z * aex - b0x * aez, b2z = b0x * aey - b0y * aex;
+    const b2L = Math.hypot(b2x, b2y, b2z) || 1; b2x /= b2L; b2y /= b2L; b2z /= b2L;
+    const b1x = b2y * b0z - b2z * b0y, b1y = b2z * b0x - b2x * b0z, b1z = b2x * b0y - b2y * b0x;
+    return { tyre: true, c0: SCR_U[iA], c1: SCR_U[iB], c2: SCR_U[iE], ax: Ax, ay: Ay, az: Az, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, long: bestD, R: big, R106_2: (big * 1.06) ** 2, H, Hlim: H * 1.35 + 0.03, rim: inner > big * 0.45 && inner < big * 0.86 ? inner : big * 0.7, side, front: (mx - ca[0]) * ah[0] + (my - ca[1]) * ah[1] + (mz - ca[2]) * ah[2] > 0, car: car.id, heat: 0, speed: 0, spin: 0, brake: 0, hasLast: false, lx: 0, ly: 0, lz: 0, la: 0, lt: 0 };
+  }
   // where a known tyre is now
   follow(k, q, pic, X, M, gx, gy, gz, near, cam, time) {
     if (this.n >= MOST) return null;
@@ -262,7 +365,7 @@ export class Wheels {
     return w;
   }
   // is this the brake disc, the rim, …: lies wholly within one of the wheels?
-  belongs(r, pic, X, M, gx, gy, gz, P, seenList) {
+  belongs(r, pic, X, M, gx, gy, gz, seenList) {
     const sl = seenList.length; if (!sl) return {};
     const q = r.q, R = pic.recs, f = R[q + 4], n = R[q + 5], idx = pic.idx; if (!n) return {};
     const m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8];
@@ -280,18 +383,56 @@ export class Wheels {
         zz = ox * ax + oy * ay + oz * az;
         if (ox * ox + oy * oy + oz * oz - zz * zz >= r2Max || (zz < 0 ? -zz : zz) >= zMax) { ok = false; break; }
       }
-      if (ok) { if (n >= 60) this.picture(r, pic, P, k, w); return { of: k }; }
+      if (ok) { if (n >= 60) this.picture(r, pic, X, M, gx, gy, gz, k, w); return { of: k }; }
     }
     return {};
   }
   // what the rims of a car look like: colour, number and width of the spokes, read from the game's picture of the rim (r: the part of the wheel that shows it)
-  look(k) { return this.cars.get(k.car) ?? { kind: 0, count: 10, col: [0.3, 0.3, 0.31], paint: 0.1 }; }
-  picture({ q }, pic, P, k, w) { const { s } = this, R = pic.recs, f = R[q + 4], n = R[q + 5], X = this.floats; if (k.shown >= n || !(R[q] >>> 3 & 1)) return; let t; try { t = decode(s.vram, R[q + 2], R[q + 3], { palette: s.palette, palFormat: s.palFormat, textControl: s.textControl }); } catch { return; } k.shown = n;
+  look(k) { return this.cars.get(k.car) ?? DEFAULT_LOOK; }
+  picture({ q }, pic, X, M, gx, gy, gz, k, w) {
+    const { s } = this, R = pic.recs, f = R[q + 4], n = R[q + 5];
+    if (k.shown >= n || !(R[q] >>> 3 & 1)) return;
+    const tsp = R[q + 2], tcw = R[q + 3], tk = tcw * 64 + (tsp & 63);
+    let rc = this._rimTex.get(tk);
+    const fmt = tcw >>> 27 & 7, pal = fmt === 5 || fmt === 6;
+    if (!rc || rc.seen !== s.changes || (pal && rc.palVer !== s.palVer)) {
+      const a = (tcw & 0x1fffff) << 3 & 0x7fffff, sz = s.texSize ? s.texSize(tsp, tcw) : 0, ver = s.version ? s.version(a, sz) : 0;
+      if (!rc || rc.ver !== ver || (pal && rc.palVer !== s.palVer)) {
+        let t; try { t = decode(s.vram, tsp, tcw, { palette: s.palette, palFormat: s.palFormat, textControl: s.textControl }); } catch { return; }
+        if (this._rimTex.size >= 16) this._rimTex.clear();
+        rc = { ver, palVer: s.palVer, seen: s.changes, t }; this._rimTex.set(tk, rc);
+      } else rc.seen = s.changes;
+    }
+    const t = rc.t;
+    k.shown = n;
     // from the place on the wheel to that in the picture: least squares over the corners
-    const wAxis = [w.ax, w.ay, w.az], wUp = [w.ux, w.uy, w.uz], wC = [w.cx, w.cy, w.cz], e1 = cross(wAxis, wUp), V = [...new Set(pic.idx.subarray(f, f + n))].map(i => { const o = sub(P(i), wC); return [dot(o, e1), dot(o, wUp), X[i * 8 + 3], X[i * 8 + 4]]; }), N = V.length, m = [0, 1, 2, 3].map(j => V.reduce((a, v) => a + v[j], 0) / N); let xx = 0, xy = 0, yy = 0; const B = [[0, 0], [0, 0]]; for (const v of V) { const x = v[0] - m[0], y = v[1] - m[1]; xx += x * x; xy += x * y; yy += y * y; for (const j of [0, 1]) { B[j][0] += x * (v[2 + j] - m[2 + j]); B[j][1] += y * (v[2 + j] - m[2 + j]); } } const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return; const G = B.map(b => [(b[0] * yy - b[1] * xy) / D, (b[1] * xx - b[0] * xy) / D]);
-    // which number of spokes fits best (precomputed 128-point trig table; index (n*i)&127 is exact)
+    const e1x = w.ay * w.uz - w.az * w.uy, e1y = w.az * w.ux - w.ax * w.uz, e1z = w.ax * w.uy - w.ay * w.ux;
+    const ux = w.ux, uy = w.uy, uz = w.uz, wcx = w.cx, wcy = w.cy, wcz = w.cz;
+    const idx = pic.idx, m00 = M[0], m01 = M[1], m02 = M[2], m10 = M[3], m11 = M[4], m12 = M[5], m20 = M[6], m21 = M[7], m22 = M[8];
+    const gen = nextStamp(); let N = 0, m0 = 0, m1 = 0, m2 = 0, m3 = 0;
+    for (let i = f, e = f + n; i < e; i++) {
+      const vi = idx[i];
+      if (SCR_STAMP[vi] !== gen) {
+        SCR_STAMP[vi] = gen; const p = vi * 8, ww = gz / Math.max(X[p + 2], 1e-9), pa = (X[p] / 320 - 1) * ww * gx, pb = (1 - X[p + 1] / 240) * ww * gy;
+        const ox = m00 * pa + m01 * pb + m02 * ww - wcx, oy = m10 * pa + m11 * pb + m12 * ww - wcy, oz = m20 * pa + m21 * pb + m22 * ww - wcz;
+        const vx = ox * e1x + oy * e1y + oz * e1z, vy = ox * ux + oy * uy + oz * uz, vu = X[p + 3], vv = X[p + 4];
+        SCR_X[N] = vx; SCR_Y[N] = vy; SCR_U[N] = vu; SCR_V[N] = vv;
+        m0 += vx; m1 += vy; m2 += vu; m3 += vv; N++;
+        if (N >= 1024) break;
+      }
+    }
+    if (!N) return;
+    m0 /= N; m1 /= N; m2 /= N; m3 /= N;
+    let xx = 0, xy = 0, yy = 0, b00 = 0, b01 = 0, b10 = 0, b11 = 0;
+    for (let i = 0; i < N; i++) {
+      const x = SCR_X[i] - m0, y = SCR_Y[i] - m1, du = SCR_U[i] - m2, dv = SCR_V[i] - m3;
+      xx += x * x; xy += x * y; yy += y * y; b00 += x * du; b01 += y * du; b10 += x * dv; b11 += y * dv;
+    }
+    const D = xx * yy - xy * xy; if (Math.abs(D) < 1e-9) return;
+    const invD = 1 / D, g00 = (b00 * yy - b01 * xy) * invD, g01 = (b01 * xx - b00 * xy) * invD, g10 = (b10 * yy - b11 * xy) * invD, g11 = (b11 * xx - b10 * xy) * invD;
+    // which number of spokes fits best (128-point radix-2 FFT)
     RIM_POW.fill(0); let holes = false, li = 0;
-    const tw = t.w, th = t.h, tout = t.out, g00 = G[0][0], g01 = G[0][1], g10 = G[1][0], g11 = G[1][1], m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+    const tw = t.w, th = t.h, tout = t.out;
     for (let ri = 0; ri < 4; ri++) {
       const rr = RIM_RAD[ri] * k.rim;
       for (let i = 0; i < RIM_A; i++) {
@@ -302,26 +443,33 @@ export class Wheels {
         const cr = p & 255, cg = p >>> 8 & 255, cb = p >>> 16 & 255, ca = p >>> 24;
         const l = (cr * 0.3 + cg * 0.6 + cb * 0.1) * ca / 255;
         if (ca < 100) holes = true;
-        RIM_RING[i] = l; RIM_L[li] = l; RIM_RGB[li * 3] = cr; RIM_RGB[li * 3 + 1] = cg; RIM_RGB[li * 3 + 2] = cb; RIM_ORD[li] = li; li++;
+        const br = BITREV[i]; FFT_RE[br] = l; FFT_IM[br] = 0;
+        RIM_L[li] = l; RIM_RGB[li * 3] = cr; RIM_RGB[li * 3 + 1] = cg; RIM_RGB[li * 3 + 2] = cb; RIM_ORD[li] = li; li++;
       }
-      for (let n = 3; n < 25; n++) {
-        let c = 0, d = 0;
-        for (let i = 0; i < RIM_A; i++) { const l = RIM_RING[i], idx = (n * i) & 127; c += l * RIM_COS[idx]; d += l * RIM_SIN[idx]; }
-        RIM_POW[n] += Math.hypot(c, d);
+      for (let len = 2; len <= 128; len <<= 1) {
+        const half = len >> 1, step = 128 / len;
+        for (let i = 0; i < 128; i += len) for (let j = 0, a = 0; j < half; j++, a += step) {
+          const wr = RIM_COS[a], wi = RIM_SIN[a], u = i + j, v = u + half;
+          const tr = FFT_RE[v] * wr - FFT_IM[v] * wi, ti = FFT_RE[v] * wi + FFT_IM[v] * wr;
+          FFT_RE[v] = FFT_RE[u] - tr; FFT_IM[v] = FFT_IM[u] - ti; FFT_RE[u] += tr; FFT_IM[u] += ti;
+        }
       }
+      for (let n = 3; n < 25; n++) RIM_POW[n] += Math.sqrt(FFT_RE[n] * FFT_RE[n] + FFT_IM[n] * FFT_IM[n]);
     }
-    RIM_ORD.sort((a, b) => RIM_L[b] - RIM_L[a]);
-    const top = RIM_L[RIM_ORD[li >> 5]], cut = top * 0.45;
+    const mLen = Math.max(1, li >> 2), topIdx = li >> 5;
+    nthDesc(RIM_ORD, RIM_L, li, mLen);
+    nthDesc(RIM_ORD, RIM_L, mLen, topIdx);
+    const cut = RIM_L[RIM_ORD[topIdx]] * 0.45;
     let over = 0; for (let i = 0; i < li; i++) if (RIM_L[i] > cut) over++;
     const duty = over / li;
     let count = 5; for (let n = 3; n < 25; n++) if (RIM_POW[n] > RIM_POW[count]) count = n;
-    const mLen = Math.max(1, li >> 2);
     let sr = 0, sg = 0, sb = 0;
     for (let i = 0; i < mLen; i++) { const o = RIM_ORD[i] * 3; sr += RIM_RGB[o]; sg += RIM_RGB[o + 1]; sb += RIM_RGB[o + 2]; }
     const col = [(sr / mLen / 255) ** 2.2, (sg / mLen / 255) ** 2.2, (sb / mLen / 255) ** 2.2];
     const high = Math.max(col[0], col[1], col[2], 0.01), want = Math.min(0.85, Math.max(0.10, high * 1.5)), scale = want / high;
     col[0] *= scale; col[1] *= scale; col[2] *= scale;
-    let kind = count >= 8 ? 0 : duty > 0.5 ? 3 : 1; if (count >= 12) { count = Math.round(count / 2); kind = 1; } this.cars.set(k.car, { kind, count: count < 5 ? 5 : count, col, paint: (count * 7 + Math.round(duty * 16) & 3) / 4 + 0.1, duty, holes }); }
+    let kind = count >= 8 ? 0 : duty > 0.5 ? 3 : 1; if (count >= 12) { count = Math.round(count / 2); kind = 1; } this.cars.set(k.car, { kind, count: count < 5 ? 5 : count, col, paint: (count * 7 + Math.round(duty * 16) & 3) / 4 + 0.1, duty, holes });
+  }
   // how large a car is and where its wheels are, for the details that its body gets (CAR_FS)
   measure(pic, lists, cars, cam, X, M, gx, gy, gz) {
     const R = pic.recs, S = this.shapes ??= new Map(), again = this.round % 32 === 1;
@@ -369,7 +517,7 @@ export class Wheels {
   }
   // for the body of car `id`
   body(u, id) { const { gl } = this.s, f = this.frames?.get(id); if (!u.uShape && !u['uShape[0]']) return; gl.uniform4fv(u.uShape ?? u['uShape[0]'], f ? f.shape : NONE); if (u.uFlow) gl.uniform2f(u.uFlow, f?.speed ?? 0, f?.run ?? 0); if (f) gl.uniform4fv(u.uCar ?? u['uCar[0]'], f.m); }
-  clear() { this.known.clear(); this.cars.clear(); this.shapes?.clear(); this._framePool.clear(); }
+  clear() { this.known.clear(); this.cars.clear(); this._rimTex.clear(); this.shapes?.clear(); this._framePool.clear(); }
   draw() {
     const order = this._order, data = this.data, { gl } = this.s, n = this.n; if (!n) return;
     let close = 0, mid = 0;
@@ -383,9 +531,14 @@ export class Wheels {
       data[o + 12] = w.angle; data[o + 13] = Math.min(6, Math.abs(this.still ?? k.spin) / 110); data[o + 14] = look.kind * 64 + look.count; data[o + 15] = this.hot ?? k.heat;
       const col = look.col; data[o + 16] = col[0]; data[o + 17] = col[1]; data[o + 18] = col[2]; data[o + 19] = look.paint * k.side;
     }
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters); gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE);
-    const cuts = [0, close, mid, n];
-    const go = (p, what) => { gl.useProgram(p.p); for (let j = 0; j < 3; j++) { const a = cuts[j], b = cuts[j + 1]; if (b <= a) continue; const g = this.parts[j], base = a * WORDS * 4; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, what ? g.spokes : g.solid, gl.UNSIGNED_SHORT, (g.first + (what ? g.solid : 0)) * 2, b - a); this.s.stats.draws++; } };
-    go(this.p, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.colorMask(true, true, true, false); if (!this.bare) go(this.q, 1); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.at); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, n * WORDS); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D, this.letters);
+    if (!this._lettersReady) { this._lettersReady = true; gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RED, gl.UNSIGNED_BYTE, makeLetters()); gl.generateMipmap(gl.TEXTURE_2D); }
+    gl.activeTexture(gl.TEXTURE0); gl.disable(gl.CULL_FACE);
+    const cuts = this._cuts; cuts[1] = close; cuts[2] = mid; cuts[3] = n;
+    gl.useProgram(this.p.p);
+    for (let j = 0; j < 3; j++) { const a = cuts[j], b = cuts[j + 1]; if (b <= a) continue; const g = this.parts[j], base = a * WORDS * 4; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, g.solid, gl.UNSIGNED_SHORT, g.first * 2, b - a); this.s.stats.draws++; }
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.colorMask(true, true, true, false);
+    if (!this.bare) { gl.useProgram(this.q.p); for (let j = 0; j < 3; j++) { const a = cuts[j], b = cuts[j + 1]; if (b <= a) continue; const g = this.parts[j], base = a * WORDS * 4; for (let k = 0; k < 5; k++) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, g.spokes, gl.UNSIGNED_SHORT, (g.first + g.solid) * 2, b - a); this.s.stats.draws++; } }
+    gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
   }
 }
