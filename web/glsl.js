@@ -19,7 +19,7 @@ layout(std140) uniform Frame {
   vec4 uMisc;       // exposure, normalized sun xz (y, z), anisotropy bias of the textures
   mat4 uShadow[4];  // camera-relative world to shadow map
   vec4 uCascade[4]; // size of a texel in metres, half width in metres, depth range in metres, 1 if in use
-  vec4 uVolume;     // corner (x, z) of the map of the track, 1/size, height of its lowest layer
+  vec4 uVolume;     // corner (x, z) of the map of the track, 1/width, 1/depth
   vec4 uLamp[24];   // lights at night: place (camera-relative) and range; direction and cosine; colour and kind
   vec4 uLamps;      // number of lights; way of the camera while the shutter is open
   vec4 uDome;       // share of the newer map of the clouds; how far their shadows have moved since they were drawn
@@ -63,16 +63,18 @@ vec3 clearSky(vec3 d) { return textureLod(uSkyMap, skyUv(d), 0.0).rgb; }
 `;
 // haze between the camera and a point: thins out with height; its colour is that of the sky low above the horizon in the same direction, brighter towards the sun
 export const HAZE = `
-vec4 haze(vec3 p) { float d = length(p), id = 1.0 / max(d, 1e-4); vec3 v = p * id; float k = p.y * uHaze.y, t = uHaze.z * d * (abs(k) > 1e-3 ? (1.0 - exp(-k)) / k : 1.0);
+vec4 haze(vec3 p, float d, vec3 v) { float k = p.y * uHaze.y, t = uHaze.z * d * (abs(k) > 1e-3 ? (1.0 - exp(-k)) / k : 1.0);
   float a = 1.0 - exp(-min(t, 40.0)); vec3 c = clearSky(normalize(vec3(v.x, max(v.y, 0.0) * 0.5 + 0.035, v.z))); return vec4(c * a, 1.0 - a); }
+vec4 haze(vec3 p) { float d = length(p); return haze(p, d, p / max(d, 1e-4)); }
+vec3 hazed(vec3 c, vec3 p, float d, vec3 v) { vec4 h = haze(p, d, v); return c * h.a + h.rgb; }
 vec3 hazed(vec3 c, vec3 p) { vec4 h = haze(p); return c * h.a + h.rgb; }
 `;
 // ---- shadows of the sun: four maps, each for a larger part of the surroundings, filtered over 5 x 5 texels
 export const SHADOW = `
 uniform sampler2DArrayShadow uShadowMap; uniform sampler2D uCloudShade;
-float soft(vec3 c, float layer) { const float S = 2048.0; vec2 uv = c.xy * S, b = floor(uv + 0.5); vec2 st = uv + 0.5 - b; b = (b - 0.5) / S; const float T = 1.0 / S;
-  vec3 w0 = vec3(4.0 - 3.0 * st.x, 7.0, 1.0 + 3.0 * st.x), u = vec3((3.0 - 2.0 * st.x) / w0.x - 2.0, (3.0 + st.x) / 7.0, st.x / w0.z + 2.0) * T, w1 = vec3(4.0 - 3.0 * st.y, 7.0, 1.0 + 3.0 * st.y), v = vec3((3.0 - 2.0 * st.y) / w1.x - 2.0, (3.0 + st.y) / 7.0, st.y / w1.z + 2.0) * T;
-  float s = 0.0; for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) s += w0[i] * w1[j] * texture(uShadowMap, vec4(b + vec2(u[i], v[j]), layer, c.z)); return s / 144.0; }
+float soft(vec3 c, float layer) { const float S = 2048.0, T = 1.0 / S; vec2 uv = c.xy * S, b = floor(uv + 0.5), st = uv + 0.5 - b; b = (b - 0.5) * T;
+  vec3 w0 = vec3(4.0 - 3.0 * st.x, 7.0, 1.0 + 3.0 * st.x), u = b.x + vec3((3.0 - 2.0 * st.x) / w0.x - 2.0, (3.0 + st.x) / 7.0, st.x / w0.z + 2.0) * T, w1 = vec3(4.0 - 3.0 * st.y, 7.0, 1.0 + 3.0 * st.y), v = b.y + vec3((3.0 - 2.0 * st.y) / w1.x - 2.0, (3.0 + st.y) / 7.0, st.y / w1.z + 2.0) * T;
+  float s = 0.0; for (int j = 0; j < 3; j++) s += w1[j] * (w0.x * texture(uShadowMap, vec4(u.x, v[j], layer, c.z)) + w0.y * texture(uShadowMap, vec4(u.y, v[j], layer, c.z)) + w0.z * texture(uShadowMap, vec4(u.z, v[j], layer, c.z))); return s * (1.0 / 144.0); }
 // p: relative to the camera, n: surface normal, both in the world. Towards its rim each map gives way to the next one little by little: the edge of the sharp one moves along with the car, and must not be seen
 float bySun(vec3 p, vec3 n) { float slope = clamp(1.0 - dot(n, uSun.xyz), 0.0, 1.0), sum = 0.0, left = 1.0;
   for (int k = 0; k < 4; k++) { if (uCascade[k].w < 0.5) continue; vec3 c = (uShadow[k] * vec4(p + n * uCascade[k].x * (0.6 + 1.6 * slope), 1.0)).xyz; vec2 e = abs(c.xy - 0.5); float m = max(e.x, e.y); if (m > 0.495) continue; if (c.z <= 0.0 || c.z >= 1.0) return sum + left; c.z -= 0.4 * uCascade[k].x * uCascade[k].z; float share = left * smoothstep(0.495, k == 0 ? 0.24 : 0.36, m); sum += share * soft(c, float(k)); left -= share; if (left < 0.01) return sum; }

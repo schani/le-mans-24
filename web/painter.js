@@ -31,7 +31,7 @@ function startWarmPipes(paced = false) {
   const add = (p, fbo, opts = 0) => { if (!p || !fbo) return; if (Array.isArray(p)) { for (const q of p) add(q, fbo, opts); return; } if (p.p) jobs.push([p, fbo, opts]); };
   add(r.clouds?.p, fTile, 0);
   add(r.p.back, fMany, 16);
-  add(r.p.solid, fMany, 1 | 2 | 16); add(r.p.solid, fMany, 1 | 16);
+  add(r.p.solid, fMany, 1 | 2 | 16); add(r.p.solid, fMany, 1 | 16); for (const q of [r.p.solidRoad, r.p.solidGrass, r.p.solidRest]) { add(q, fMany, 1 | 2 | 16); add(q, fMany, 1 | 16); }
   add(r.p.car, fMany, 1 | 16); add(r.p.carHoles, fMany, 1 | 16);
   if (pr) { add(r.p.car, fMany, 1 | 16 | 256); add(r.p.carHoles, fMany, 1 | 16 | 256); }
   add(r.things?.p, fMany, 1 | 2 | 16); add(r.things?.p, fMany, 1 | 16);
@@ -39,7 +39,7 @@ function startWarmPipes(paced = false) {
   add(r.grass?.p, fMany, 1 | 16); add(r.plants?.p, fMany, 1 | 16 | (pr ? 32 : 0));
   add(r.marks?.p, fMany, 1 | 128 | 16 | 32);
   add(r.wood?.p, fMany, 1 | 4 | 16); add(r.wood?.p?.far, fMany, 1 | 4 | 16);
-  add(r.p.holes, fMany, 1 | 2 | 4 | 16); add(r.p.holes, fMany, 1 | 4 | 16);
+  add(r.p.holes, fMany, 1 | 2 | 4 | 16); add(r.p.holes, fMany, 1 | 4 | 16); add(r.p.holesFast, fMany, 1 | 2 | 4 | 16); add(r.p.holesFast, fMany, 1 | 4 | 16);
   add(r.crowd?.p, fMany, 1 | 4 | 16);
   add(r.aloft?.p, fMany, 1 | 8 | 16 | (pr ? 256 : 0));
   add(r.p.glass, fMany, 1 | 8 | 16 | 32 | (pr ? 256 : 0));

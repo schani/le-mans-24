@@ -13,7 +13,7 @@ export const AROUND = VOLUME + MIRRORS + `
 #define CORNER corner()
 
 uniform sampler2D uOcclusion, uNear; // shade in corners and depth, worked out at half the size of the picture; how far away things are there
-float corner() { if (gl_FragCoord.w < 0.006) return 1.0; vec2 q = gl_FragCoord.xy * 0.5 - 0.5; ivec2 c = ivec2(floor(q)), m = textureSize(uOcclusion, 0) - 1; vec2 f = q - vec2(c); vec4 a, d, k = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) + 0.02; for (int i = 0; i < 4; i++) { vec2 t = texelFetch(uOcclusion, clamp(c + ivec2(i & 1, i >> 1), ivec2(0), m), 0).rg; a[i] = t.x; d[i] = t.y; } vec4 w = k / (0.01 + abs(d * gl_FragCoord.w - 1.0)); return dot(a, w) / dot(w, vec4(1.0)); }
+float corner() { if (gl_FragCoord.w < 0.006) return 1.0; vec2 q = gl_FragCoord.xy * 0.5 - 0.5; ivec2 c = ivec2(floor(q)), m = textureSize(uOcclusion, 0) - 1, c0 = clamp(c, ivec2(0), m), c1 = clamp(c + 1, ivec2(0), m); vec2 f = q - vec2(c); vec4 k = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) + 0.02; vec2 t0 = texelFetch(uOcclusion, c0, 0).rg, t1 = texelFetch(uOcclusion, ivec2(c1.x, c0.y), 0).rg, t2 = texelFetch(uOcclusion, ivec2(c0.x, c1.y), 0).rg, t3 = texelFetch(uOcclusion, c1, 0).rg; vec4 a = vec4(t0.x, t1.x, t2.x, t3.x), d = vec4(t0.y, t1.y, t2.y, t3.y), w = k / (0.01 + abs(d * gl_FragCoord.w - 1.0)); return dot(a, w) / dot(w, vec4(1.0)); }
 vec3 around(vec3 p, vec3 n, out float open) { vec3 c = cell(p); open = skyShare(textureLod(uVolumeMap, c, 0.0), n); vec3 e = ambient(n) * mix(vec3(0.16, 0.14, 0.12), vec3(1.0), open); if (uHaze.w > 0.0) e += textureLod(uLampMap, c, 0.0).rgb * uHaze.w * (0.55 + 0.45 * n.y); float k = CORNER; open *= k; return e * k; }
 ${BEAMS}`;
 // ---- materials. Classes: see materials.js. Two rows per class: roughness, reflectance, layer of the detail texture (-1: none), repeats of it per metre | strength of its bumps, of its shades, light that shines through, coat
@@ -45,31 +45,65 @@ float poolDepth(vec2 p, float lane) {
   return max(0.0, h - (1.0 - 0.36 * uRain.z)) * 25.0 * (1.0 - 0.5 * lane * uRain.w);
 }
 `;
-export const TRACK_FS = F + HOLLOWS + FENCE + WALLS + COAT + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + WEAR + ROOMS + `
+// kind: 0 full (used by holes+rooms, glass, solid+rooms, wet), 1 road-only, 2 grass-only, 3 other solid without rooms, 4 holes without rooms
+const trackFs = kind => F + (kind === 0 ? HOLLOWS : '') + (kind === 0 || kind === 3 || kind === 4 ? FENCE + WALLS : '') + (kind === 0 || kind === 1 ? COAT : '') + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + TEXTURES + MATERIALS + (kind === 0 || kind === 1 ? WEAR : '') + (kind === 0 ? ROOMS : '') + (kind ? `\nconst int PASS = ${kind === 4 ? 1 : 0};\n#define TRACK_KIND ${kind}\n` : '\n#define TRACK_KIND 0\n') + `
 in vec3 vP, vN; in vec4 vCol, vWorn; in vec2 vUv, vLine, vBank; flat in vec4 vE, vS, vR; flat in vec3 vTint; uniform sampler2DArray uDetail; // PASS (defined in scene.js) 0: solid, 1: with holes, 2: see-through
 layout(location = 0) out vec4 o;
 void main() {
-  int flags = int(vE.w), cl = int(vE.z); vec2 dx = dFdx(vUv), dy = dFdy(vUv); float bias = uMisc.w; dx *= bias; dy *= bias; vec3 v = -normalize(vP), g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g;
-  bool isFence = PASS == 2 && cl == 8 && vR.x < 0.0; vec2 wire = isFence ? fence(vUv, -vR.x, false) : vec2(0.0); if (isFence && wire.x <= 0.0005) discard;
-  float mip = 0.0; vec2 uv = vUv; vec4 t = vec4(0.0, 0.0, 0.0, wire.x); vec3 lit = vec3(0.0);
-  if (!isFence || (vE.y != vE.x && uHaze.w > 0.0)) { mip = max(0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)), 0.0); uv = (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv; if (!isFence) t = layer(vE.x, uv, dx, dy); if (vE.y != vE.x && uHaze.w > 0.0) { vec4 n = layer(vE.y, uv, dx, dy); lit = n.rgb * smoothstep(0.08, 0.5, lum(n.rgb)) * uHaze.w * 0.22; } }
+  int flags = int(vE.w);
+#if TRACK_KIND == 1
+  const int cl = 1;
+#elif TRACK_KIND == 2
+  const int cl = 2;
+#else
+  int cl = int(vE.z);
+#endif
+  vec2 uvx = dFdx(vUv), uvy = dFdy(vUv); float bias = uMisc.w; vec2 dx = uvx * bias, dy = uvy * bias;
+  vec3 dpx = dFdx(vP), dpy = dFdy(vP); float d2 = dot(vP, vP), id = inversesqrt(max(d2, 1e-12)), d = d2 * id; vec3 v = -vP * id, g = normalize(cross(dpx, dpy)); if (dot(g, v) < 0.0) g = -g; vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n;
+#if TRACK_KIND == 0
+  bool isFence = PASS == 2 && cl == 8 && vR.x < 0.0; vec2 wire = isFence ? fence(vUv, -vR.x, false) : vec2(0.0); if (isFence && wire.x <= 0.0005) discard; // (between the wires: nothing)
+#endif
+#if TRACK_KIND == 1 || TRACK_KIND == 2
+  const bool skipTex = false;
+  vec2 uv = (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv;
+  vec4 t = layer(vE.x, uv, dx, dy);
+#else
+  bool skipTex = (PASS == 0 && (flags & 65) == 1 && ((cl == 3 && vR.x > 16.5) || (cl == 7 && vR.x > 0.5))) || (PASS == 2 && cl == 8 && vR.x < 0.0);
+  vec2 uv = (!skipTex || (cl == 3 && vR.x > 16.5) || (vE.y != vE.x && uHaze.w > 0.0)) && (flags & 30) != 0 ? wrap(vUv, flags, level(vE.x, dx, dy)) : vUv;
+  vec4 t = skipTex ? vec4(0.0, 0.0, 0.0, 1.0) : layer(vE.x, uv, dx, dy);
+#endif
+  vec3 lit = vec3(0.0);
+  if (vE.y != vE.x && uHaze.w > 0.0) { vec4 nt = layer(vE.y, uv, dx, dy); lit = nt.rgb * smoothstep(0.08, 0.5, lum(nt.rgb)) * uHaze.w * 0.22; }
   float solid = t.a; if ((flags & 1) != 0) t.a = 1.0; // (of the asphalt: bare road, see paint.js)
-  float a = t.a; if (PASS == 1) { a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); }
-  vec3 n = normalize(vN); if (dot(n, g) < 0.0) n = -n; float d = length(vP);
-  vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0; if (cl == 2) alb *= turf(t.rgb);
+  float a = t.a;
+#if TRACK_KIND == 0 || TRACK_KIND == 4
+  if (PASS == 1) { float mip = max(0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)), 0.0); a = clamp((t.a * (1.0 + 0.2 * mip) - 0.5) / max(fwidth(t.a), 0.02) + 0.5, 0.0, 1.0); }
+#endif
+  vec4 A = MA[cl], B = MB[cl]; float rough = A.x; vec3 f0 = vec3(A.y), baked = pow(vCol.rgb, vec3(2.2)); vec3 tone = mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75) * (vS.w > 0.5 ? vec3(1.0) : vTint), alb = t.rgb * tone; float ao = 1.0;
+#if TRACK_KIND == 0 || TRACK_KIND == 2 || TRACK_KIND == 4
+  if (cl == 2) alb *= turf(t.rgb);
+#endif
 #ifdef WET
   float film = uRain.y, stripeWet = 0.0, roadLane = 0.0, roadReturn = 1.0;
 #endif
+#if TRACK_KIND == 0 || TRACK_KIND == 1
   if (cl == 1 && PASS == 0) { // the road: stones, cracks, repairs, rubber, dust
-    vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec4 st = textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias), wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
-    int side = int(vR.x) & 7, code = int(vR.x) >> 5; bool v2 = (int(vR.x) & 8) != 0; float x = v2 ? uv.y : uv.x, lat = side == 0 ? 3.0 + 3.0 * big.b : (side == 1 || side == 3 ? x : 1.0 - x) * vR.y; vec2 way = vec2(lat, (v2 ? vUv.x : vUv.y) * vR.z); vec2 strip = joint(vBank, d, st.w - 0.5, wear.b - 0.5);
-    if (vBank.x + vBank.y > 1.0) way = vec2(vBank.x, vLine.y);
-    const vec2 THIN = vec2(0.16, 1.0 / 270.0); float streaks = textureLod(uDetail, vec3(way * THIN, 4), max(far - 2.0, 0.0)).b; const vec2 LAID = vec2(0.060, 3.0 / 270.0); float laid = side == 0 ? 0.0 : textureLod(uDetail, vec3(way * LAID, 4), max(far - 1.0, 0.0)).g, soft = max(0.03, fwidth(laid)), seam = 1.0 - smoothstep(0.02, 0.02 + soft, abs(laid - 0.5)); laid = smoothstep(0.5 - soft, 0.5 + soft, laid);
-    float share = code > 0 && (flags & 1) != 0 ? 1.0 - solid : 0.0, paint = painted(1.0 - share, mip); vec3 marks = mix(coat(code) * tone, alb, smoothstep(0.6, 0.95, share)); /* (where road and paint share a point, the texture has the colour of the road only) */ float chips = smoothstep(0.1, 0.34, st.w * 0.45 + big.b * 0.35 + wear.b * 0.35 - 0.12); paint *= mix(1.0, 0.35 + 0.65 * chips, near);
-    vec3 box = boxes(vP.xz + uEye.xz, d); float stripe = max(box.x, box.y) * (0.65 + 0.35 * chips);
+    vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dpx.xz, qy = dpy.xz; qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(16.0, 70.0, d), far = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3));
+    vec4 wear = textureGrad(uDetail, vec3(q * 0.1, 4), qx * 0.1, qy * 0.1), big = textureLod(uDetail, vec3(q.yx * 0.025 + 0.37, 4), far - 1.0);
+    int side = int(vR.x) & 7, code = int(vR.x) >> 5; bool v2 = (int(vR.x) & 8) != 0; float x = v2 ? uv.y : uv.x, lat = side == 0 ? 3.0 + 3.0 * big.b : (side == 1 || side == 3 ? x : 1.0 - x) * vR.y; vec2 way = vBank.x + vBank.y > 1.0 ? vec2(vBank.x, vLine.y) : vec2(lat, (v2 ? vUv.x : vUv.y) * vR.z);
+    float share = code > 0 && (flags & 1) != 0 ? 1.0 - solid : 0.0, paint = 0.0;
+    if (share > 0.0) { float mip = max(0.5 * log2(max(max(dot(dx * vS.xy, dx * vS.xy), dot(dy * vS.xy, dy * vS.xy)), 1e-9)), 0.0); paint = painted(1.0 - share, mip); }
+    vec3 box = boxes(vP.xz + uEye.xz, d); float known = smoothstep(0.5, 0.8, vWorn.w), dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b);
+    vec4 st = (near > 0.0 || paint > 0.0 || dust > 0.0 || box.x > 0.0 || box.y > 0.0 || (known > 0.0 && abs(vLine.x) < 5.0 && max(vWorn.x, vWorn.y * 0.45) > 1e-4)) ? textureGrad(uDetail, vec3(q * 0.8, 0), qx * 0.8 * bias, qy * 0.8 * bias) : vec4(0.5);
+    vec2 strip = joint(vBank, d, st.w - 0.5, wear.b - 0.5);
+    float line = side == 0 ? 0.35 : smoothstep(0.8, 2.6, lat) * (1.0 - 0.65 * known);
+    const vec2 THIN = vec2(0.16, 1.0 / 270.0); float streaks = line > 0.0 || box.z > 0.0 ? textureLod(uDetail, vec3(way * THIN, 4), max(far - 2.0, 0.0)).b : 0.0;
+    float laid = 0.0, seam = 0.0; if (side != 0) { const vec2 LAID = vec2(0.060, 3.0 / 270.0); laid = textureLod(uDetail, vec3(way * LAID, 4), max(far - 1.0, 0.0)).g; float soft = max(0.03, fwidth(laid)); seam = 1.0 - smoothstep(0.02, 0.02 + soft, abs(laid - 0.5)); laid = smoothstep(0.5 - soft, 0.5 + soft, laid); }
+    vec3 marks = mix(coat(code) * tone, alb, smoothstep(0.6, 0.95, share)); /* (where road and paint share a point, the texture has the colour of the road only) */ float chips = smoothstep(0.1, 0.34, st.w * 0.45 + big.b * 0.35 + wear.b * 0.35 - 0.12); paint *= mix(1.0, 0.35 + 0.65 * chips, near);
+    float stripe = max(box.x, box.y) * (0.65 + 0.35 * chips);
     marks = mix(marks, mix(vec3(0.74, 0.72, 0.64), vec3(0.86, 0.51, 0.045), box.y) * tone, step(paint, stripe)); paint = max(paint, stripe);
-    float known = smoothstep(0.5, 0.8, vWorn.w), moved = length(mv); float line = side == 0 ? 0.35 : smoothstep(0.8, 2.6, lat) * (1.0 - 0.65 * known), rubber = line * smoothstep(0.35, 0.75, streaks * 0.8 + 0.25 * big.b), tar = max(wear.r * 0.6 * (1.0 - laid), seam * 0.35) * (1.0 - smoothstep(25.0, 90.0, d));
-    vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber - box.z * (0.24 + 0.42 * streaks); grey *= 1.0 - 0.18 * laid - 0.39 * strip.x + 0.095 * strip.y; grey *= 1.0 - 0.62 * tar; float dust = side == 0 ? 0.0 : smoothstep(0.55, 0.0, lat) * (0.35 + 0.5 * wear.b); grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, marks * (0.8 + 0.25 * st.z), paint);
+    float rubber = line * smoothstep(0.35, 0.75, streaks * 0.8 + 0.25 * big.b), tar = max(wear.r * 0.6 * (1.0 - laid), seam * 0.35) * (1.0 - smoothstep(25.0, 90.0, d));
+    vec3 grey = mix(vec3(lum(alb)), alb, 0.42) * vec3(0.98, 0.99, 1.02) * 0.62; grey *= mix(1.0, st.z * 2.0, 0.85 * near) * (0.72 + 0.56 * big.b) * (0.84 + 0.32 * wear.b); grey *= 1.0 - 0.34 * rubber - box.z * (0.24 + 0.42 * streaks); grey *= 1.0 - 0.18 * laid - 0.39 * strip.x + 0.095 * strip.y; grey *= 1.0 - 0.62 * tar; grey = mix(grey, vec3(0.21, 0.165, 0.115) * (0.6 + 0.8 * st.z), dust * 0.55 * (1.0 - paint)); alb = mix(grey, marks * (0.8 + 0.25 * st.z), paint);
     rough = mix(0.86, 0.74, rubber * 0.8) + (st.w - 0.5) * 0.2 * near; rough = mix(rough, 0.6, max(paint * 0.6, step(0.5, tar) * tar)); vec2 b = (st.xy - 0.5) * 0.42 * near * (1.0 - 0.6 * paint);
 #ifdef WET
     roadLane = known * (1.0 - smoothstep(1.2, 3.2, abs(vLine.x)));
@@ -84,42 +118,75 @@ void main() {
 #endif
     n = normalize(n - vec3(b.x, 0.0, b.y)); ao = mix(1.0, clamp(st.w * 1.6, 0.55, 1.0), near * 0.7);
     if (known > 0.0) { // what the race cars leave: rubber on their line, black marks where they brake, crumbs beside the line, and leaves
-      vec2 px = fwidth(vLine); float run = textureLod(uDetail, vec3(vLine * vec2(0.23, 1.0 / 270.0) + 0.3, 4), max(far - 2.0, 0.0)).b * 0.65 + textureLod(uDetail, vec3(vLine * vec2(0.9, 4.0 / 270.0), 4), max(far - 1.0, 0.0)).g * 0.35, worn = known * groove(vLine, vWorn.xy, run), black = known * (abs(vLine.x) < 5.0 ? skids(vLine, vWorn.xy, px) : 0.0);
-      alb *= 1.0 - 0.62 * worn; alb = mix(alb, vec3(0.011, 0.011, 0.012), min(black * (0.75 + 0.6 * st.z), 0.96) * (1.0 - 0.35 * paint)); rough = mix(rough, 0.62, max(worn * 0.6, black * 0.7)); alb *= 1.0 + 0.10 * smoothstep(3.0, 7.0, abs(vLine.x));
-      if (d < 34.0) { float point = d / (uProj.y * uSize.y * 0.5), wide = max(point, length(qy)), off = abs(vLine.x), calm = 1.0 - smoothstep(0.006, 0.03, moved / d);
+      vec2 px = fwidth(vLine); float off = abs(vLine.x), worn = 0.0;
+      if (off < 9.0) { float run = textureLod(uDetail, vec3(vLine * vec2(0.23, 1.0 / 270.0) + 0.3, 4), max(far - 2.0, 0.0)).b * 0.65 + textureLod(uDetail, vec3(vLine * vec2(0.9, 4.0 / 270.0), 4), max(far - 1.0, 0.0)).g * 0.35; worn = known * groove(vLine, vWorn.xy, run); }
+      float black = known * (off < 5.0 ? skids(vLine, vWorn.xy, px) : 0.0);
+      alb *= 1.0 - 0.62 * worn; alb = mix(alb, vec3(0.011, 0.011, 0.012), min(black * (0.75 + 0.6 * st.z), 0.96) * (1.0 - 0.35 * paint)); rough = mix(rough, 0.62, max(worn * 0.6, black * 0.7)); alb *= 1.0 + 0.10 * smoothstep(3.0, 7.0, off);
+      if (d < 34.0) { float point = d / (uProj.y * uSize.y * 0.5), wide = max(point, length(qy)), calm = 1.0 - smoothstep(0.006, 0.03, length(mv) / d);
         float many = smoothstep(1.7, 2.9, off) * smoothstep(8.0, 4.0, off) * (0.12 + 0.88 * vWorn.y) * calm * (1.0 - smoothstep(9.0, 20.0, d)); if (many > 0.01) { vec2 c = floor(q / 0.045), f = q - (c + 0.5) * 0.045; float h = hash12(c), e = hash12(c + 19.0); f = (f - (vec2(e, fract(e * 13.0)) - 0.5) * 0.022) * vec2(1.0, 0.6 + 0.8 * fract(e * 53.0)); alb = mix(alb, vec3(0.016), 0.8 * step(h, 0.55 * many * smoothstep(0.42, 0.75, wear.b)) * cover(length(f), 0.002 + 0.007 * sq(fract(e * 37.0)), max(point, 0.003))); }
         float often = vWorn.z * (side == 0 ? 0.16 : 0.03 + 0.55 * smoothstep(2.8, 0.2, lat)) * (1.0 - 0.8 * exp(-off * off / 9.0)); if (often > 0.004) { vec2 l = leaf(q, often, wide * 1.2) * vec2(1.0 - smoothstep(20.0, 34.0, d), 1.0); vec3 hue = l.y < 0.4 ? vec3(0.21, 0.115, 0.035) : l.y < 0.75 ? vec3(0.34, 0.23, 0.05) : l.y < 0.9 ? vec3(0.12, 0.06, 0.03) : vec3(0.10, 0.15, 0.03); alb = mix(alb, hue * (0.7 + 0.6 * st.z), l.x); n = normalize(mix(n, normalize(n + vec3(hash12(floor(q / 0.4)) - 0.5, 0.0, l.y - 0.5) * 0.8), l.x)); } } }
-  } else if (cl == 3 && vR.x > 16.5) { // gravel: stones of two sizes, raked in waves
-    vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(10.0, 38.0, d); vec4 e = textureGrad(uDetail, vec3(q * 1.6, 2), qx * 1.6 * bias, qy * 1.6 * bias), e2 = textureGrad(uDetail, vec3(q.yx * 0.62 + 0.4, 2), qx.yx * 0.62 * bias, qy.yx * 0.62 * bias), big = textureGrad(uDetail, vec3(q * 0.018, 4), qx * 0.018, qy * 0.018), mid = textureGrad(uDetail, vec3(q.yx * 0.06, 3), qx.yx * 0.06, qy.yx * 0.06);
-    float way = q.x * 0.55 + q.y * 0.83 + 1.7 * big.b + 0.9 * mid.z, rake = way * 6.9, px = fwidth(rake), wave = 1.0 - smoothstep(1.2, 3.2, px); wave *= smoothstep(0.32, 0.46, big.b + 0.3 * (mid.z - 0.4)); float crest = sin(rake); vec3 base = layer(vE.x, uv, vec2(0.3, 0.0), vec2(0.0, 0.3)).rgb; base = mix(vec3(lum(base)), base, 0.62) * (vS.w > 0.5 ? vec3(1.0) : vTint) * mix(vec3(1.0), min(baked * vS.z, 1.6), 0.75);
-    alb = base * vec3(1.02, 0.99, 0.95) * (0.62 + 0.55 * big.b + 0.35 * (mid.z - 0.4)) * mix(1.0, 0.45 + 1.35 * e.z, 0.9 * near + 0.1) * mix(1.0, 0.72 + 0.7 * e2.z, 0.8) * (1.0 + 0.16 * crest * wave); alb = mix(alb, alb * vec3(0.92, 0.96, 1.06), step(0.62, e.z) * near); vec2 b = ((e.xy - 0.5) * 1.5 + (e2.xy - 0.5) * 0.8) * near + vec2(0.55, 0.83) * cos(rake) * min(0.34, 0.08 + 0.7 * max(uSun.y, 0.0)) * wave; /* (flatter when the sun is low, or every furrow would lie half in the dark) */
+  }
+#endif
+#if TRACK_KIND == 0 || TRACK_KIND == 3 || TRACK_KIND == 4
+  ${kind === 0 ? 'else ' : ''}if (cl == 3 && vR.x > 16.5) { // gravel: stones of two sizes, raked in waves
+    vec3 w3 = vP + mod(uEye.xyz, 320.0); vec2 q = w3.xz, mv = uLamps.yw, qx = dpx.xz, qy = dpy.xz; qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); float near = 1.0 - smoothstep(10.0, 38.0, d); vec4 e = textureGrad(uDetail, vec3(q * 1.6, 2), qx * 1.6 * bias, qy * 1.6 * bias), e2 = textureGrad(uDetail, vec3(q.yx * 0.62 + 0.4, 2), qx.yx * 0.62 * bias, qy.yx * 0.62 * bias), big = textureGrad(uDetail, vec3(q * 0.018, 4), qx * 0.018, qy * 0.018), mid = textureGrad(uDetail, vec3(q.yx * 0.06, 3), qx.yx * 0.06, qy.yx * 0.06);
+    float way = q.x * 0.55 + q.y * 0.83 + 1.7 * big.b + 0.9 * mid.z, rake = way * 6.9, px = fwidth(rake), wave = (1.0 - smoothstep(1.2, 3.2, px)) * smoothstep(0.32, 0.46, big.b + 0.3 * (mid.z - 0.4)); float crest = wave > 0.0 ? sin(rake) : 0.0; vec3 base = layer(vE.x, uv, vec2(0.3, 0.0), vec2(0.0, 0.3)).rgb; base = mix(vec3(lum(base)), base, 0.62) * tone;
+    alb = base * vec3(1.02, 0.99, 0.95) * (0.62 + 0.55 * big.b + 0.35 * (mid.z - 0.4)) * mix(1.0, 0.45 + 1.35 * e.z, 0.9 * near + 0.1) * mix(1.0, 0.72 + 0.7 * e2.z, 0.8) * (1.0 + 0.16 * crest * wave); alb = mix(alb, alb * vec3(0.92, 0.96, 1.06), step(0.62, e.z) * near); vec2 b = ((e.xy - 0.5) * 1.5 + (e2.xy - 0.5) * 0.8) * near + (wave > 0.0 ? vec2(0.55, 0.83) * cos(rake) * min(0.34, 0.08 + 0.7 * max(uSun.y, 0.0)) * wave : vec2(0.0)); /* (flatter when the sun is low, or every furrow would lie half in the dark) */
     n = normalize(n - vec3(b.x, 0.0, b.y)); rough = 0.92; ao = mix(1.0, clamp(0.35 + e.w * 1.1, 0.3, 1.0), near) * (1.0 - 0.22 * wave * (0.5 - 0.5 * crest));
-  } else if (A.z >= 0.0 && d < 260.0) { vec3 w = vP + mod(uEye.xyz, 320.0); vec3 ag = abs(g); vec2 q = ag.y > 0.6 ? w.xz : ag.x > ag.z ? w.zy : w.xy; float fade = 1.0 - smoothstep(110.0, 260.0, d); vec2 mv = ag.y > 0.6 ? uLamps.yw : ag.x > ag.z ? uLamps.wz : uLamps.yz, qx = dFdx(q), qy = dFdy(q); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.125, A.z), qx.yx * A.w * 0.125, qy.yx * A.w * 0.125); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; vec3 tx = ag.y > 0.6 ? vec3(1, 0, 0) : ag.x > ag.z ? vec3(0, 0, 1) : vec3(1, 0, 0), ty = ag.y > 0.6 ? vec3(0, 0, 1) : vec3(0, 1, 0); n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7);
+  }
+#endif
+#if TRACK_KIND != 1
+  ${kind === 2 ? '' : 'else '}if (A.z >= 0.0 && d < 260.0) { vec3 w = vP + mod(uEye.xyz, 320.0), ag = abs(g), tx, ty; vec2 q, qx, qy, mv;
+    if (ag.y > 0.6) { q = w.xz; qx = dpx.xz; qy = dpy.xz; mv = uLamps.yw; tx = vec3(1, 0, 0); ty = vec3(0, 0, 1); }
+    else if (ag.x > ag.z) { q = w.zy; qx = dpx.zy; qy = dpy.zy; mv = uLamps.wz; tx = vec3(0, 0, 1); ty = vec3(0, 1, 0); }
+    else { q = w.xy; qx = dpx.xy; qy = dpy.xy; mv = uLamps.yz; tx = vec3(1, 0, 0); ty = vec3(0, 1, 0); }
+    float fade = 1.0 - smoothstep(110.0, 260.0, d); qy += mv * (dot(qy, mv) < 0.0 ? -1.0 : 1.0); vec4 e = textureGrad(uDetail, vec3(q * A.w, A.z), qx * A.w * bias, qy * A.w * bias), e2 = textureGrad(uDetail, vec3(q.yx * A.w * 0.125, A.z), qx.yx * A.w * 0.125, qy.yx * A.w * 0.125); vec2 b = (e.xy - 0.5) * 2.0 * B.x * fade; n = normalize(n - tx * b.x - ty * b.y); alb *= mix(1.0, (e.z * 2.0) * mix(1.0, e2.z * 2.0, 0.45), B.y * fade); rough = clamp(rough + (e.w - 0.5) * 0.3 * fade, 0.05, 1.0); ao = mix(1.0, clamp(e.w * 1.6, 0.5, 1.0), fade * 0.7);
+#if TRACK_KIND == 0 || TRACK_KIND == 2 || TRACK_KIND == 4
     if (cl == 2 && vLine.y > 0.0) { float edge = vLine.x + 0.21 * (e.z - 0.5) + 0.6 * (e2.z - 0.5), soil = 1.0 - smoothstep(vLine.y * 0.48, vLine.y + 0.12, edge);
-      alb = mix(alb, vec3(0.19, 0.115, 0.058) * tone * (0.24 + e.z + 0.58 * e2.z), soil * fade); ao *= 1.0 - 0.48 * fade * (1.0 - smoothstep(0.0, 0.085, vLine.x)); } }
+      alb = mix(alb, vec3(0.19, 0.115, 0.058) * tone * (0.24 + e.z + 0.58 * e2.z), soil * fade); ao *= 1.0 - 0.48 * fade * (1.0 - smoothstep(0.0, 0.085, vLine.x)); }
+#endif
+  }
+#endif
+#if TRACK_KIND == 0 || TRACK_KIND == 3 || TRACK_KIND == 4
   if (cl == 5 && vR.x < 0.0 && abs(g.y) < 0.45) {
-    float face = 1.0 - smoothstep(42.0, 125.0, d); vec2 p = vec2(vUv.x * 2.0, vUv.y), dpx = dFdx(p), dpy = dFdy(p);
+    float face = 1.0 - smoothstep(42.0, 125.0, d);
     if (face > 0.0) {
+      vec2 p = vec2(vUv.x * 2.0, vUv.y), px2 = vec2(uvx.x * 2.0, uvx.y), py2 = vec2(uvy.x * 2.0, uvy.y);
       vec3 mould = formwork(vUv, false);
-      float run = textureGrad(uDetail, vec3(p * vec2(1.3, 0.12), 4), dpx * vec2(1.3, 0.12), dpy * vec2(1.3, 0.12)).b;
+      float run = textureGrad(uDetail, vec3(p * vec2(1.3, 0.12), 4), px2 * vec2(1.3, 0.12), py2 * vec2(1.3, 0.12)).b;
       float stain = smoothstep(0.43, 0.72, run) * smoothstep(0.18, 0.48, abs(fract(p.y) - 0.5));
 #ifdef WET
-    if (face > 0.0 && uRain.y > 0.0) {
-      float rivulet = textureGrad(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4), dpx * vec2(5.5, 0.16), dpy * vec2(5.5, 0.16)).g;
-      alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
-    }
+      if (uRain.y > 0.0) {
+        float rivulet = textureGrad(uDetail, vec3(p * vec2(5.5,0.16) + vec2(0.0,uWind.z*0.018),4), px2 * vec2(5.5, 0.16), py2 * vec2(5.5, 0.16)).g;
+        alb *= 1.0 - face*uRain.y*0.38*smoothstep(0.52,0.71,rivulet);
+      }
 #endif
       alb *= 1.0 + face * (0.68 * mould.y - 0.83 * mould.x - 0.40 * mould.z - 0.38 * stain);
       ao *= 1.0 - face * 0.58 * mould.x; } }
+#endif
+#if TRACK_KIND == 0
   if (isFence) { a = wire.x; alb = mix(vec3(0.105, 0.114, 0.12), vec3(0.39), wire.y) * tone; rough = 0.56; f0 = vec3(0.12); }
+#endif
+#if TRACK_KIND == 0 || TRACK_KIND == 3 || TRACK_KIND == 4
   if (cl == 4 && vWorn.w > 0.5) { // kerbs: ribs across, rubber of the tyres, paint that has come off
-    vec3 ex = dFdx(vP), ey = dFdy(vP); float turn = vLine.y * 23.27, px = fwidth(turn), dlx = dFdx(vLine.y), dly = dFdy(vLine.y);
-    if (!(t.g > t.b * 1.35 && t.g > t.r * 0.82 && t.g < 0.23)) { vec3 w = vP + mod(uEye.xyz, 320.0), r1 = cross(ey, g), r2 = cross(g, ex); float rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3)); vec3 way = normalize((r1 * dlx + r2 * dly) * sign(dot(ex, r1)) + 1e-6);
+    float turn = vLine.y * 23.27, px = fwidth(turn), dlx = dFdx(vLine.y), dly = dFdy(vLine.y);
+    if (!(t.g > t.b * 1.35 && t.g > t.r * 0.82 && t.g < 0.23)) { vec3 w = vP + mod(uEye.xyz, 320.0); float rib = 1.0 - smoothstep(0.9, 2.6, px), k = max(vWorn.x, vWorn.y), lod = log2(max(d * d * uSize.w * 60.0 / (abs(vP.y) + 0.3), 1e-3));
       float run = textureLod(uDetail, vec3(vLine * vec2(1.4, 14.0 / 270.0), 4), max(lod, 0.0)).b, rub = smoothstep(0.30, 0.72, run + 0.22 * k - 0.05 * max(abs(vLine.x) - 4.0, 0.0)), chip = smoothstep(0.60, 0.72, textureLod(uDetail, vec3(w.xz * 0.9, 4), lod + 1.0).b * 0.6 + textureLod(uDetail, vec3(w.zx * 3.1, 3), lod + 3.0).z * 0.45);
-      alb = mix(alb, vec3(0.19, 0.185, 0.175), 0.75 * chip); alb *= 1.0 - 0.62 * rub; alb *= 1.0 - 0.22 * rib * (0.5 - 0.5 * sin(turn)); ao *= 1.0 - 0.32 * smoothstep(0.018, 0.065, 1.0 - dot(n, g)); n = normalize(mix(n, g, 0.82) + way * 0.24 * rib * cos(turn)); } }
+      alb = mix(alb, vec3(0.19, 0.185, 0.175), 0.75 * chip); alb *= 1.0 - 0.62 * rub; ao *= 1.0 - 0.32 * smoothstep(0.018, 0.065, 1.0 - dot(n, g));
+      if (rib > 0.0) { vec3 r1 = cross(dpy, g), r2 = cross(g, dpx), way = normalize((r1 * dlx + r2 * dly) * sign(dot(dpx, r1)) + 1e-6); alb *= 1.0 - 0.22 * rib * (0.5 - 0.5 * sin(turn)); n = normalize(mix(n, g, 0.82) + way * 0.24 * rib * cos(turn)); } else n = normalize(mix(n, g, 0.82)); } }
   if (cl == 7 && vR.x > 0.5) { vec3 w = vP + mod(uEye.xyz, 320.0); vec4 e = textureLod(uDetail, vec3((abs(g.x) > abs(g.z) ? w.zy : w.xy) * 0.21, 3), log2(max(d * 0.35, 1.0))); alb = vec3(0.30, 0.295, 0.285) * (0.55 + 0.9 * e.z) * (0.45 + 0.55 * smoothstep(0.0, 0.5, fract(vUv.y * -2.0))); } // steps of a stand: the people on them are drawn by crowd.js
-  Pane W; bool room = PASS < 2 && (flags & 64) != 0 && window(vUv, dFdx(vUv), dFdy(vUv), vP, dFdx(vP), dFdy(vP), g, uSun.xyz, flags, int(vR.x), int(vR.y), vR.z, uHaze.w, W); if (room) { float solid = W.is * (1.0 - W.glass), glass = W.is * W.glass; lit *= 1.0 - W.is; alb = mix(alb, W.alb, W.is) * (1.0 - glass); n = normalize(mix(n, W.n, W.is)); rough = mix(mix(rough, 0.55, W.is), 0.03, glass); f0 = mix(f0, vec3(0.055), glass); ao = mix(ao, 1.0, W.is); } // (see rooms.js)
+#endif
+#if TRACK_KIND == 0
+  Pane W; bool room = PASS < 2 && (flags & 64) != 0 && window(vUv, uvx, uvy, vP, dpx, dpy, g, uSun.xyz, flags, int(vR.x), int(vR.y), vR.z, uHaze.w, W); if (room) { float solid = W.is * (1.0 - W.glass), glass = W.is * W.glass; lit *= 1.0 - W.is; alb = mix(alb, W.alb, W.is) * (1.0 - glass); n = normalize(mix(n, W.n, W.is)); rough = mix(mix(rough, 0.55, W.is), 0.03, glass); f0 = mix(f0, vec3(0.055), glass); ao = mix(ao, 1.0, W.is); } // (see rooms.js)
+#else
+  const bool room = false;
+#endif
+#if TRACK_KIND == 0 || TRACK_KIND == 3 || TRACK_KIND == 4
   float pane = 0.0; if (cl == 10 && !room && abs(g.y) < 0.4) { float L = lum(t.rgb), blue = t.b - t.r; pane = clamp(smoothstep(0.085, 0.03, L) + smoothstep(0.02, 0.10, blue) * smoothstep(0.02, 0.10, L) * smoothstep(0.6, 0.35, L), 0.0, 1.0); if (pane > 0.0) { vec2 w = floor(vUv * 8.0); n = normalize(mix(n, g + 0.012 * vec3(hash12(w) - 0.5, hash12(w + 7.0) - 0.5, hash12(w + 13.0) - 0.5), pane)); rough = mix(rough, 0.05, pane); f0 = mix(f0, vec3(0.10), pane); alb *= 1.0 - 0.6 * pane; } } // windows: dark or blue spots in the pictures of buildings; every pane hangs a little differently
+#endif
+#if TRACK_KIND == 0 || TRACK_KIND == 4
+  if (PASS == 1 && a <= 0.0) { o = vec4(0.0); return; }
+#endif
   float open; vec3 l = uSun.xyz; vec3 c, amb = around(vP + g * 0.1, cl == 6 ? normalize(vec3(n.x, 0.8, n.z)) : n, open);
 #ifdef WET
   film *= 0.25 + 0.75 * smoothstep(0.12, 0.68, open);
@@ -132,13 +199,24 @@ void main() {
   else if (cl == 4) { alb *= 1.0-0.42*film; rough = mix(rough,0.53,film); }
   else if (cl != 6 && !room) { alb *= 1.0 - 0.34 * film; rough *= 1.0 - 0.48 * film; }
 #endif
+#if TRACK_KIND == 0 || TRACK_KIND == 3 || TRACK_KIND == 4
   if (cl == 6) { // leaves: they stand in all directions and let light through. The panels of a forest are its dark inside, behind the trees of wood.js
     if (vR.x > 0.5) alb *= 0.75;
     vec3 r = normalize(vec3(n.x, 0.35, n.z) + vec3(0, 0.4, 0)); float s = vR.x > 0.5 ? 0.15 : sunlight(vP + l * 7.0, vec3(0, 1, 0)), front = clamp(dot(r, l) * 0.6 + 0.4, 0.0, 1.0), back = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 1.2 + 0.25;
     c = alb * (uSunCol.rgb / PI * s * (front * 0.75 + back * B.z * vec3(1.05, 1.1, 0.6)) + amb * 0.8);
-  } else { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = (nl > 0.0 || room) && gl > -0.02 ? sunlight(vP, g) : 0.0; if (room) nl *= mix(1.0, W.lit, W.is); if (cl == 7) nl = nl * 0.5 + 0.35;
+  } else
+#endif
+  { float nl = clamp(dot(n, l), 0.0, 1.0), gl = dot(g, l), s = (nl > 0.0 || room) && gl > -0.02 ? sunlight(vP, g) : 0.0;
+#if TRACK_KIND == 0
+    if (room) nl *= mix(1.0, W.lit, W.is);
+#endif
+    if (cl == 7) nl = nl * 0.5 + 0.35;
     vec3 r = reflect(-v, n); float nv = clamp(dot(n, v), 0.0, 1.0); vec3 share = envBrdf(f0, rough, nv), env = mirrored(r, rough * 6.0) * open * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); float dull = cl == 1 && PASS == 0 ? 0.3 : cl == 4 ? 0.45 : cl == 9 ? 0.3 : cl == 2 ? 0.2 : 1.0; // a dry road hardly shines, not even against the sun; nor does grass
-    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * uSunCol.rgb * s : vec3(0.0)) + env * share * ao) * dull; if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w)); }
+    c = alb * (uSunCol.rgb / PI * nl * s + amb * ao) + ((s > 0.0 ? highlight(n, v, l, rough, f0) * uSunCol.rgb * s : vec3(0.0)) + env * share * ao) * dull;
+#if TRACK_KIND == 0
+    if (room) c += W.is * W.glass * (1.0 - share.g) * W.room * (amb * W.day * 0.8 + uSunCol.rgb / PI * W.sun * s * 0.8 + W.warm * W.lamp * mix(0.35, 0.11, uHaze.w));
+#endif
+  }
   if (uHaze.w > 0.0) c += alb * vTint * baked * uHaze.w * 0.02; if (uLamps.x > 0.5) {
     vec3 lamp = alb * beams(vP, n);
 #ifdef WET
@@ -151,7 +229,8 @@ void main() {
     } else if (cl == 2 || cl == 3 || cl == 4) lamp /= 1.0 + lum(lamp)*uMisc.x*(cl == 4 ? 0.85 : 2.2)*film;
 #endif
     c += lamp;
-  } c += lit; o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); }`;
+  } c += lit; o = vec4(squeeze(hazed(c, vP, d, -v) * uMisc.x), a); }`;
+export const TRACK_FS = trackFs(0), TRACK_ROAD_FS = trackFs(1), TRACK_GRASS_FS = trackFs(2), TRACK_REST_FS = trackFs(3), TRACK_HOLES_FS = trackFs(4);
 // depth only, for the shadow maps. uLight: from the world to the map
 export const EMPTY_FS = HEAD + `void main() {}`;
 export const CAST_SOLID_VS = HF + `layout(location = 0) in vec3 aPos; uniform mat4 uLight; uniform vec3 uFrom; void main() { vec4 q = uLight * vec4(aPos - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;

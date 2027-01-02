@@ -141,7 +141,7 @@ vec3 linFast(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.01252
 void main() { vec3 n; float shown; vec3 p = plant(n, shown); if (shown < 0.02) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vC = vec3(0.0); return; }
   vec3 root = iAt.xyz - uEye.xyz; float d = length(root);
   int part = int(aPart); float py = p.y - root.y, h = clamp(py / (0.45 * iForm.x), 0.0, 1.0); vec3 v = -normalize(p), c = linFast(aColour.rgb); c *= part == 1 || part == 2 ? vec3(0.9 + 0.2 * iForm.z) : mix(vec3(0.78, 0.86, 0.8), vec3(1.25, 1.12, 0.85), iForm.z);
-  vec3 cp = vec3((p.xz + uEye.xz - uVolume.xy) * uVolume.z, (log2(1.0 + max(py, 0.0) / 1.3) * 0.885 + 0.5) / 6.0);
+  vec3 cp = cell(p, py);
   vec4 sky = textureLod(uVolumeMap, cp, 0.0); float open = skyShare(sky, n), s = sunlight(vec3(root.x, p.y, root.z), vec3(0, 1, 0), d), b0 = clamp(dot(-v, uSun.xyz), 0.0, 1.0), back = b0 * b0, nl = dot(n, uSun.xyz), ao = mix(0.35, 1.15, h); if (dot(n, v) < 0.0) nl = mix(nl, -nl, 0.5);
   vec3 light = uSunCol.rgb / PI * s * (clamp(nl, 0.0, 1.0) * 0.8 + 0.18 + back * 0.8 * h * vec3(1.1, 1.15, 0.6)) + ambient(n) * mix(vec3(0.16, 0.14, 0.12), vec3(1.0), open); if (uHaze.w > 0.0) light += textureLod(uLampMap, cp, 0.0).rgb * uHaze.w; if (uLamps.x > 0.5) light += beams(p, v) * 0.8; vC = squeeze(hazed(c * light * ao, p) * uMisc.x); gl_Position = clip(p); }`;
 const FS = F + `in vec3 vC; layout(location = 0) out vec4 o; void main() { o = vec4(vC, 1.0); }`;

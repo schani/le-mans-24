@@ -143,7 +143,7 @@ export function surface(s, defer = false) {
   if (s.weather.dry && !s.water) return;
   const w = s.water ??= new Water(s, defer), { gl } = s;
   if (s.weather.dry) {
-    if (!w.dry.solid) { const d = s.dryPrograms(); w.dry = { solid: d.solid, car: d.car, carHoles: d.carHoles }; }
+    if (!w.dry.solid) { const d = s.dryPrograms(); w.dry = { solid: d.solid, car: d.car, carHoles: d.carHoles }; for (const k of ['solidRoad', 'solidGrass', 'solidRest']) s.p[k] ??= d[k]; }
     for (const entry of w.parts) if (!entry[1]) entry[1] = entry[0].dry();
   }
   Object.assign(s.p, s.weather.dry ? w.dry : w.wet);
