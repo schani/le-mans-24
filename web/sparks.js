@@ -330,7 +330,7 @@ void main() {
   }
 
   if (kind == ${K_FLAME}) {
-    // Comic flame tongue: pointed tip with jagged asymmetric licks animated in ~12 Hz steps, 3 flat ink tones
+    // Comic flame tongue: pointed tip with bold jagged asymmetric licks animated in ~12 Hz steps, 3 flat ink tones
     float y = v.y * 0.5 + 0.5;
     bool airJet = vMeta.w < -0.5;
     float ph = abs(vMeta.w);
@@ -338,22 +338,22 @@ void main() {
     float s1 = hash12(vec2(tick, ph * 13.1));
     float s2 = hash12(vec2(tick + 7.0, ph * 29.3));
     float side = v.x < 0.0 ? 0.0 : 1.0;
-    float hSide = hash12(vec2(tick + side * 19.0, floor(y * 4.5 + s1 * 2.0)));
-    float saw = abs(fract(y * 3.5 + s1 * 0.9 + side * 0.43) * 2.0 - 1.0);
-    float tooth = (saw - 0.34) * (0.28 + 0.22 * hSide) * smoothstep(0.05, 0.22, y) * (1.0 - smoothstep(0.75, 1.0, y));
-    float bend = (s2 - 0.5) * 0.20 * y * y;
+    float hSide = hash12(vec2(tick + side * 19.0, floor(y * 3.8 + s1 * 1.7)));
+    float saw = abs(fract(y * 3.1 + s1 * 0.85 + side * 0.45) * 2.0 - 1.0);
+    float tooth = (saw - 0.30) * (0.36 + 0.26 * hSide) * smoothstep(0.06, 0.22, y) * (1.0 - smoothstep(0.70, 1.0, y));
+    float bend = (s2 - 0.5) * 0.24 * y * y;
     float ax = abs(v.x - bend);
-    float env = 0.72 * (0.34 + 0.66 * smoothstep(0.0, 0.17, y)) * pow(max(0.0, 1.0 - y), airJet ? 0.62 : 0.80);
+    float env = 0.66 * (0.42 + 0.58 * smoothstep(0.0, 0.16, y)) * pow(max(0.0, 1.0 - y), airJet ? 0.68 : 0.90);
     float profile = env + tooth;
     float outer = cut(profile - ax) * cut(y - 0.02);
     if (outer < 0.01) discard;
-    float saw2 = abs(fract(y * 4.2 + s2 * 1.1 + side * 0.29) * 2.0 - 1.0);
-    float tooth2 = (saw2 - 0.44) * 0.16 * smoothstep(0.06, 0.20, y) * (1.0 - y);
-    float midP = max(0.0, (env * 0.78 + tooth * 0.58) - 0.05);
-    float coreP = max(0.0, env * (vCol.w > 1.5 ? 0.56 : 0.44) + tooth2) * cut((vCol.w > 1.5 ? 0.78 : 0.66) + s1 * 0.14 - y);
+    float saw2 = abs(fract(y * 3.7 + s2 * 1.1 + side * 0.31) * 2.0 - 1.0);
+    float tooth2 = (saw2 - 0.42) * 0.20 * smoothstep(0.06, 0.20, y) * (1.0 - y);
+    float midP = max(0.0, (env * 0.78 + tooth * 0.62) - 0.06);
+    float coreP = max(0.0, env * (vCol.w > 1.5 ? 0.56 : 0.44) + tooth2) * cut((vCol.w > 1.5 ? 0.76 : 0.64) + s1 * 0.14 - y);
     float mid = cut(midP - ax) * cut(y - 0.04) * cut(0.92 - y);
     float core = cut(coreP - ax) * cut(y - 0.05);
-    vec3 rimCol = airJet ? mix(vCol.rgb, NIGHT5, 0.35) : mix(inkDark, vCol.rgb * 0.45, 0.24);
+    vec3 rimCol = airJet ? mix(vCol.rgb, NIGHT5, 0.35) : mix(inkDark, vCol.rgb * 0.42, 0.22);
     vec3 col = mix(rimCol, vCol.rgb, mid);
     col = mix(col, CREAM, core);
     float outA = outer * (airJet ? 0.82 : 1.0) * clamp(alpha * 1.25, 0.0, 1.0);
@@ -783,11 +783,11 @@ export class Sparks {
               col[0], col[1], col[2], col[3] * 1.35, 1);
             for (let b = 0; b < burstN; b++) {
               const a = (b / burstN) * Math.PI * 0.95 + this.rnd() * 0.22;
-              const backS = 6.0 + this.rnd() * 8.5;
-              const outS = (3.8 + this.rnd() * 6.8) * outSign * Math.cos(a * 0.45);
-              const upS = 0.9 + Math.sin(a) * 2.4 + this.rnd() * 0.9;
+              const backS = 4.2 + this.rnd() * 6.0;
+              const outS = (3.4 + this.rnd() * 5.8) * outSign * Math.cos(a * 0.45);
+              const upS = 0.85 + Math.sin(a) * 2.1 + this.rnd() * 0.8;
               this.spawn(K_SPARK, wx - ahX * 0.22 + rtX * (sideS * 0.08), wy + 0.05, wz - ahZ * 0.22 + rtZ * (sideS * 0.08),
-                cs.vx * 0.42 - ahX * backS + rtX * outS, cs.vy * 0.42 + upS, cs.vz * 0.42 - ahZ * backS + rtZ * outS,
+                cs.vx * 0.78 - ahX * backS + rtX * outS, cs.vy * 0.78 + upS, cs.vz * 0.78 - ahZ * backS + rtZ * outS,
                 lifes[level] * (0.75 + this.rnd() * 0.50), widths[level] * 1.25 * wMul, (0.024 + level * 0.004) * lMul, wy + 0.02,
                 col[0], col[1], col[2], col[3] * 1.25, 0);
             }
@@ -805,12 +805,12 @@ export class Sparks {
             const w = this.rnd() < 0.62 ? (outSign > 0 ? 3 : 2) : (outSign > 0 ? 2 : 3);
             const wx = w === 2 ? rlX : rrX, wy = w === 2 ? rlY : rrY, wz = w === 2 ? rlZ : rrZ;
             const sideS = w === 3 ? 1 : -1;
-            const backS = 6.0 + this.rnd() * (6.5 + level * 2.4);
-            const outS = (3.0 + this.rnd() * (4.4 + level * 1.8)) * outSign + (this.rnd() - 0.5) * 2.0;
-            const upS = 0.55 + this.rnd() * (1.45 + level * 0.45);
+            const backS = 4.2 + this.rnd() * (5.2 + level * 1.8);
+            const outS = (2.8 + this.rnd() * (4.0 + level * 1.6)) * outSign + (this.rnd() - 0.5) * 1.8;
+            const upS = 0.50 + this.rnd() * (1.35 + level * 0.42);
             const spread = (this.rnd() - 0.5) * 0.18 + sideS * 0.08;
             this.spawn(K_SPARK, wx - ahX * 0.24 + rtX * spread, wy + 0.04, wz - ahZ * 0.24 + rtZ * spread,
-              cs.vx * 0.52 - ahX * backS + rtX * outS, cs.vy * 0.52 + upS, cs.vz * 0.52 - ahZ * backS + rtZ * outS,
+              cs.vx * 0.82 - ahX * backS + rtX * outS, cs.vy * 0.82 + upS, cs.vz * 0.82 - ahZ * backS + rtZ * outS,
               lifes[level] * (0.65 + this.rnd() * 0.65), widths[level] * (0.8 + this.rnd() * 0.4) * wMul, (0.020 + level * 0.004) * lMul, wy + 0.02,
               col[0], col[1], col[2], col[3], 0);
           }
@@ -840,8 +840,8 @@ export class Sparks {
           const exY = oy + jahY * rearX + jrtY * (side * exOff) + jupY * cOffY;
           const exZ = oz + jahZ * rearX + jrtZ * (side * exOff) + jupZ * cOffY;
           const flick = 1.0 + 0.11 * Math.sin(time * 53 + side * 2.1 + i * 7.3) + 0.05 * Math.sin(time * 89 + side * 4.7);
-          const fLen = (1.05 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0) * (this.printed ? 1.12 : 1.0);
-          const fWid = (0.095 + 0.065 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0) * (this.printed ? 1.42 : 1.0);
+          const fLen = (0.64 + 0.66 * str) * ign * flick * (isSlip ? 1.15 : 1.0) * (this.printed ? 1.06 : 1.0);
+          const fWid = (0.105 + 0.070 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0) * (this.printed ? 1.50 : 1.0);
           const ph = (i * 0.37 + (side > 0 ? 0.5 : 0.0)) + 1.0;
           this.put(K_FLAME, exX, exY, exZ, -fahX * fLen, -fahY * fLen, -fahZ * fLen,
             bCol[0], bCol[1], bCol[2], bCol[3], fWid, fLen, clamp(str * 1.15, 0, 1), isSlip ? -ph : ph);
@@ -1069,10 +1069,14 @@ export class Sparks {
       const k = pk[i];
       const x = pX[i], y = pY[i], z = pZ[i];
       if (k === K_SPARK) {
-        // Streak trails behind the spark's head along -velocity
+        // Streak trails behind the spark's head along -velocity, length-clamped so 250 km/h sparks stay crisp needles
         const dtS = pS1[i];
+        const vx = pVX[i], vy = pVY[i], vz = pVZ[i];
+        const vLen = Math.hypot(vx, vy, vz) || 1;
+        const sLen = clamp(vLen * dtS, this.printed ? 0.22 : 0.14, this.printed ? 0.78 : 0.56);
+        const sc = sLen / vLen;
         const a = (1 - t * t) * smooth(0, 0.08, t);
-        this.put(K_SPARK, x, y, z, -pVX[i] * dtS, -pVY[i] * dtS, -pVZ[i] * dtS,
+        this.put(K_SPARK, x, y, z, -vx * sc, -vy * sc, -vz * sc,
           pR[i], pG[i], pB[i], pW[i], pS0[i] * (1 - 0.45 * t), dtS, a, 0);
       } else if (k === K_PUFF) {
         const rad = pS0[i] + (pS1[i] - pS0[i]) * Math.sqrt(t);
