@@ -312,6 +312,6 @@ const drive = (r, raw) => { r.hands.step({ steer: 0, throttle: 0, brake: 0, hand
     return { peak, badF, orders, maxS, maxW, pauseRms: Math.sqrt(pauseRms / Math.max(1, pauseN)), sig: out.join(',') };
   };
   const a = runNoise(), b = runNoise();
-  ok(a.sig === b.sig && a.badF === 0 && a.peak > 0.05 && a.peak < 0.7 && a.pauseRms < 1e-3, 'noise sound', `peak=${a.peak.toFixed(3)} pauseRms=${a.pauseRms.toExponential(1)}`);
+  ok(a.sig === b.sig && a.badF === 0 && a.peak > 0.05 && a.peak < 0.8 && a.pauseRms < 1e-3, 'noise sound', `peak=${a.peak.toFixed(3)} pauseRms=${a.pauseRms.toExponential(1)}`);
   ok(a.orders > 5 && a.orders / 3.0 < 22 && a.maxS > 0.5 && a.maxW > 0.25, 'noise pad', `orders=${a.orders} (${(a.orders / 3).toFixed(1)}/s) strong=${a.maxS.toFixed(2)} weak=${a.maxW.toFixed(2)}`); }
 process.exitCode = bad ? 1 : 0;

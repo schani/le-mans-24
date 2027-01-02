@@ -4,7 +4,7 @@
 const SR = 44100, INV_SR = 1 / SR, TWO_PI = Math.PI * 2, DT = 1 / 120;
 const CARS = 24, MAX_VOICES = 14, NEAR_MAX = 3, NEAR_DIST = 45;
 const V_NONE = 0, V_HOP = 1, V_LAND = 2, V_CHIME = 3, V_PUNCH = 4, V_SLING = 5, V_BOUNCE = 6, V_ROCKET = 7, V_SPUT = 8;
-const CHIME_HZ = [0, 523.25, 659.25, 783.99]; // C5, E5, G5 (level 3 adds a C6 sparkle)
+const CHIME_HZ = [0, 1046.5, 1318.5, 1568]; // C6, E6, G6 (level 3 adds a C7 sparkle): above the roar of the engines, which drowns anything lower
 const ROUGH = [0, 0, 1, 0, 0, 0.9, 1, 1, 1, 0.9]; // enum AIR..DIRT in sim.h
 
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -263,7 +263,7 @@ export class FunSound {
     const pHop = this.prevHop[slot];
     if (hop > 0.015 && pHop <= 0.015) {
       if (this.hopCool[slot] <= 0 && att > 0.03) {
-        this._spawn(V_HOP, isPlayer, 0.145, 0.125 * att, pan, 205, 405, bright);
+        this._spawn(V_HOP, isPlayer, 0.16, 0.44 * att, pan, 330, 760, bright);
         this.hopCool[slot] = 0.12;
       }
       this.peakHop[slot] = hop;
@@ -272,7 +272,7 @@ export class FunSound {
     } else if (pHop > 0.015 && this.peakHop[slot] >= 0.04) {
       if (att > 0.04) {
         const str = clamp(this.peakHop[slot] / 0.13, 0.65, 1.15);
-        this._spawn(V_LAND, isPlayer, 0.105, 0.135 * str * att, pan, 118, 50, bright);
+        this._spawn(V_LAND, isPlayer, 0.12, 0.44 * str * att, pan, 150, 62, bright);
       }
       this.peakHop[slot] = 0;
     }
@@ -283,18 +283,18 @@ export class FunSound {
       if (drift !== 0 && speed > 8) {
         const spdF = clamp((speed - 8) / 30, 0.15, 1);
         const lv = clamp(lvl, 0, 3);
-        const lvGain = lv === 0 ? 0.042 : lv === 1 ? 0.060 : lv === 2 ? 0.078 : 0.096;
+        const lvGain = lv === 0 ? 0.14 : lv === 1 ? 0.18 : lv === 2 ? 0.21 : 0.24;
         this.tDriftGain = lvGain * spdF;
         this.tDriftPan = drift > 0 ? -0.18 : 0.18;
-        const hiHz = 1150 + lv * 380 + Math.min(fun.charge, 2.5) * 70;
-        const loHz = 480 + lv * 150;
-        this.tDriftLp = lpCoeff(Math.min(2450, hiHz));
+        const hiHz = 1900 + lv * 420 + Math.min(fun.charge, 2.5) * 70;
+        const loHz = 900 + lv * 180;
+        this.tDriftLp = lpCoeff(Math.min(3300, hiHz));
         this.tDriftHp = lpCoeff(loHz);
         this.tCrackleProb = (lv === 0 ? 18 : lv === 1 ? 48 : lv === 2 ? 90 : 145) * INV_SR * spdF;
         if (lv > this.prevLevel[slot] && lv >= 1 && lv <= 3) {
-          const g = lv === 1 ? 0.125 : lv === 2 ? 0.140 : 0.155;
+          const g = lv === 1 ? 0.36 : lv === 2 ? 0.32 : 0.28;
           const dur = lv === 3 ? 0.30 : 0.21;
-          this._spawn(V_CHIME, true, dur, g, 0, CHIME_HZ[lv], lv === 3 ? 1046.5 : 0, 1);
+          this._spawn(V_CHIME, true, dur, g, 0, CHIME_HZ[lv], lv === 3 ? 2093 : 0, 1);
         }
         this.prevLevel[slot] = lv;
       } else {
@@ -313,12 +313,12 @@ export class FunSound {
       else if (bOf === 3) sc = 1.00;
       else if (bOf === 5) sc = 0.92;
       else if (bOf === 4) sc = 1.18 * (0.72 + 0.28 * clamp(start, 0, 1));
-      this._spawn(V_PUNCH, isPlayer, 0.20 + 0.06 * sc, 0.155 * sc * att, pan, sc, bOf, bright);
+      this._spawn(V_PUNCH, isPlayer, 0.20 + 0.06 * sc, 0.26 * sc * att, pan, sc, bOf, bright);
       if (isPlayer && bOf === 4) {
-        this._spawn(V_ROCKET, true, 0.30, 0.115 * (0.75 + 0.25 * clamp(start, 0, 1)), 0, 392.0, 523.25, 659.25);
+        this._spawn(V_ROCKET, true, 0.30, 0.24 * (0.75 + 0.25 * clamp(start, 0, 1)), 0, 784, 1046.5, 1318.5);
       }
       if (bOf === 5) {
-        this._spawn(V_SLING, isPlayer, 0.23, 0.135 * att, pan, 587.33, 880.0, bright);
+        this._spawn(V_SLING, isPlayer, 0.23, 0.26 * att, pan, 880, 1480, bright);
       }
       this.boostCool[slot] = 0.10;
     }
@@ -334,8 +334,8 @@ export class FunSound {
         else if (bOf === 4) sc = 1.16 * (0.75 + 0.25 * clamp(start, 0, 1));
         const endFade = boost < 0.24 ? boost / 0.24 : 1;
         const pEff = clamp(push, 0, 1) * endFade;
-        this.tBoostGain = 0.145 * sc * pEff;
-        this.tBoostCut = lpCoeff(480 + (780 + 260 * sc) * pEff);
+        this.tBoostGain = 0.24 * sc * pEff;
+        this.tBoostCut = lpCoeff(700 + (1300 + 500 * sc) * pEff);
       } else {
         this.tBoostGain = 0;
       }
@@ -345,8 +345,8 @@ export class FunSound {
     if (isPlayer) {
       if (tow > 0.02) {
         const w = Math.pow(clamp(tow, 0, 1), 1.35);
-        this.tTowGain = 0.135 * w;
-        this.tTowCut = lpCoeff(260 + 820 * tow);
+        this.tTowGain = 0.24 * w;
+        this.tTowCut = lpCoeff(400 + 1300 * tow);
         this.tTowHz = 280 + 440 * tow;
       } else {
         this.tTowGain = 0;
@@ -368,7 +368,7 @@ export class FunSound {
     // 6. Rubber bounce "boing" (pitch & loudness with strength)
     if (bounce > 0.8 && this.bounceCool[slot] <= 0 && att > 0.03) {
       const s = clamp((bounce - 0.8) / 14.0, 0, 1);
-      const gain = (0.075 + 0.125 * Math.pow(s, 0.72)) * att;
+      const gain = (0.24 + 0.17 * Math.pow(s, 0.72)) * att;
       const dur = 0.175 + 0.09 * s;
       const bPan = isPlayer ? clamp(-fun.bounce_y * 0.55, -0.65, 0.65) : pan;
       this._spawn(V_BOUNCE, isPlayer, dur, gain, bPan, s, bright, 0);
@@ -648,7 +648,7 @@ export class FunSound {
             // Rubber "boing": pitch & loudness scale with strength, cushioned sub thump, no metal crash
             const s = vP0[v], br = vP1[v];
             const atk = t < 0.003 ? t * 333.33 : 1;
-            const fStart = 110 + 35 * s, fPeak = 195 + 165 * s;
+            const fStart = 150 + 60 * s, fPeak = 300 + 260 * s;
             const wob = 1 + (0.08 + 0.08 * s) * Math.sin(TWO_PI * (20 + 10 * s) * t) * Math.exp(-t * 11);
             const f = (fStart + (fPeak - fStart) * (1 - Math.exp(-t * 22))) * wob;
             let ph0 = vPh0[v] + TWO_PI * f * INV_SR;
