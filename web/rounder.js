@@ -21,22 +21,23 @@ const gridStamp = new Int32Array(289), gridX = new Float32Array(289), gridY = ne
 const ownStamp = new Int32Array(289), ownVal = new Int32Array(289);
 let gStamp = 0, partStamp = 0;
 
-// Shared vertex pool across all 3 LOD levels (L1 and L2 reuse L0 vertices instead of duplicating them)
-let vCap = 8192, vBuf = new ArrayBuffer(vCap * WORDS * 4), vF = new Float32Array(vBuf), vU = new Uint32Array(vBuf), vNv = 0;
-let cVert = new Int32Array(1024), cStamp = new Int32Array(1024);
-let rCap = 2048, rKeyLo = new Int32Array(rCap), rKeyHi = new Int32Array(rCap), rSlot = new Int32Array(rCap), rStamp = new Int32Array(rCap);
-let rDataCap = 2048, rData = new Int32Array(rDataCap * 15), rCount = 0;
-const idxOuts = [0, 1, 2].map(() => ({ I: new Int32Array(32768), ni: 0, capI: 32768 }));
+// Shared vertex pool across all 3 LOD levels (L1 and L2 reuse L0 vertices instead of duplicating them);
+// scratch buffers start empty so importing rounder.js on the painter thread allocates nothing until used.
+let vCap = 0, vBuf = new ArrayBuffer(0), vF = new Float32Array(0), vU = new Uint32Array(0), vNv = 0;
+let cVert = new Int32Array(0), cStamp = new Int32Array(0);
+let rCap = 0, rKeyLo = new Int32Array(0), rKeyHi = new Int32Array(0), rSlot = new Int32Array(0), rStamp = new Int32Array(0);
+let rDataCap = 0, rData = new Int32Array(0), rCount = 0;
+const idxOuts = [0, 1, 2].map(() => ({ I: new Int32Array(0), ni: 0, capI: 0 }));
 
 function growV(need) {
-  let c = vCap; while (c < need) c <<= 1;
+  let c = vCap || 8192; while (c < need) c <<= 1;
   const b = new ArrayBuffer(c * WORDS * 4), u = new Uint32Array(b);
-  u.set(vU.subarray(0, vNv * WORDS));
+  if (vNv) u.set(vU.subarray(0, vNv * WORDS));
   vBuf = b; vF = new Float32Array(b); vU = u; vCap = c;
 }
 function growI(o, need) {
-  let c = o.capI; while (c < need) c <<= 1;
-  const a = new Int32Array(c); a.set(o.I.subarray(0, o.ni));
+  let c = o.capI || 32768; while (c < need) c <<= 1;
+  const a = new Int32Array(c); if (o.ni) a.set(o.I.subarray(0, o.ni));
   o.I = a; o.capI = c;
 }
 function ensureRows(needSeen) {
@@ -48,24 +49,41 @@ function ensureRows(needSeen) {
   }
 }
 function growRowData(need) {
-  let c = rDataCap; while (c < need) c <<= 1;
-  const a = new Int32Array(c * 15); a.set(rData.subarray(0, rCount * 15));
+  let c = rDataCap || 2048; while (c < need) c <<= 1;
+  const a = new Int32Array(c * 15); if (rCount) a.set(rData.subarray(0, rCount * 15));
   rData = a; rDataCap = c;
 }
 
-let sAt = new Int32Array(8192), sP = new Float64Array(8192 * 3), sTriE = new Int32Array(8192);
-let wCap = 16384, wKey = new Float64Array(wCap), wVal = new Int32Array(wCap), wStamp = new Int32Array(wCap), wGen = 0;
-let eCap = 16384, eKeyLo = new Int32Array(eCap), eKeyHi = new Int32Array(eCap), eVal = new Int32Array(eCap), eStamp = new Int32Array(eCap), eGen = 0;
-let eMax = 8192, eA = new Int32Array(eMax), eB = new Int32Array(eMax), eN = new Int32Array(eMax), eFlags = new Uint8Array(eMax);
-let eNa = new Float64Array(eMax * 3), eNb = new Float64Array(eMax * 3), eG = new Float64Array(eMax * 3);
-let eHa = new Float64Array(eMax * 3), eHb = new Float64Array(eMax * 3), eFold = new Float64Array(eMax);
-let eFirst = new Int32Array(eMax), eLast = new Int32Array(eMax);
-let eUx = new Float64Array(eMax), eUy = new Float64Array(eMax), eUz = new Float64Array(eMax), eLen = new Float64Array(eMax), eStraight = new Uint8Array(eMax);
-let seenCap = 4096, seenHt = new Int32Array(seenCap), seenStamp = new Int32Array(seenCap), seenGen = 0;
-let seenAt = new Int32Array(2048), seenOff = new Int32Array(2048), seenCol = new Float64Array(2048);
-let rimEdges = new Int32Array(4096), endMark = new Uint8Array(4096), endsArr = new Int32Array(4096), onArr = new Int32Array(128);
-let lineDeg = new Int32Array(4096), lineHead = new Int32Array(4097), lineEdge = new Int32Array(8192);
-let hitBox = new Float64Array(8192 * 6);
+let sAt = new Int32Array(0), sP = new Float64Array(0), sTriE = new Int32Array(0);
+let wCap = 0, wKey = new Float64Array(0), wVal = new Int32Array(0), wStamp = new Int32Array(0), wGen = 0;
+let eCap = 0, eKeyLo = new Int32Array(0), eKeyHi = new Int32Array(0), eVal = new Int32Array(0), eStamp = new Int32Array(0), eGen = 0;
+let eMax = 0, eA = new Int32Array(0), eB = new Int32Array(0), eN = new Int32Array(0), eFlags = new Uint8Array(0);
+let eNa = new Float64Array(0), eNb = new Float64Array(0), eG = new Float64Array(0);
+let eHa = new Float64Array(0), eHb = new Float64Array(0), eFold = new Float64Array(0);
+let eFirst = new Int32Array(0), eLast = new Int32Array(0);
+let eUx = new Float64Array(0), eUy = new Float64Array(0), eUz = new Float64Array(0), eLen = new Float64Array(0), eStraight = new Uint8Array(0);
+let seenCap = 0, seenHt = new Int32Array(0), seenStamp = new Int32Array(0), seenGen = 0;
+let seenAt = new Int32Array(0), seenOff = new Int32Array(0), seenCol = new Float64Array(0);
+let rimEdges = new Int32Array(0), endMark = new Uint8Array(0), endsArr = new Int32Array(0), onArr = new Int32Array(128);
+let lineDeg = new Int32Array(0), lineHead = new Int32Array(0), lineEdge = new Int32Array(0);
+let hitBox = new Float64Array(0);
+
+// Release scratch arrays after a one-off synchronous call on the painter thread.
+export function trim() {
+  vCap = 0; vBuf = new ArrayBuffer(0); vF = new Float32Array(0); vU = new Uint32Array(0); vNv = 0;
+  cVert = new Int32Array(0); cStamp = new Int32Array(0);
+  rCap = 0; rKeyLo = new Int32Array(0); rKeyHi = new Int32Array(0); rSlot = new Int32Array(0); rStamp = new Int32Array(0);
+  rDataCap = 0; rData = new Int32Array(0); rCount = 0;
+  for (const o of idxOuts) { o.I = new Int32Array(0); o.ni = o.capI = 0; }
+  sAt = new Int32Array(0); sP = new Float64Array(0); sTriE = new Int32Array(0);
+  wCap = 0; wKey = new Float64Array(0); wVal = new Int32Array(0); wStamp = new Int32Array(0); wGen = 0;
+  eCap = 0; eKeyLo = new Int32Array(0); eKeyHi = new Int32Array(0); eVal = new Int32Array(0); eStamp = new Int32Array(0); eGen = 0;
+  eMax = 0; eA = eB = eN = eFirst = eLast = new Int32Array(0); eFlags = eStraight = new Uint8Array(0);
+  eNa = eNb = eG = eHa = eHb = eFold = eUx = eUy = eUz = eLen = new Float64Array(0);
+  seenCap = 0; seenHt = seenStamp = seenAt = seenOff = new Int32Array(0); seenCol = new Float64Array(0); seenGen = 0;
+  rimEdges = endsArr = lineDeg = lineHead = lineEdge = new Int32Array(0); endMark = new Uint8Array(0);
+  hitBox = new Float64Array(0);
+}
 
 function ensureEdgeStorage(need) {
   if (need <= eMax) return;
