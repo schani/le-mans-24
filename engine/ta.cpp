@@ -4,16 +4,23 @@
 #include "scene.h"
 extern "C" { void js_ta(u32 p); void js_lists(u32 bits); }
 namespace {
-const u32 BASE = 0x5800000, CORNERS = 1 << 16, INDICES = CORNERS * 3, RECORDS = 6144, VOLUME = 1 << 13, LOG = 8192; // the memory behind the graphics memory is free
+const u32 BASE = HEAP + 0x1a80000, CORNERS = 1 << 16, INDICES = CORNERS * 3, RECORDS = 6144, VOLUME = 1 << 13, LOG = 8192; // in the 8 MB gap between 0xa4 and 0xa5 VRAM
 struct Rec { u32 pcw, isp, tsp, tcw, i0, n, first, count; f32 z; u32 offs, kind, node; }; // i0, n: triangles (in shadow volumes: first, count = triangles of `volume`); z: mean depth of the triangles' corners; offs: the material's colour before lighting, if known (for sprites the offset colour); kind, node: which object drew it (scene.cpp)
 struct Corner { float x, y, z, u, v; u32 base, offs, normal; };
 struct Head { u32 corners, indices, volume, over, n[5]; } head; // n: records in each of the five lists
 Corner *const corner = (Corner *)BASE; u32 *const idx = (u32 *)(BASE + CORNERS * 32); Rec *const rec = (Rec *)(BASE + CORNERS * 32 + INDICES * 4); float *const volume = (float *)(BASE + CORNERS * 32 + INDICES * 4 + 5 * RECORDS * 48);
 struct Write { u32 at, w[8]; }; Write *const writes = (Write *)(BASE + CORNERS * 32 + INDICES * 4 + 5 * RECORDS * 48 + VOLUME * 36); struct { u32 n, full; } log; // what was written to the graphics memory since the last picture; full: more than fits here
-i32 type = -1; Rec *cur; u32 inStrip; double depth; bool faceOffSet, curOff; float face[4] = {1, 1, 1, 1}, faceOff[4]; bool faceSet; u32 part[16], parts, partSide, normal;
+i32 type = -1; Rec *cur; u32 inStrip; double depth; bool faceOffSet, curOff, faceUnit = true, faceOffUnit = true; float face[4] = {1, 1, 1, 1}, faceOff[4]; u32 faceA = 0xff000000u, faceFull = 0xffffffffu, faceOffA = 0, faceOffFull = 0; bool faceSet; u32 part[16], parts, partSide, normal;
 inline u32 c8(double x) { return x > 0 ? x >= 1 ? 255 : (u32)(x * 255 + 0.5) : 0; }
 inline u32 pack(const float *f) { return c8(f[0]) << 24 | c8(f[1]) << 16 | c8(f[2]) << 8 | c8(f[3]); }
-inline u32 packI(const float *c, float i) { double q = i < 0 ? 0 : i > 1 ? 1 : (double)i; return c8(c[0]) << 24 | c8(c[1] * q) << 16 | c8(c[2] * q) << 8 | c8(c[3] * q); }
+inline bool isUnit(const float *c) { return c[1] >= 0 && c[1] < 1 && c[2] >= 0 && c[2] < 1 && c[3] >= 0 && c[3] < 1; }
+inline u32 packI(const float *c, float i, u32 a, u32 full, bool unit) {
+  if (!(i > 0)) return a;
+  if (i >= 1) return full;
+  double q = (double)i;
+  if (unit) return a | (u32)((double)c[1] * q * 255.0 + 0.5) << 16 | (u32)((double)c[2] * q * 255.0 + 0.5) << 8 | (u32)((double)c[3] * q * 255.0 + 0.5);
+  return a | c8((double)c[1] * q) << 16 | c8((double)c[2] * q) << 8 | c8((double)c[3] * q);
+}
 inline float half(u32 w) { return __builtin_bit_cast(float, w); }
 inline bool mod(u32 t) { return t == 1 || t == 3; }
 void mean() { if (cur && cur->n) cur->z = f32((float)(depth / cur->n)); } void close() { mean(); cur = nullptr; }
@@ -32,18 +39,18 @@ void one(const u32 *w, u32 side) { // one complete parameter; side: a corner's n
     if (mod(h >> 24 & 7)) { if (head.volume >= VOLUME) { head.over = 1; return; } __builtin_memcpy(volume + head.volume++ * 9, f + 1, 36); cur->count++; return; }
     if (h >> 29 == 5) { sprite(w, f); return; }
     bool tex = h >> 3 & 1; u32 col = h >> 4 & 3, base, offs = 0; float u = 0, v = 0; if (tex) { if (h & 1) u = half(w[4] & 0xffff0000), v = half(w[4] << 16); else u = f[4], v = f[5]; }
-    if (col == 0) { base = w[6]; if (tex) offs = w[7]; } else if (col == 1) { base = pack(f + (tex ? 8 : 4)); if (tex) offs = pack(f + 12); } else { base = packI(face, f[6]); if (h >> 2 & 1 && curOff) offs = packI(faceOff, f[7]); }
+    if (col == 0) { base = w[6]; if (tex) offs = w[7]; } else if (col == 1) { base = pack(f + (tex ? 8 : 4)); if (tex) offs = pack(f + 12); } else { base = packI(face, f[6], faceA, faceFull, faceUnit); if (h >> 2 & 1 && curOff) offs = packI(faceOff, f[7], faceOffA, faceOffFull, faceOffUnit); }
     normal = side; put(f[1], f[2], f[3], u, v, base, offs); if (pcw & 0x10000000) inStrip = 0; return; }
   if (para == 0) { close(); if (type < 0) type = pcw >> 24 & 7; u32 t = type; type = -1; if (t < 5) { static const u8 done[5] = {7, 8, 9, 10, 21}; js_lists(1u << done[t]); } return; }
   if (para != 4 && para != 5) return;
   close(); if (type < 0) type = pcw >> 24 & 7; if (type > 4) return; u32 &n = head.n[type]; if (n >= RECORDS) { head.over = 1; return; } cur = rec + type * RECORDS + n++; bool m = mod(type), tex = pcw >> 3 & 1, off = pcw >> 2 & 1, vol = pcw >> 6 & 1; u32 col = pcw >> 4 & 3;
   *cur = {(pcw & 0xf8ffffff) | (u32)type << 24, w[1], w[2], w[3], head.indices, 0, m ? head.volume : head.corners, 0, 0.0f, objectColour(side), objectKind(side), objectNode(side)}; inStrip = 0; depth = 0; curOff = false;
-  if (!m && para == 4) { if (col == 2) { __builtin_memcpy(face, f + (size(pcw) == 16 && !vol ? 8 : 4), 16); if (tex && off && !vol) { __builtin_memcpy(faceOff, f + 12, 16); faceOffSet = curOff = true; } } else if (col == 3) curOff = faceOffSet; if (col >= 2) cur->offs = pack(face); }
+  if (!m && para == 4) { if (col == 2) { __builtin_memcpy(face, f + (size(pcw) == 16 && !vol ? 8 : 4), 16); faceA = c8(face[0]) << 24; faceFull = pack(face); faceUnit = isUnit(face); if (tex && off && !vol) { __builtin_memcpy(faceOff, f + 12, 16); faceOffA = c8(faceOff[0]) << 24; faceOffFull = pack(faceOff); faceOffUnit = isUnit(faceOff); faceOffSet = curOff = true; } } else if (col == 3) curOff = faceOffSet; if (col >= 2) cur->offs = faceFull; }
   if (para == 5) { cur->first = w[4]; cur->offs = w[5]; } } // colours of a sprite
 }
 extern "C" { u32 taMirror; // 1: also report every parameter to the host (for verify/lists.mjs)
   Head *taHead() { return &head; } u32 *vramLog() { return &log.n; } u32 taLayout(u32 k) { const u32 t[] = {(u32)corner, (u32)idx, (u32)rec, (u32)volume, (u32)writes, CORNERS, RECORDS, VOLUME, LOG}; return t[k]; }
-  void taDone() { mean(); } void taReset() { head = {}; type = -1; cur = nullptr; inStrip = 0; }
+  void taDone() { mean(); if (!head.corners && sceneSkipped()) { corner[0] = {}; head.corners = 1; } } void taReset() { head = {}; type = -1; cur = nullptr; inStrip = 0; }
   void taFeed(u32 p, u32 words) { const u32 *w = (const u32 *)p, *e = w + words; while (w < e) { u32 n = size(*w), at = (u32)w - HEAP; one(w, at < 0x1000000 ? sideNotes[at >> 5] : 0); w += n; } } }
 void taPiece(const u32 *s) { // 32 bytes from a store queue; long parameters arrive in two pieces
   if (taMirror) js_ta((u32)s); if (!parts) { if (size(s[0]) == 8) { one(s, sideOf(s)); return; } __builtin_memcpy(part, s, 32); partSide = sideOf(s); parts = 1; return; } __builtin_memcpy(part + 8, s, 32); parts = 0; one(part, partSide); }

@@ -29,9 +29,9 @@ extern "C" float sinTable[65536]; static inline float sinTab(u32 i) { return sin
 static inline f32 fsin(i32 a) { return sinTab(a & 0xffff); } static inline f32 fcos(i32 a) { return sinTab((a + 0x4000) & 0xffff); }
 // memory
 // The engine heap is a 16 MB block; engine "addresses" keep the console's numbering (0x8cxxxxxx) so that every structure is byte-identical to the original.
-#define HEAP 0x1000000u
+#define HEAP 0x400000u
 #ifdef CHECKED
-extern "C" void badAccess(u32 a); static inline u32 hp(u32 a) { u32 t = a >> 24; if (__builtin_expect(t >= 0xa0 && t != 0xac, 0)) { if (t >= 0xe0 && t < 0xe4) return HEAP + 0x1000000 + (a & 0x3f); if (t == 0xa4 || t == 0xa5) return HEAP + 0x3000000 + (a & 0x17fffff); if (a - 0xa0800000 < 0x200000) return HEAP + 0x1100000 + (a & 0x1fffff); if (a - 0xa05f0000 < 0x10000) return HEAP + 0x1400000 + (a & 0xffff); if (a - 0xa0700000 < 0x20000) return HEAP + 0x1410000 + (a & 0x1ffff); } if (__builtin_expect(t != 0x8c && t != 0x0c && t != 0xac, 0)) badAccess(a); return HEAP + (a & 0xffffff); }
+extern "C" void badAccess(u32 a); static inline u32 hp(u32 a) { u32 t = a >> 24; if (__builtin_expect(t >= 0xa0 && t != 0xac, 0)) { if (t >= 0xe0 && t < 0xe4) return HEAP + 0x1000000 + (a & 0x3f); if (t == 0xa4 || t == 0xa5) return HEAP + 0x1280000 + (a & 0x17fffff); if (a - 0xa0800000 < 0x200000) return HEAP + 0x1080000 + (a & 0x1fffff); if (a - 0xa05f0000 < 0x10000) return HEAP + 0x1010000 + (a & 0xffff); if (a - 0xa0700000 < 0x20000) return HEAP + 0x1020000 + (a & 0x1ffff); } if (__builtin_expect(t != 0x8c && t != 0x0c && t != 0xac, 0)) badAccess(a); return HEAP + (a & 0xffffff); }
 #else
 static inline u32 hp(u32 a) { return HEAP + (a & 0xffffff); }
 #endif

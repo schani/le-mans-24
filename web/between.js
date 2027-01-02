@@ -6,7 +6,7 @@ import { Engine, HEAP, SRAM } from './engine.js'; import { Hand } from './ta.js'
 const STEP = 1001 / 30; // ms
 // What a copy consists of: the engine's own variables, main memory, sound memory, device registers. (The graphics memory is only written, never read.)
 export const regions = e => e.copied ??= (() => { const x = e.x, first = x.xfPtr(), end = x.__data_end.value, skip = first + 0x50 + 0x240000, s = x.soundSamples.value; // runtime.cpp's variables, then its large constant table, then sound.cpp's variables
-  return [...(skip < s && s - skip < 0x10000 ? [[first, 0x50], [skip, end - skip]] : [[first, end - first]]), [HEAP, 0x10000], [HEAP + 0x1c0000, 0x1000040 - 0x1c0000], [SRAM, 0x200000], [HEAP + 0x1400000, 0x30000]]; })(); // (main memory without the original's program code)
+  return [...(skip < s && s - skip < 0x10000 ? [[first, 0x50], [skip, end - skip]] : [[first, end - first]]), [HEAP, 0x10000], [HEAP + 0x1c0000, 0x1000040 - 0x1c0000], [SRAM, 0x10000], [SRAM + 0x30000, 0x10000], [HEAP + 0x1010000, 0x30000]]; })(); // (main memory without the original's program code; only the sound driver's mailbox/control areas of SRAM, not DSP buffer or sample waveforms)
 const place = (p, a) => (p + 63 & ~63) + (a & 63); // where the part from address `a` goes: aligned like its source, otherwise browsers copy to and from shared memory byte by byte, ten times as slowly
 export const baseSize = e => regions(e).reduce((p, [a, n]) => place(p, a) + n, 0);
 // Tiny inline WebAssembly multi-memory SIMD (i32x4) dirty-page sync: hashes each 4 KB page of engine memory in one 128 B/iter pass and copies only changed pages (~10% of the 16.6 MB).
@@ -121,33 +121,34 @@ export function save(e, to) {
 }
 export class Between {
   constructor(o) { const e = this.e = new Engine({ log: () => {}, disc: { files: new Map(), dirs: new Set(), load: async () => new Uint8Array(0) }, ...o, rumble: () => {}, frame: () => {}, render: () => { this.drawn = true; } }), d = e.device; // nothing it does is heard, felt or read from the disc
-    d.sound = () => {}; d.vblank = () => { d.vblanks++; d.raise(3); }; const w = d.write.bind(d); d.write = (a, v, n) => a - 0xa0700000 < 0x8000 && a >= 0xa0700000 ? true : w(a, v, n); const gd = e.gd.bind(e); e.gd = (op, a, b, c) => op === 5 ? b : gd(op, a, b, c); this._meta = null; }
+    d.sound = () => {}; d.vblank = () => { d.vblanks++; d.raise(3); }; const w = d.write.bind(d); d.write = (a, v, n) => a - 0xa0700000 < 0x8000 && a >= 0xa0700000 ? true : w(a, v, n); const gd = e.gd.bind(e); e.gd = (op, a, b, c) => { if (op !== 3 && op !== 7) this._hDirty = true; return op === 5 ? b : gd(op, a, b, c); }; const cs = e.chains.set.bind(e.chains), cd = e.chains.delete.bind(e.chains); e.chains.set = (k, v) => { this._cDirty = true; return cs(k, v); }; e.chains.delete = k => { this._cDirty = true; return cd(k); }; this._meta = null; this._cDirty = this._hDirty = true; }
   async init() { await this.e.init(); return this; }
   load(from, s) {
     const e = this.e; syncRegions(e, from, true);
-    if (s.regs) this._meta = { regs: s.regs, chains: s.chains, handles: s.handles };
+    const gotMeta = !!s.regs;
+    if (gotMeta) this._meta = { regs: s.regs, chains: s.chains, handles: s.handles };
     const m = this._meta;
     if (m) {
       e.regs.clear(); for (let i = 0; i < m.regs.length; i++) e.regs.set(m.regs[i][0], m.regs[i][1]);
-      e.chains.clear(); for (let i = 0; i < m.chains.length; i++) e.chains.set(m.chains[i][0], m.chains[i][1]);
-      e.handles.clear(); for (let i = 0; i < m.handles.length; i++) { const [k, h] = m.handles[i]; e.handles.set(k, { ...h }); }
+      if (gotMeta || this._cDirty) { e.chains.clear(); for (let i = 0; i < m.chains.length; i++) e.chains.set(m.chains[i][0], m.chains[i][1]); this._cDirty = false; }
+      if (gotMeta || this._hDirty) { e.handles.clear(); for (let i = 0; i < m.handles.length; i++) { const [k, h] = m.handles[i]; e.handles.set(k, { ...h }); } this._hDirty = false; }
     }
     e.cwd = s.cwd; e.packReply = s.packReply;
     const d = e.device; d.handler = s.handler; d.pending = s.pending; d.ticks = s.ticks; d.base = s.base; d.vblanks = s.vblanks; d.renders = s.renders; d.soundAt = s.soundAt; d.soundDone = s.soundDone;
     e.u32[d.ta.l] = e.u32[d.ta.l + 1] = 0;
   }
   // `wide`: how much wider than 4:3. `part` of a step (0 to 1) and the picture after it, in e.device.ta
-  draw(from, state, game, part, gone, early = 1, wide = 1, noStep = false) { const e = this.e, sp = e.x.__stack_pointer, keep = sp.value; this.load(from, state); if (gone?.()) return false; this.drawn = false; e.part = part; e.x.setWide(wide); try { if (!noStep) e.x.stepPart(game, part, early); e.x.callIrq(0x8c01b834, game); for (let n = 0; !this.drawn && n < 6; n++) e.device.wait(); return this.drawn; } finally { sp.value = keep; } }
+  draw(from, state, game, part, gone, early = 1, wide = 1, noStep = false) { const e = this.e, sp = e.x.__stack_pointer, keep = sp.value; this.load(from, state); if (gone?.()) return false; this.drawn = false; e.part = part; e.x.setWide(wide); e.x.setSkipNew?.(this.skipNew ?? 0); try { if (!noStep) e.x.stepPart(game, part, early); e.x.callIrq(0x8c01b834, game); for (let n = 0; !this.drawn && n < 6; n++) e.device.wait(); return this.drawn; } finally { sp.value = keep; } }
 }
 // ---- worker. The page hands it two ports: `jobs` from the game, `pictures` to the painter. A job: seq, which = the buffer that holds the copy, state, game, due = time of the picture before the step (0: no matter), parts of the step to draw
-if (globalThis.WorkerGlobalScope && self.name === 'between') { let b, hand, bases, seqs, simF, simU, inject, slotWords = 0, bad = 0, curOff = 0, curWhich = 0, curSeq = 0; const simView = { f32: null, u32: null, off: 0, nCars: 0 }, doInject = () => { inject(b.e, simF, simU, curOff); }, isGone = () => Atomics.load(seqs, curWhich) !== curSeq, clock = () => performance.timeOrigin + performance.now(), stat = { made: 0, late: 0, stale: 0, ms: 0 }; onmessage = ({ data: { jobs, pictures } }) => { setInterval(() => { postMessage({ cmd: 'helped', ...stat }); stat.made = stat.late = stat.stale = stat.ms = 0; }, 1000);
+if (globalThis.WorkerGlobalScope && self.name === 'between') { let b, hand, bases, seqs, simF, simU, inject, slotWords = 0, bad = 0, curOff = 0, curWhich = 0, curSeq = 0; const simView = { f32: null, u32: null, off: 0, nCars: 0 }, sendInfo = { due: 0, between: 1 }, doInject = () => { inject(b.e, simF, simU, curOff); }, isGone = () => Atomics.load(seqs, curWhich) !== curSeq, clock = () => performance.timeOrigin + performance.now(), stat = { made: 0, late: 0, stale: 0, ms: 0 }; onmessage = ({ data: { jobs, pictures } }) => { setInterval(() => { postMessage({ cmd: 'helped', ...stat }); stat.made = stat.late = stat.stale = stat.ms = 0; }, 1000);
   let q = Promise.resolve();
   const handle = async ({ init, warmup, job }) => { try {
-    if (init) { bases = init.buffers.map(x => { if (x instanceof WebAssembly.Memory) { const u = new Uint8Array(x.buffer); u.mem = x; u.hashAt = init.hashAt; return u; } return new Uint8Array(x); }); seqs = new Int32Array(init.seq); hand = new Hand(pictures, 3, false); b = await new Between({ wasm: init.wasm, sinTable: new Uint32Array(init.sin) }).init(); b.e.midnight = !!init.midnight; if (init.simRing) { const br = await import('./bridge.js'); inject = br.injectSim; slotWords = br.SIM_SLOT_WORDS; simF = new Float32Array(init.simRing); simU = new Uint32Array(init.simRing); simView.f32 = simF; simView.u32 = simU; } jobs.postMessage('ready'); return; }
+    if (init) { bases = init.buffers.map(x => { if (x instanceof WebAssembly.Memory) { const u = new Uint8Array(x.buffer); u.mem = x; u.hashAt = init.hashAt; return u; } return new Uint8Array(x); }); seqs = new Int32Array(init.seq); hand = new Hand(pictures, 3, false); b = await new Between({ wasm: init.wasm, sinTable: new Uint32Array(init.sin) }).init(); b.e.midnight = !!init.midnight; b.skipNew = init.skipNew ?? 0; if (init.simRing) { const br = await import('./bridge.js'); inject = br.injectSim; slotWords = br.SIM_SLOT_WORDS; simF = new Float32Array(init.simRing); simU = new Uint32Array(init.simRing); simView.f32 = simF; simView.u32 = simU; } jobs.postMessage('ready'); return; }
     if (warmup != null) { if (b && bases?.[warmup]) syncRegions(b.e, bases[warmup], true); return; }
     const { seq, which, state, game, due, of, parts, pack, wide, simSlot, noStep } = job; curWhich = which; curSeq = seq; b.e.pack = pack; // `isGone`: the game has moved on and uses the buffer again
-    if (state.regs) b._meta = { regs: state.regs, chains: state.chains, handles: state.handles };
+    if (state.regs) { b._meta = { regs: state.regs, chains: state.chains, handles: state.handles }; b._cDirty = b._hDirty = true; }
     if (simSlot != null && simF) { curOff = simSlot * slotWords; if (noStep) { b.e.step = null; simView.off = curOff; simView.nCars = simU[curOff + 2]; b.e.simView = simView; } else { b.e.simView = null; b.e.step = doInject; } } else { b.e.step = null; b.e.simView = null; }
-    for (const k of parts) { const at = due && due + k / of * STEP, t = clock(); if (isGone()) { stat.stale++; return; } if (at && t > at + 4) { stat.late++; continue; } const ok = b.draw(bases[which], state, game, k / of, isGone, 1, wide, !!noStep); if (ok && hand.send(b.e.device.ta, { due: at, between: 1 })) { stat.made++; stat.ms += clock() - t; } } bad = 0;
+    for (const k of parts) { const at = due && due + k / of * STEP, t = clock(); if (isGone()) { stat.stale++; return; } if (at && t > at + 4) { stat.late++; continue; } const ok = b.draw(bases[which], state, game, k / of, isGone, 1, wide, !!noStep); sendInfo.due = at; if (ok && hand.send(b.e.device.ta, sendInfo)) { stat.made++; stat.ms += clock() - t; } } bad = 0;
   } catch (e) { if (++bad > 20) { postMessage({ cmd: 'error', message: e.message, stack: e.stack }); close(); } } };
   jobs.onmessage = ({ data }) => { q = q.then(() => handle(data)); }; }; }

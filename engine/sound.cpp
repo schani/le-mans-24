@@ -3,7 +3,7 @@
 #include "driver.h"
 #include "../build/arm/tables.h"
 extern "C" void js_log(const char *s, u32 a, u32 b, u32 c); void driverRun();
-static u8 *const RAM = (u8 *)(HEAP + 0x1100000); static const u32 RAMMASK = 0x1fffff; // sound memory
+static u8 *const RAM = (u8 *)(HEAP + 0x1080000); static const u32 RAMMASK = 0x1fffff; // sound memory
 alignas(4) static u8 reg[0x8000]; // registers: 16 bits each, 4 bytes apart
 static inline u32 g(u32 a) { return *(u16 *)(reg + a); } static inline void p(u32 a, u32 v) { *(u16 *)(reg + a) = v; }
 #ifdef LIVE
@@ -15,14 +15,40 @@ static void ramPut(u32 a, u32 v, u32 n) { a &= RAMMASK & ~(n - 1); u32 w = *(u32
 static inline i32 mul(i32 a, i32 b, int s) { return a * b >> s; } static inline i32 mul64(i64 a, i64 b, int s) { return (i32)(a * b >> s); } static inline i32 clamp(i32 x, i32 lo, i32 hi) { return x < lo ? lo : x > hi ? hi : x; }
 
 // ---- effect processor
-static struct { i32 temp[128], mems[32], mixs[16]; u32 base, mask, count; bool stopped, dirty; } fx;
+static struct { i32 temp[128], mems[32], mixs[16]; u32 base, mask, count; bool stopped, dirty, silent, mixsZero; } fx;
 enum { COEF = 0x3000, MADRS = 0x3200, PROG = 0x3400, EFREG = 0x4580, EXTS = 0x45c0 };
-static u32 pack(i32 v) { u32 sign = v >> 23 & 1, t = (v ^ v << 1) & 0xffffff; int e = 0; while (e < 12 && !(t & 0x800000)) t <<= 1, e++; v <<= e < 12 ? e : 11; return (v >> 11 & 0x7ff) | sign << 15 | (u32)e << 11; } // 24 bits to 16-bit floating point
+struct FxStep { u16 i0, i1, i2, i3; };
+struct FxMem { u8 mIdx, isRead, isWrite, flags; }; // flags: bit0=adrl, bit1=nxadr, bit2=table
+static u64 activeMask;
+static u32 fxLastStep, fxMemCount;
+static bool efregZero = true;
+static u32 pack(i32 v) { u32 sign = v >> 23 & 1, t = (v ^ v << 1) & 0xffffff; u32 e = t ? __builtin_clz(t) - 8u : 12u; if (e > 12u) e = 12u; v <<= e < 12u ? e : 11u; return (v >> 11 & 0x7ff) | sign << 15 | e << 11; } // 24 bits to 16-bit floating point
 static i32 unpack(u32 v) { u32 sign = v >> 15 & 1, e = v >> 11 & 15; u32 u = (v & 0x7ff) << 11 | sign << 22; if (e > 11) e = 11; else u ^= 1 << 22; u |= sign << 23; return (i32)(u << 8) >> 8 >> e; }
+static void fxRebuild();
+static FxMem *fxMemBuf();
+static FxStep *fxStepBuf();
 static void effects() {
-  if (fx.dirty) { fx.dirty = false; fx.stopped = true; for (u32 i = 0; i < 512; i++) if (g(PROG + i * 4)) { fx.stopped = false; break; } } if (fx.stopped) return;
+  if (fx.dirty) fxRebuild();
+  if (fx.stopped) return;
+#ifndef LIVE
+  if (fx.silent && fx.mixsZero && !g(EXTS) && !g(EXTS + 4)) {
+    const FxMem *mo = fxMemBuf();
+    bool ok = true;
+    for (u32 k = 0; k < fxMemCount; k++) {
+      u32 a = g(MADRS + mo[k].mIdx * 4);
+      if (mo[k].flags & 2) a++;
+      a = (mo[k].flags & 4) ? (a & 0xffff) : (a + fx.count & fx.mask);
+      a = a * 2 + fx.base & RAMMASK;
+      if (*(u16 *)(RAM + a) != 0x6000) { ok = false; break; }
+    }
+    if (ok) { if (--fx.count == 0) fx.count = fx.mask + 1; return; }
+    fx.silent = false;
+  }
+#endif
   i32 acc = 0, shifted = 0, x = 0, y = 0, b = 0, in = 0, mem[4] = {0, 0, 0, 0}, frc = 0, yreg = 0; u32 adrs = 0;
-  for (u32 s = 0; s < 128; s++) { const u32 i0 = g(PROG + s * 16), i1 = g(PROG + s * 16 + 4), i2 = g(PROG + s * 16 + 8), i3 = g(PROG + s * 16 + 12);
+  const FxStep *st = fxStepBuf();
+  u32 nz = fx.mixsZero ? 0 : 1;
+  for (u32 s = 0; s <= fxLastStep; s++) { const u32 i0 = st[s].i0, i1 = st[s].i1, i2 = st[s].i2, i3 = st[s].i3;
     if (!(i0 | i1 | i2 | i3)) { x = fx.temp[fx.count & 127]; y = frc; acc = (i32)((i64)x * y >> 12) + x; continue; }
     const u32 tra = i0 >> 9 & 127, ira = i1 >> 7 & 63, sh = i2 >> 4 & 3; in = ira < 32 ? fx.mems[ira] : ira < 48 ? fx.mixs[ira - 32] << 4 : ira < 50 ? (i32)g(EXTS + (ira - 48) * 4) << 8 : 0;
     if (i1 & 0x40) fx.mems[i1 >> 1 & 31] = mem[s & 3];
@@ -30,9 +56,21 @@ static void effects() {
     x = i1 & 0x8000 ? in : fx.temp[tra + fx.count & 127]; switch (i1 >> 13 & 3) { case 0: y = frc; break; case 1: y = (i32)(i16)g(COEF + s * 4) >> 3; break; case 2: y = yreg >> 11; break; case 3: y = yreg >> 4 & 0xfff; } if (i2 & 8) yreg = in;
     shifted = sh == 0 || sh == 3 ? acc : acc << 1; if (sh < 2) shifted = clamp(shifted, -0x800000, 0x7fffff);
     acc = (i32)((i64)x * y >> 12) + b; if (i0 & 0x100) fx.temp[(i0 >> 1 & 127) + fx.count & 127] = shifted; if (i2 & 0x40) frc = sh == 3 ? shifted & 0xfff : shifted >> 11;
-    if ((s & 1) && (i2 & 0x6000)) { u32 a = g(MADRS + (i3 >> 9 & 63) * 4); if (i3 & 0x100) a += adrs & 0xfff; if (i3 & 0x80) a++; a = i2 & 0x8000 ? a & 0xffff : a + fx.count & fx.mask; a = a * 2 + fx.base & RAMMASK; if (i2 & 0x2000) mem[s + 2 & 3] = unpack(*(u16 *)(RAM + a)); if (i2 & 0x4000) ramPut(a, pack(shifted), 2); }
-    if (i2 & 0x80) adrs = sh == 3 ? shifted >> 12 : in >> 16; if (i2 & 0x1000) p(EFREG + (i2 >> 8 & 15) * 4, shifted >> 8); }
-  if (--fx.count == 0) fx.count = fx.mask + 1; }
+    if ((s & 1) && (i2 & 0x6000)) { u32 a = g(MADRS + (i3 >> 9 & 63) * 4); if (i3 & 0x100) a += adrs & 0xfff; if (i3 & 0x80) a++; a = i2 & 0x8000 ? a & 0xffff : a + fx.count & fx.mask; a = a * 2 + fx.base & RAMMASK; if (i2 & 0x2000) { u16 rv = *(u16 *)(RAM + a); if (rv != 0x6000) nz = 1; mem[s + 2 & 3] = unpack(rv); } if (i2 & 0x4000) { u32 pv = pack(shifted); if (*(u16 *)(RAM + a) != pv) nz = 1; ramPut(a, pv, 2); } }
+    if (i2 & 0x80) adrs = sh == 3 ? shifted >> 12 : in >> 16;
+    if (i2 & 0x1000) { u16 ev = (u16)(shifted >> 8); p(EFREG + (i2 >> 8 & 15) * 4, ev); if (ev) { efregZero = false; nz = 1; } }
+    nz |= (u32)(in | b | x | acc | shifted); }
+  if (--fx.count == 0) fx.count = fx.mask + 1;
+#ifndef LIVE
+  if (!nz) {
+    u32 z = 0;
+    for (u32 i = 0; i < 128; i++) z |= (u32)fx.temp[i];
+    for (u32 i = 0; i < 32; i++) z |= (u32)fx.mems[i];
+    for (u32 i = 0; i < 16; i++) z |= g(EFREG + i * 4);
+    if (!z) { fx.silent = true; efregZero = true; }
+  }
+#endif
+}
 
 // ---- voices
 enum { ATTACK, DECAY1, DECAY2, RELEASE }; enum { PCM16, PCM8, ADPCM, ADPCM_LONG, NOISE };
@@ -50,7 +88,7 @@ struct Voice {
   void key(bool k) { p(base, (g(base) & ~0x4000u) | (k ? 0x4000 : 0)); }
   void setEnv(u32 s) { envState = s; if (s == RELEASE) key(false); }
   void setCut(u32 s) { cutState = s; if (s == ATTACK) { cut = f(0x2c, 0, 13) << 16; y1 = y2 = rest = 0; } }
-  void stop() { on = false; setEnv(RELEASE); env = 0x3ff << 16; pos = 0; }
+  void stop() { on = false; activeMask &= ~(1ull << (base >> 7)); setEnv(RELEASE); env = 0x3ff << 16; pos = 0; }
   u32 format() const { return f(0, 10, 1) ? NOISE : f(0, 7, 2); } u32 end() const { return format() == ADPCM_LONG ? loopEnd + 3 & ~3u : loopEnd; }
   static i32 adpcm(u32 n, i32 prev, i32 &q) { static const i32 QS[8] = {230, 230, 230, 230, 307, 409, 512, 614}; u32 d = n & 7; i32 v = q * (i32)(d * 2 + 1) >> 3; if (v > 0x7fff) v = 0x7fff; v = n & 8 ? prev - v : prev + v; q = clamp(q * QS[d] >> 8, 127, 24576); return clamp(v, -32768, 32767); }
   void decode(u32 at, bool last) { const u32 fm = format(); if (!last && fm != ADPCM && fm != ADPCM_LONG) return; u32 nx = at + 1; const u32 e = end(); if (nx >= e && e > loopStart) nx = loopStart;
@@ -60,7 +98,7 @@ struct Voice {
       default: { u32 a = RAM[start + (at >> 1) & RAMMASK] >> (at & 1) * 4 & 15, b = RAM[start + (nx >> 1) & RAMMASK] >> (nx & 1) * 4 & 15; i32 qn = quant;
         if (at == loopStart) { if (!inLoop) { inLoop = true; loopQuant = qn; loopPrev = s0; } else if (fm == ADPCM) { qn = loopQuant; s0 = loopPrev; } }
         i32 v = adpcm(a, s0, qn); quant = qn; if (last) { i32 pv = v; if (fm == ADPCM && nx == loopStart && inLoop) { qn = loopQuant; pv = loopPrev; } s1 = adpcm(b, pv, qn); } else s1 = 0; s0 = v; } } }
-  void keyOn() { if (envState != RELEASE) return; on = true; setEnv(ATTACK); env = 0x280 << 16; setCut(ATTACK); pos = frac = 0; looped = false; quant = 127; loopQuant = loopPrev = 0; inLoop = false; s0 = 0; decode(0, true); }
+  void keyOn() { if (envState != RELEASE) return; on = true; activeMask |= 1ull << (base >> 7); setEnv(ATTACK); env = 0x280 << 16; setCut(ATTACK); pos = frac = 0; looped = false; quant = 127; loopQuant = loopPrev = 0; inLoop = false; s0 = 0; decode(0, true); }
   void keyOff() { if (envState == RELEASE) return; setEnv(RELEASE); setCut(RELEASE); }
   // ---- derived values, renewed when registers change
   u32 effective(u32 rate) const { u32 e = rate * 2, k = f(0x14, 10, 4); if (k < 15) { e += f(0x18, 9, 1); i32 x = (i32)(k + (f(0x18, 11, 4) ^ 8) - 8) * 2; if (x > 0) e += x; } return e < 63 ? e : 63; }
@@ -88,7 +126,7 @@ struct Voice {
     const i64 acc = (i64)((u64)0 - a0 * (u64)(i64)s + (u64)(b1 * y1) - (u64)(b2 * y2) - (u64)(i64)rest); s = (i32)(acc >> 30); rest = (i32)(((i64)s << 30) - acc); y2 = y1; s = clamp(s, -524288, 524287); y1 = s; return s; }
   void sample(i32 &left, i32 &right) { if (!on) return; i32 s = (mul(s0, 1024 - (i32)frac, 10) + mul(s1, frac, 10)) << 4; if (filter) s = lowPass(s);
     u32 o = 0; if (!f(0x28, 6, 1)) { o = tremolo + (env >> 16 >> 2); if (o > 255) o = 255; } const u32 mx = 255 - o; const i32 *t = LEVEL + o; auto at = [&](u32 a) { return t[a < mx ? a : mx]; };
-    if (!quiet) { left += mul64(s, at(attL), 19); right += mul64(s, at(attR), 19); fx.mixs[fxSlot] += mul64(s, at(attFx), 15); } stepEnv(); if (on) { stepCut(); stepWave(); stepLfo(); } }
+    if (!quiet) { left += mul64(s, at(attL), 19); right += mul64(s, at(attR), 19); i32 fv = mul64(s, at(attFx), 15); if (fv) { fx.mixs[fxSlot] += fv; fx.mixsZero = false; fx.silent = false; } } stepEnv(); if (on) { stepCut(); stepWave(); stepLfo(); } }
 };
 static Voice voice[64];
 void Voice::written(u32 r, u32 n) { switch (r) { // registers n bytes at r have changed
@@ -121,8 +159,8 @@ static u32 regRead(u32 a, u32 n) {
 static i32 extra; // clock cycles granted to the driver when it interrupts the host
 static void regWrite(u32 a, u32 v, u32 n) {
   if (a < 0x2000) { store(a, v, n); voice[a >> 7].written(a & 127, n); return; } if (a < 0x2800) { store(a, v, n); return; }
-  if (a < 0x2818) { store(a, v, n); if ((a & ~1u) == 0x2804) { fx.mask = (8192 << (g(0x2804) >> 13 & 3)) - 1; fx.base = (g(0x2804) & 0xfff) * 2048 & RAMMASK; fx.dirty = true; } return; }
-  if (a >= 0x3000) { if (a & 2) return; if (a >= 0x4000 && a < 0x4580) { u32 i = a - 0x4000 >> 3; if (a < 0x4500) part24(a < 0x4400 ? fx.temp[i] : fx.mems[i - 128], a, v, n, 8); else part24(fx.mixs[i - 160], a, v, n, 4); return; } store(a, v, n); if (a >= PROG && a < 0x3c00) fx.dirty = true; return; }
+  if (a < 0x2818) { store(a, v, n); if ((a & ~1u) == 0x2804) { fx.mask = (8192 << (g(0x2804) >> 13 & 3)) - 1; fx.base = (g(0x2804) & 0xfff) * 2048 & RAMMASK; fx.dirty = true; fx.silent = false; } return; }
+  if (a >= 0x3000) { if (a & 2) return; if (a >= 0x4000 && a < 0x4580) { fx.silent = false; u32 i = a - 0x4000 >> 3; if (a < 0x4500) part24(a < 0x4400 ? fx.temp[i] : fx.mems[i - 128], a, v, n, 8); else { fx.mixsZero = false; part24(fx.mixs[i - 160], a, v, n, 4); } return; } store(a, v, n); if (a >= PROG && a < 0x3c00) { fx.dirty = true; fx.silent = false; } else if (a >= EFREG && a < EFREG + 64) { fx.silent = false; efregZero = false; } return; }
   switch (a) { case SCIEB: p(a, v & 0x7ff); armLines(); return; case SCIPD: if (v & 32) p(a, g(a) | 32), armLines(); return; case 0x28a4: p(SCIPD, g(SCIPD) & ~v); armLines(); return;
     case MCIEB: p(a, v & 0x7ff); if (hostLines()) extra = 1; return; case MCIPD: if (v & 32) { p(a, g(a) | 32); if (hostLines()) extra = 1; } return; case 0x28bc: p(MCIPD, g(MCIPD) & ~v); hostLines(); return;
     case 0x2890: case 0x2894: case 0x2898: { store(a, v, n); auto &t = timer[a - 0x2890 >> 2]; u32 s = 1 << (g(a) >> 8 & 7); if (s != t.step) t.step = s, t.left = s; return; } case 0x288c: store(a, v, n); copyInside(); return; default: store(a, v, n); } }
@@ -149,16 +187,40 @@ static const u32 IDLE = 0xeafffffe; static void powerOn() { request = latched = 
 static bool idle; static void start() { powerOn(); idle = *(u32 *)RAM == IDLE; } // the console's boot program leaves an endless loop in place of a driver
 
 // ---- interface to the host
-static i16 *const OUT = (i16 *)(HEAP + 0x1440000); enum { OUTN = 32768 }; // ring buffer of stereo samples
+static i16 *const OUT = (i16 *)(HEAP + 0x1040000); enum { OUTN = 32768 }; // ring buffer of stereo samples
 extern "C" { u32 soundPc() { return pc; } i32 soundClocks() { return clocks; } u32 soundSamples; u32 soundOut() { return (u32)OUT; } u32 soundIrq() { return hostIrq; } u32 soundRegs() { return (u32)reg; }
   u32 soundQuiet() { for (Voice &v : voice) v.upQuiet(); return (u32)quietAt; } } // where to write the list above; call it again afterwards
-extern "C" void soundReset() { __builtin_memset(reg, 0, sizeof reg); __builtin_memset(voice, 0, sizeof voice); __builtin_memset(&fx, 0, sizeof fx); fx.mask = 0x7fff; fx.count = 1; fx.dirty = true; hostIrq = running = false; armReset = 0; clocks = 0; for (auto &t : timer) t = {1, 1};
+extern "C" void soundReset() { __builtin_memset(reg, 0, sizeof reg); __builtin_memset(voice, 0, sizeof voice); __builtin_memset(&fx, 0, sizeof fx); fx.mask = 0x7fff; fx.count = 1; fx.dirty = true; fx.mixsZero = true; activeMask = 0; efregZero = true; hostIrq = running = false; armReset = 0; clocks = 0; for (auto &t : timer) t = {1, 1};
   for (u32 i = 0; i < 64; i++) voice[i].base = i * 128; for (Voice &v : voice) { for (u32 a = 0; a < 0x80; a += 2) v.written(a, 2); v.stop(); } *(u32 *)RAM = IDLE; start(); running = true; p(SCIEB, 0x48); p(0x28a8, 0x18); p(0x28ac, 0x50); p(0x28b0, 8); soundSamples = 0; }
 extern "C" u32 soundRead(u32 a, u32 n) { a &= 0x7fff; if (a == 0x2c00) return n == 1 ? armReset & 255 : armReset; if (a == 0x2c01) return armReset >> 8; return regRead(a, n == 1 ? 1 : 2); }
 extern "C" void soundWrite(u32 a, u32 v, u32 n) { a &= 0x7fff; if (a == 0x2c00) { armReset = n == 1 ? (armReset & 0xff00) | (v & 1) : v & 0xff01; bool on = !(armReset & 1); if (on && !running) start(); running = on; return; } if (a == 0x2c01) { armReset = (armReset & 255) | (v & 255) << 8; return; } regWrite(a, n == 1 ? v & 255 : v & 0xffff, n == 1 ? 1 : 2); }
 extern "C" void soundRun(u32 n) { while (n--) {
-    if (running) { clocks -= 512; if (idle) while (clocks < 0) clocks += 9; else if (clocks < 0) driverRun(); } ticks(); p(SCIPD, g(SCIPD) | 1024); p(MCIPD, g(MCIPD) | 1024);
-    i32 l = 0, rr = 0; for (i32 &m : fx.mixs) m = 0; for (Voice &v : voice) v.sample(l, rr); p(EXTS, 0); p(EXTS + 4, 0); effects();
-    for (u32 i = 0; i < 16; i++) { u32 w = g(0x2000 + i * 4), pan = w & 31; i32 s = mul((i16)g(EFREG + i * 4), VOLUME[w >> 8 & 15], 15), o = mul(s, VOLUME[15 - (pan & 15)], 15); if (pan & 16) l += s, rr += o; else l += o, rr += s; }
-    if (g(0x2800) >> 15) l = rr = l + rr >> 1; const i32 m = VOLUME[g(0x2800) & 15]; l = mul64(l, m, 15); rr = mul64(rr, m, 15); if (g(0x2800) >> 8 & 1) l >>= 2, rr >>= 2;
-    i16 *o = OUT + (soundSamples++ % OUTN) * 2; o[0] = clamp(l, -32768, 32767); o[1] = clamp(rr, -32768, 32767); armLines(); hostLines(); } }
+    if (running) { clocks -= 512; if (idle) { if (clocks < 0) clocks += ((-clocks + 8) / 9) * 9; } else if (clocks < 0) driverRun(); } ticks(); p(SCIPD, g(SCIPD) | 1024); p(MCIPD, g(MCIPD) | 1024);
+    i32 l = 0, rr = 0;
+    if (!fx.mixsZero) { __builtin_memset(fx.mixs, 0, sizeof fx.mixs); fx.mixsZero = true; }
+    for (u64 am = activeMask; am; am &= am - 1) voice[__builtin_ctzll(am)].sample(l, rr);
+    p(EXTS, 0); p(EXTS + 4, 0); effects();
+    if (!efregZero) { for (u32 i = 0; i < 16; i++) { u32 w = g(0x2000 + i * 4), pan = w & 31; i32 s = mul((i16)g(EFREG + i * 4), VOLUME[w >> 8 & 15], 15), o = mul(s, VOLUME[15 - (pan & 15)], 15); if (pan & 16) l += s, rr += o; else l += o, rr += s; } }
+    i16 *o = OUT + (soundSamples++ % OUTN) * 2;
+    if (l | rr) {
+      if (g(0x2800) >> 15) l = rr = l + rr >> 1; const i32 m = VOLUME[g(0x2800) & 15]; l = mul64(l, m, 15); rr = mul64(rr, m, 15); if (g(0x2800) >> 8 & 1) l >>= 2, rr >>= 2;
+      o[0] = clamp(l, -32768, 32767); o[1] = clamp(rr, -32768, 32767);
+    } else { o[0] = 0; o[1] = 0; }
+    armLines(); hostLines(); } }
+static FxStep fxSteps[128];
+static FxMem fxMems[64];
+static FxStep *fxStepBuf() { return fxSteps; }
+static FxMem *fxMemBuf() { return fxMems; }
+static void fxRebuild() {
+  fx.dirty = false; fx.stopped = true; fx.silent = false; fxLastStep = 0; fxMemCount = 0;
+  for (u32 s = 0; s < 128; s++) {
+    u16 i0 = g(PROG + s * 16), i1 = g(PROG + s * 16 + 4), i2 = g(PROG + s * 16 + 8), i3 = g(PROG + s * 16 + 12);
+    fxSteps[s] = {i0, i1, i2, i3};
+    if (i0 | i1 | i2 | i3) {
+      fx.stopped = false; fxLastStep = s;
+      if ((s & 1) && (i2 & 0x6000)) {
+        fxMems[fxMemCount++] = {(u8)(i3 >> 9 & 63), (u8)((i2 & 0x2000) != 0), (u8)((i2 & 0x4000) != 0), (u8)((i3 >> 8 & 1) | (i3 >> 6 & 2) | (i2 >> 13 & 4))};
+      }
+    }
+  }
+}
