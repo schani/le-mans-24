@@ -515,7 +515,8 @@ export class Wood {
       }
       out.buffer.transfer?.(0); tmp.buffer.transfer?.(0);
     } else { gl.bindTexture(T, this.sides); gl.generateMipmap(T); }
-    gl.bindTexture(T, this.faces); gl.generateMipmap(T); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x); }
+    gl.bindTexture(T, this.faces); gl.generateMipmap(T); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x);
+    if (this.squares) for (let i = 0; i < this.squares.length; i++) { const sq = this.squares[i], sf = sq.f, sform = sq.form; for (let ti = 0, to = 0; ti < sq.n; ti++, to += 12) { const f = this.forms[sform[ti]]; sf[to + 10] = sf[to + 5] * f.rw; sf[to + 11] = f.layer + sf[to + 6] * 0.99; } } }
   idle() { const { gl } = this.s; if (!this.sides) return; gl.deleteTexture(this.sides); gl.deleteTexture(this.faces); this.sides = this.faces = this.bakedKey = null; }
   ensure() { if (!this.sides && this.usedForms?.length) this.portraits(this.usedForms); }
   // where trees stand: read from the panels. pictures: for every element what its picture shows (see PICTURES), or null
@@ -539,83 +540,211 @@ export class Wood {
     // trees made of several panels: those with the bark (left part of the picture) say where they stand
     { const stems = []; for (const { kinds, T3 } of parts) { const u = T3.map(v => v[3] - Math.floor(Math.min(...T3.map(q => q[3])))); if (Math.max(...u) > 0.3) continue; const y = Math.min(...T3.map(v => v[1])), x = T3.reduce((s, v) => s + v[0], 0) / 3, z = T3.reduce((s, v) => s + v[2], 0) / 3, o = stems.find(o => Math.hypot(o.x - x, o.z - z) < 1.6); if (o) { if (y < o.y) { o.y = y; o.x = x; o.z = z; } } else stems.push({ kinds, x, y, z, h: 0, w: [] }); }
       for (const { T3 } of parts) for (const v of T3) { let best = null, d = 11; for (const o of stems) { const q = Math.hypot(o.x - v[0], o.z - v[2]); if (q < d) { d = q; best = o; } } if (best) { best.h = Math.max(best.h, v[1] - best.y); best.w.push(d); } } for (const o of stems) if (o.h > 2) { o.w.sort((a, b) => a - b); tree(o.kinds[0][0], o.x, o.y - 0.1, o.z, o.h, clamp(o.w[Math.floor(o.w.length * 0.9)] ?? 2, o.h * 0.22, o.h * 0.55), true); } }
-    // in squares, for quick selection (packed into flat typed arrays per square for fast culling)
-    const SQ = 48, squares = new Map(); for (const t of out) { const k = Math.floor(t.at[0] / SQ) + ',' + Math.floor(t.at[2] / SQ); if (!squares.has(k)) squares.set(k, []); squares.get(k).push(t); }
+    // in squares, and coarse 192 m blocks of squares, for fast hierarchical culling (stride 12 floats/tree)
+    const SQ = 48, BK = 192, squares = new Map(), blocks = new Map();
+    for (const t of out) { const k = Math.floor(t.at[0] / SQ) + ',' + Math.floor(t.at[2] / SQ); if (!squares.has(k)) squares.set(k, []); squares.get(k).push(t); }
+    let maxSqR = 0;
     this.squares = [...squares.values()].map(list => {
-      const lo = [0, 1, 2].map(j => Math.min(...list.map(t => t.at[j]))), hi = [0, 1, 2].map(j => Math.max(...list.map(t => t.at[j] + (j === 1 ? t.is[0] : 0)))), m = lo.map((x, j) => (x + hi[j]) / 2);
-      const n = list.length, f = new Float32Array(n * 10), form = new Uint8Array(n), side = new Int32Array(n), away = new Uint8Array(n);
+      let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+      const n = list.length, f = new Float32Array(n * 12), form = new Uint8Array(n), side = new Int32Array(n), away = new Uint8Array(n);
       for (let i = 0; i < n; i++) {
-        const t = list[i], o = i * 10, h = t.is[0], w = t.is[1];
-        f[o] = t.at[0]; f[o + 1] = t.at[1]; f[o + 2] = t.at[2]; f[o + 3] = t.at[3];
+        const t = list[i], o = i * 12, x = t.at[0], y = t.at[1], z = t.at[2], h = t.is[0], w = t.is[1];
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y + h > y1) y1 = y + h; if (z < z0) z0 = z; if (z > z1) z1 = z;
+        f[o] = x; f[o + 1] = y; f[o + 2] = z; f[o + 3] = t.at[3];
         f[o + 4] = h; f[o + 5] = w; f[o + 6] = t.is[2]; f[o + 7] = t.is[3];
-        f[o + 8] = t.at[1] + h * 0.5; f[o + 9] = h * 0.5 + w;
+        f[o + 8] = y + h * 0.5; f[o + 9] = h * 0.5 + w;
         form[i] = t.form;
       }
-      return { n, f, form, side, away, mx: m[0], my: m[1], mz: m[2], r: Math.hypot(...hi.map((x, j) => x - lo[j])) / 2 + 5, d: 0 };
-    }); this.trees = out; this.treeCount = out.length; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
+      const r = Math.hypot(x1 - x0, y1 - y0, z1 - z0) * 0.5 + 5;
+      if (r > maxSqR) maxSqR = r;
+      const sq = { n, f, form, side, away, mx: (x0 + x1) * 0.5, my: (y0 + y1) * 0.5, mz: (z0 + z1) * 0.5, r, d: 0, full0: false, x0, y0, z0, x1, y1, z1 };
+      const bk = Math.floor(sq.mx / BK) + ',' + Math.floor(sq.mz / BK);
+      if (!blocks.has(bk)) blocks.set(bk, []);
+      blocks.get(bk).push(sq);
+      return sq;
+    });
+    this._maxSqR = maxSqR;
+    this.blocks = [...blocks.values()].map(list => {
+      let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+      for (const q of list) { if (q.x0 < x0) x0 = q.x0; if (q.x1 > x1) x1 = q.x1; if (q.y0 < y0) y0 = q.y0; if (q.y1 > y1) y1 = q.y1; if (q.z0 < z0) z0 = q.z0; if (q.z1 > z1) z1 = q.z1; }
+      const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5, mz = (z0 + z1) * 0.5;
+      let r = 0; for (const q of list) { const qr = Math.hypot(q.mx - mx, q.my - my, q.mz - mz) + q.r; if (qr > r) r = qr; }
+      return { mx, my, mz, r, list };
+    });
+    this._vKey = null; this.trees = out; this.treeCount = out.length; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
   // draws the trees that `inside` accepts. share, size: fewer but larger twigs, for shadows. far: metres. how: 0 twigs close by and pictures from afar, 1 twigs only, 2 pictures only. toward: where the panels look, else at the viewer
   draw(p, eye, inside, { share = 1, size = 1, far = 1e9, how = 0, toward = null, light = null } = {}) {
     const { gl } = this.s, nTrees = this.treeCount; if (!nTrees) return;
     if (!this.sides) this.ensure();
     const G = this.groups, near = this._near, active = this.active, ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k;
     let F = this.farData; if (!F || F.length < nTrees * 8) F = this.farData = new Float32Array(nTrees * 8);
-    near.length = 0; active.length = 0; let all = 0, away = 0;
+    active.length = 0; let all = 0, away = 0;
     const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
-    const squares = this.squares;
-    for (let i = 0, L = squares.length; i < L; i++) {
-      const q = squares[i], mx = q.mx, my = q.my, mz = q.mz, qr = q.r;
-      const d = Math.sqrt((mx - ex) * (mx - ex) + (my - ey) * (my - ey) + (mz - ez) * (mz - ez));
-      if (d - qr > far) continue;
-      if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
-      else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
-      else if (!inside(mx, my, mz, qr)) continue;
-      q.d = d; near.push(q);
+    const blocks = this.blocks;
+    // reuse sorted view-frustum square list between depthOnly and main pass (exact same frame) or while camera barely moves
+    let reuse = false;
+    if (mode === 1) {
+      const k = this._vKey;
+      if (k && (ex - k[0]) * (ex - k[0]) + (ey - k[1]) * (ey - k[1]) + (ez - k[2]) * (ez - k[2]) < 1e-4 &&
+          Math.abs(fx - k[3]) + Math.abs(fy - k[4]) + Math.abs(fz - k[5]) < 1e-4 &&
+          Math.abs(rx - k[6]) + Math.abs(ry - k[7]) + Math.abs(rz - k[8]) < 1e-4 &&
+          k[9] === fd && k[10] === tx && k[11] === ty) reuse = true;
+      else {
+        const nk = k ?? (this._vKey = new Float64Array(12));
+        nk[0] = ex; nk[1] = ey; nk[2] = ez; nk[3] = fx; nk[4] = fy; nk[5] = fz; nk[6] = rx; nk[7] = ry; nk[8] = rz; nk[9] = fd; nk[10] = tx; nk[11] = ty;
+      }
+    } else this._vKey = null;
+    if (!reuse) {
+      near.length = 0;
+      const cullFar = mode === 1 ? 1e9 : far;
+      for (let bi = 0, bl = blocks.length; bi < bl; bi++) {
+        const bk = blocks[bi], bmx = bk.mx, bmy = bk.my, bmz = bk.mz, br = bk.r;
+        const bdx = bmx - ex, bdy = bmy - ey, bdz = bmz - ez;
+        if (cullFar < 1e8 && bdx * bdx + bdy * bdy + bdz * bdz > (cullFar + br) * (cullFar + br)) continue;
+        let bFull = false;
+        if (mode === 1) {
+          const px = bmx - ox, py = bmy - oy, pz = bmz - oz, a = fx * px + fy * py + fz * pz;
+          if (a < -br || a > fd + br) continue;
+          const vx = rx * px + ry * py + rz * pz, avx = vx < 0 ? -vx : vx, rxs = br * sx;
+          if (avx - a * tx > rxs) continue;
+          const vy = ux * px + uy * py + uz * pz, avy = vy < 0 ? -vy : vy, rys = br * sy;
+          if (avy - a * ty > rys) continue;
+          if (a >= br && a <= fd - br && avx - a * tx <= -rxs && avy - a * ty <= -rys) bFull = true;
+        } else if (mode === 2) {
+          const da = bmx * sx0 + bmy * sx1 + bmz * sx2 - sa, ada = da < 0 ? -da : da;
+          if (ada >= sr + br) continue;
+          const db = bmx * sy0 + bmy * sy1 + bmz * sy2 - sb, adb = db < 0 ? -db : db;
+          if (adb >= sr + br) continue;
+          const dz = bmx * sz0 + bmy * sz1 + bmz * sz2;
+          if (dz <= sdr - br) continue;
+          if (ada <= sr - br && adb <= sr - br && dz >= sdr + br) bFull = true;
+        } else if (!inside(bmx, bmy, bmz, br)) continue;
+        const list = bk.list;
+        for (let i = 0, L = list.length; i < L; i++) {
+          const q = list[i], mx = q.mx, my = q.my, mz = q.mz, qr = q.r;
+          const d = Math.sqrt((mx - ex) * (mx - ex) + (my - ey) * (my - ey) + (mz - ez) * (mz - ez));
+          if (d - qr > cullFar) continue;
+          let full0 = bFull;
+          if (!bFull) {
+            if (mode === 1) {
+              const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz;
+              if (a < -qr || a > fd + qr) continue;
+              const vx = rx * px + ry * py + rz * pz, avx = vx < 0 ? -vx : vx, rxs = qr * sx;
+              if (avx - a * tx > rxs) continue;
+              const vy = ux * px + uy * py + uz * pz, avy = vy < 0 ? -vy : vy, rys = qr * sy;
+              if (avy - a * ty > rys) continue;
+              if (a >= qr && a <= fd - qr && avx - a * tx <= -rxs && avy - a * ty <= -rys) full0 = true;
+            } else if (mode === 2) {
+              const da = mx * sx0 + my * sx1 + mz * sx2 - sa, ada = da < 0 ? -da : da;
+              if (ada >= sr + qr) continue;
+              const db = mx * sy0 + my * sy1 + mz * sy2 - sb, adb = db < 0 ? -db : db;
+              if (adb >= sr + qr) continue;
+              const dz = mx * sz0 + my * sz1 + mz * sz2;
+              if (dz <= sdr - qr) continue;
+              if (ada <= sr - qr && adb <= sr - qr && dz >= sdr + qr) full0 = true;
+            } else if (!inside(mx, my, mz, qr)) continue;
+          }
+          q.d = d; q.full0 = full0; near.push(q);
+        }
+      }
+      // in-place insertion sort of near by d ascending (zero comparator allocation)
+      for (let i = 1, L = near.length; i < L; i++) { const cur = near[i], cd = cur.d; let j = i - 1; while (j >= 0 && near[j].d > cd) { near[j + 1] = near[j]; j--; } near[j + 1] = cur; }
     }
-    near.sort((a, b) => a.d - b.d);
-    const far2 = far * far, style = this.s.style, under0 = this.under[0], swap0 = SWAP[0], swap1 = SWAP[1], forms = this.forms, K_SIDE = 2 * Math.PI / SIDES, invK = 1 / K_SIDE;
-    for (let si = 0, sl = near.length; si < sl; si++) {
-      const sq = near[si], sf = sq.f, sform = sq.form, sside = sq.side, saway = sq.away, tl = sq.n;
-      for (let ti = 0, to = 0; ti < tl; ti++, to += 10) {
-        const x = sf[to], y = sf[to + 1], z = sf[to + 2];
-        const dx = x - ex, dy = y - ey, dz = z - ez, d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > far2) continue;
-        const cy = sf[to + 8], rad = sf[to + 9];
-        if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -rad || a > fd + rad) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > rad * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > rad * sy) continue; }
-        else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + rad) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + rad) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - rad) continue; }
-        else if (!inside(x, cy, z, rad)) continue;
-        const fi = sform[ti], f = forms[fi], h = sf[to + 4], w = sf[to + 5];
-        if (how === 2) {
-          const o = away++ * 8;
-          F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = sf[to + 3]; F[o + 4] = h; F[o + 5] = w * f.rw; F[o + 6] = f.layer + sf[to + 6] * 0.99; F[o + 7] = sf[to + 7];
+    const far2 = far * far, maxSqR = this._maxSqR ?? 1e9, style = this.s.style, under0 = this.under[0], swap0 = SWAP[0], swap1 = SWAP[1], forms = this.forms, K_SIDE = 2 * Math.PI / SIDES, invK = 1 / K_SIDE;
+    if (how === 2) {
+      for (let si = 0, sl = near.length; si < sl; si++) {
+        const sq = near[si]; if (sq.d - maxSqR > far) break; if (sq.d - sq.r > far) continue;
+        const sf = sq.f, tl = sq.n, full = sq.full0 && sq.d + sq.r <= far;
+        if (full) {
+          for (let ti = 0, to = 0; ti < tl; ti++, to += 12) {
+            const o = away++ * 8;
+            F[o] = sf[to]; F[o + 1] = sf[to + 1]; F[o + 2] = sf[to + 2]; F[o + 3] = sf[to + 3];
+            F[o + 4] = sf[to + 4]; F[o + 5] = sf[to + 10]; F[o + 6] = sf[to + 11]; F[o + 7] = sf[to + 7];
+          }
+        } else {
+          for (let ti = 0, to = 0; ti < tl; ti++, to += 12) {
+            const x = sf[to], y = sf[to + 1], z = sf[to + 2];
+            if (far < 1e8) { const dx = x - ex, dy = y - ey, dz = z - ez; if (dx * dx + dy * dy + dz * dz > far2) continue; }
+            const cy = sf[to + 8], rad = sf[to + 9];
+            if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + rad) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + rad) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - rad) continue; }
+            else if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -rad || a > fd + rad) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > rad * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > rad * sy) continue; }
+            else if (!inside(x, cy, z, rad)) continue;
+            const o = away++ * 8;
+            F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = sf[to + 3];
+            F[o + 4] = sf[to + 4]; F[o + 5] = sf[to + 10]; F[o + 6] = sf[to + 11]; F[o + 7] = sf[to + 7];
+          }
+        }
+      }
+    } else {
+      for (let si = 0, sl = near.length; si < sl; si++) {
+        const sq = near[si]; if (sq.d - maxSqR > far) break; if (sq.d - sq.r > far) continue;
+        const sf = sq.f, sform = sq.form, sside = sq.side, saway = sq.away, tl = sq.n, full = sq.full0 && sq.d + sq.r <= far;
+        // fast path: whole square beyond swap1 (100% billboards, no sqrt / twigs / groups)
+        if (how === 0 && sq.d - sq.r > swap1) {
+          if (full) {
+            for (let ti = 0, to = 0; ti < tl; ti++, to += 12) {
+              const x = sf[to], z = sf[to + 2], a = Math.atan2(ez - z, ex - x);
+              if (!saway[ti]) { sside[ti] = Math.round((sf[to + 3] + a) * invK); saway[ti] = 1; }
+              const rot = sf[to + 3] = sside[ti] * K_SIDE - a, o = away++ * 8;
+              F[o] = x; F[o + 1] = sf[to + 1]; F[o + 2] = z; F[o + 3] = rot;
+              F[o + 4] = sf[to + 4]; F[o + 5] = sf[to + 10]; F[o + 6] = sf[to + 11]; F[o + 7] = sf[to + 7];
+            }
+          } else {
+            for (let ti = 0, to = 0; ti < tl; ti++, to += 12) {
+              const x = sf[to], y = sf[to + 1], z = sf[to + 2];
+              if (far < 1e8) { const dx = x - ex, dy = y - ey, dz = z - ez; if (dx * dx + dy * dy + dz * dz > far2) continue; }
+              const cy = sf[to + 8], rad = sf[to + 9];
+              if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -rad || a > fd + rad) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > rad * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > rad * sy) continue; }
+              else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + rad) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + rad) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - rad) continue; }
+              else if (!inside(x, cy, z, rad)) continue;
+              const a = Math.atan2(ez - z, ex - x);
+              if (!saway[ti]) { sside[ti] = Math.round((sf[to + 3] + a) * invK); saway[ti] = 1; }
+              const rot = sf[to + 3] = sside[ti] * K_SIDE - a, o = away++ * 8;
+              F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = rot;
+              F[o + 4] = sf[to + 4]; F[o + 5] = sf[to + 10]; F[o + 6] = sf[to + 11]; F[o + 7] = sf[to + 7];
+            }
+          }
           continue;
         }
-        const d = Math.sqrt(d2);
-        let rot = sf[to + 3];
-        if (how === 0) {
-          const isAway = d > swap1 ? 1 : 0;
-          if (isAway) { const a = Math.atan2(ez - z, ex - x); if (!saway[ti]) sside[ti] = Math.round((rot + a) * invK); rot = sf[to + 3] = sside[ti] * K_SIDE - a; }
-          saway[ti] = isAway;
-        } // (turned so that the viewer looks at one of the sides that were taken)
-        if (how === 0 && d > under0) {
-          const o = away++ * 8;
-          let qq = 1;
-          if (!style && d <= swap0) { const r = d > NEAR ? d / NEAR : 1; qq = clamp((r ** 0.55 - 1) * f.invSize1); }
-          F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = rot; F[o + 4] = h * (f.s0 + (1 - f.s0) * qq); F[o + 5] = w * f.rw * (f.s1 + (1 - f.s1) * qq); F[o + 6] = f.layer + sf[to + 6] * 0.99; F[o + 7] = sf[to + 7];
-          if (d > swap1) continue;
+        for (let ti = 0, to = 0; ti < tl; ti++, to += 12) {
+          const x = sf[to], y = sf[to + 1], z = sf[to + 2];
+          const dx = x - ex, dy = y - ey, dz = z - ez, d2 = dx * dx + dy * dy + dz * dz;
+          if (!full) {
+            if (d2 > far2) continue;
+            const cy = sf[to + 8], rad = sf[to + 9];
+            if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -rad || a > fd + rad) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > rad * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > rad * sy) continue; }
+            else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + rad) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + rad) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - rad) continue; }
+            else if (!inside(x, cy, z, rad)) continue;
+          }
+          const d = Math.sqrt(d2);
+          let rot = sf[to + 3];
+          if (how === 0) {
+            const isAway = d > swap1 ? 1 : 0;
+            if (isAway) { const a = Math.atan2(ez - z, ex - x); if (!saway[ti]) sside[ti] = Math.round((rot + a) * invK); rot = sf[to + 3] = sside[ti] * K_SIDE - a; }
+            saway[ti] = isAway;
+          } // (turned so that the viewer looks at one of the sides that were taken)
+          const fi = sform[ti], f = forms[fi], h = sf[to + 4], w = sf[to + 5];
+          if (how === 0 && d > under0) {
+            const o = away++ * 8;
+            let qq = 1;
+            if (!style && d <= swap0) { const r = d > NEAR ? d / NEAR : 1; qq = clamp((r ** 0.55 - 1) * f.invSize1); }
+            F[o] = x; F[o + 1] = y; F[o + 2] = z; F[o + 3] = rot; F[o + 4] = h * (f.s0 + (1 - f.s0) * qq); F[o + 5] = sf[to + 10] * (f.s1 + (1 - f.s1) * qq); F[o + 6] = sf[to + 11]; F[o + 7] = sf[to + 7];
+            if (d > swap1) continue;
+          }
+          let ratio = 1;
+          if (d > NEAR) { const q = NEAR / d; ratio = q * Math.sqrt(Math.sqrt(q)); }
+          const n = Math.min(f.twigs, Math.ceil(Math.max(LEAST, f.twigs * share * ratio) * 1.06)), level = Math.min(9, Math.floor(Math.log2(f.twigs / n) * 2 + 0.001)), g = G[fi * 10 + level];
+          if (!g.n) { g.most = n; active.push(g); } else if (n > g.most) g.most = n;
+          const o = g.n++ * 8; if (o + 8 > g.a.length) { const na = new Float32Array(g.a.length * 2); na.set(g.a); g.a = na; }
+          const a = g.a; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = rot; a[o + 4] = h; a[o + 5] = w; a[o + 6] = sf[to + 6]; a[o + 7] = sf[to + 7]; all++;
         }
-        let ratio = 1;
-        if (d > NEAR) { const q = NEAR / d; ratio = q * Math.sqrt(Math.sqrt(q)); }
-        const n = Math.min(f.twigs, Math.ceil(Math.max(LEAST, f.twigs * share * ratio) * 1.06)), level = Math.min(9, Math.floor(Math.log2(f.twigs / n) * 2 + 0.001)), g = G[fi * 10 + level];
-        if (!g.n) { g.most = n; active.push(g); } else if (n > g.most) g.most = n;
-        const o = g.n++ * 8; if (o + 8 > g.a.length) { const na = new Float32Array(g.a.length * 2); na.set(g.a); g.a = na; }
-        const a = g.a; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = rot; a[o + 4] = h; a[o + 5] = w; a[o + 6] = sf[to + 6]; a[o + 7] = sf[to + 7]; all++;
       }
     }
     this.count = all; this.away = away; gl.disable(gl.CULL_FACE);
     if (all) {
       if (this.room < all) { this.room = Math.ceil(all * 1.5); this.data = new Float32Array(this.room * 8); }
-      active.sort((a, b) => a.level - b.level);
+      for (let i = 1, L = active.length; i < L; i++) { const cur = active[i], cl = cur.level; let j = i - 1; while (j >= 0 && active[j].level > cl) { active[j + 1] = active[j]; j--; } active[j + 1] = cur; }
       const data = this.data;
       let at = 0; for (let i = 0, L = active.length; i < L; i++) { const g = active[i], ga = g.a, gn = g.n * 8; g.at = at; for (let k = 0, d0 = at * 8; k < gn; k++) data[d0 + k] = ga[k]; at += g.n; }
       gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, all * 8);
