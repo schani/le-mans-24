@@ -172,9 +172,9 @@ export class FunHud {
         const targetR = 72;
         if (hint.inZone) {
           // Bright lock-on ring + 4 bold inward ticks around the 3rd lamp
-          const pulse = targetR + 4 * hint.sweet;
-          putRing(pulse, hint.sweet > 0.45 ? S.go : S.loud, hint.alpha);
-          const tk = 14 + 5 * hint.sweet, off = pulse + 8, col = S.paper;
+          const pulse = targetR + 5 * hint.sweet;
+          putRing(pulse, S.go, hint.alpha);
+          const tk = 16 + 6 * hint.sweet, off = pulse + 10, col = S.paper;
           L.bar(2, cx - 5, cy - off - tk - 3, cx + 5, cy - off + 3, S.ink);
           L.bar(4, cx - 2.5, cy - off - tk, cx + 2.5, cy - off, col);
           L.bar(2, cx - 5, cy + off - 3, cx + 5, cy + off + tk + 3, S.ink);
@@ -351,7 +351,7 @@ export class FunHud {
       const hint = this._trackLights(nRed, hasGreen, pic.time ?? 0);
       if (hint.show) {
         const idx = Math.min(2, lampN - 1);
-        const cx = lx[idx], cy = ly[idx], rx = lrx[idx], ry = lry[idx];
+        const cx = lx[idx], cy = ly[idx], rx = lrx[idx] * 1.25, ry = lry[idx] * 1.12;
         const a = hint.alpha;
         if (hint.inZone) {
           const s = hint.sweet, sc = 1.06 + 0.06 * s;
