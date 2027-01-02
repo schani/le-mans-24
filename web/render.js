@@ -64,6 +64,9 @@ export class Renderer {
     this.fn = FN.map(n => gl[n]); this.src = SRC.map(n => gl[n]); this.dst = DST.map(n => gl[n]); this.order = new Uint16Array(8192); this.sorted = new Uint32Array(1 << 17);
     this.hudVao = gl.createVertexArray(); gl.bindVertexArray(this.hudVao); this.hudVb = gl.createBuffer(); this.hudIb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i); gl.bindVertexArray(null);
     this.hudStamp = new Uint32Array(65536); this.hudMap = new Uint32Array(65536); this.hudGen = 0; this.hudV = new Uint32Array(4096 * 8); this.hudI = new Uint32Array(16384); this.hudOrd = new Int32Array(4096);
+    this._hudNv = -1; this._hudHv1 = 0; this._hudHv2 = 0; this._hudNi = -1; this._hudHi1 = 0; this._hudHi2 = 0;
+    this._last = { df: -1, zw: -1, cu: -1, sh: -1, b: -1, tcw: -1, tsp: -1, st: -1 }; this.last = this._last;
+    this.fogCol = new Float32Array([0, 0, 0, 1]); this.vfogCol = new Float32Array([0, 0, 0, 1]); this._fogBytes = new Uint8Array(512); this._points = [0, 0]; this._clip = [0, 0, 0, 0];
     const done = ({ p, sh }) => { if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { for (const o of sh) if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); throw new Error(gl.getProgramInfoLog(p)); } for (const o of sh) { gl.detachShader(p, o); gl.deleteShader(o); } const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); } return { p, u }; };
     [this.main, this.quad, this.mod, this.copy] = ps.map(done); gl.useProgram(this.main.p); gl.uniform1i(this.main.u.tex, 0); gl.uniform1i(this.main.u.fogTab, 1);
     if (exact) { this.exact = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.exact); for (const [at, kind] of [[gl.COLOR_ATTACHMENT0, gl.RGB8], [gl.DEPTH_STENCIL_ATTACHMENT, gl.DEPTH24_STENCIL8]]) { const b = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, b); gl.renderbufferStorage(gl.RENDERBUFFER, kind, 640, 480); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b); } gl.bindFramebuffer(gl.FRAMEBUFFER, null); } }
@@ -94,6 +97,7 @@ export class Renderer {
     const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.last = {};
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(0x80); gl.disable(gl.BLEND); for (const [t, pass] of [[0, 0], [4, 1]]) { let at = 0, len = 0, s = -1; for (let k = start[t], e = k + n[t]; k < e; k++) { const r = k * 12, c = recs[r + 5]; if (!c) continue; if (s >= 0 && at + len === recs[r + 4] && this.same(recs, s, r)) { len += c; continue; } if (len) this.run(recs, s, pass, at, len); s = r; at = recs[r + 4]; len = c; } if (len) this.run(recs, s, pass, at, len); }
     gl.stencilMask(0); if (n[1] && !over && !this.noShadow) this.shadows(pic, start[1]); gl.disable(gl.STENCIL_TEST); gl.bindVertexArray(this.vao); gl.useProgram(M.p); this.last = {}; gl.enable(gl.BLEND); { let at = pic.ni, len = 0, s = -1; for (let k = 0; k < count; k++) { const r = order[k] * 12, c = recs[r + 5]; if (s >= 0 && this.same(recs, s, r)) { len += c; continue; } if (len) this.run(recs, s, 2, at, len); at += len; len = c; s = r; } if (len) this.run(recs, s, 2, at, len); } gl.disable(gl.BLEND); gl.depthMask(true); this.stats.vertices = pic.nv; }
+  resetLast() { const L = this._last; L.df = L.zw = L.cu = L.sh = L.b = L.tcw = L.tsp = L.st = -1; this.last = L; }
   // compact overlay draw (for Scene.hud): uploads only the vertices and indices used by the given record lists (t = 0, 4, 2)
   drawOver(pic, own0, n0, own4, n4, own2, n2) {
     const gl = this.gl, { recs, zs, idx, corners } = pic;
@@ -113,48 +117,58 @@ export class Renderer {
       }
     }
     if (pic.corners.length >> 3 > this.hudStamp.length) { this.hudStamp = new Uint32Array(pic.corners.length >> 3); this.hudMap = new Uint32Array(pic.corners.length >> 3); } const stamp = this.hudStamp, map = this.hudMap; let gen = ++this.hudGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this.hudGen = 1; }
-    let nv = 0, ni = 0, V = this.hudV, I = this.hudI;
-    const growV = need => { let cap = V.length; while (cap < need) cap <<= 1; const nvBuf = new Uint32Array(cap); nvBuf.set(V.subarray(0, nv * 8)); V = this.hudV = nvBuf; };
-    const growI = need => { let cap = I.length; while (cap < need) cap <<= 1; const niBuf = new Uint32Array(cap); niBuf.set(I.subarray(0, ni)); I = this.hudI = niBuf; };
-    const pack = (list, len) => {
-      const start = ni;
+    let nv = 0, ni = 0, V = this.hudV, I = this.hudI, hv1 = 2166136261 | 0, hv2 = 0x9e3779b9 | 0, hi1 = 2166136261 | 0, hi2 = 0x9e3779b9 | 0;
+    let s0 = 0, s4 = 0, s2 = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      const list = pass === 0 ? own0 : pass === 1 ? own4 : ord;
+      const len = pass === 0 ? n0 : pass === 1 ? n4 : n2;
+      if (pass === 0) s0 = ni; else if (pass === 1) s4 = ni; else s2 = ni;
       for (let k = 0; k < len; k++) {
         const r = list[k], a = recs[r + 4], c = recs[r + 5];
-        if (ni + c > I.length) growI(ni + c);
+        if (ni + c > I.length) { let cap = I.length; while (cap < ni + c) cap <<= 1; const niBuf = new Uint32Array(cap); niBuf.set(I.subarray(0, ni)); I = this.hudI = niBuf; }
         for (let i = a, e = a + c; i < e; i++) {
           const v = idx[i];
           if (stamp[v] !== gen) {
             stamp[v] = gen; const id = nv++; map[v] = id;
-            const dst = id * 8; if (dst + 8 > V.length) growV(dst + 8);
-            const src = v * 8; V[dst] = corners[src]; V[dst + 1] = corners[src + 1]; V[dst + 2] = corners[src + 2]; V[dst + 3] = corners[src + 3]; V[dst + 4] = corners[src + 4]; V[dst + 5] = corners[src + 5]; V[dst + 6] = corners[src + 6]; V[dst + 7] = corners[src + 7];
+            const dst = id * 8;
+            if (dst + 8 > V.length) { let cap = V.length; while (cap < dst + 8) cap <<= 1; const nvBuf = new Uint32Array(cap); nvBuf.set(V.subarray(0, dst)); V = this.hudV = nvBuf; }
+            const src = v * 8;
+            const w0 = corners[src], w1 = corners[src + 1], w2 = corners[src + 2], w3 = corners[src + 3], w4 = corners[src + 4], w5 = corners[src + 5], w6 = corners[src + 6], w7 = corners[src + 7];
+            V[dst] = w0; V[dst + 1] = w1; V[dst + 2] = w2; V[dst + 3] = w3; V[dst + 4] = w4; V[dst + 5] = w5; V[dst + 6] = w6; V[dst + 7] = w7;
+            hv1 = Math.imul(hv1 ^ w0 ^ w2 ^ w4 ^ w6, 0x01000193); hv2 = Math.imul(hv2 + (w1 ^ w3 ^ w5 ^ w7), 0x5bd1e995);
           }
-          I[ni++] = map[v];
+          const mv = map[v]; I[ni++] = mv;
+          hi1 = Math.imul(hi1 ^ mv, 0x01000193); hi2 = Math.imul(hi2 + mv, 0x5bd1e995);
         }
       }
-      return start;
-    };
-    const s0 = pack(own0, n0), s4 = pack(own4, n4), s2 = pack(ord, n2);
+    }
     if (!ni) return;
     gl.bindVertexArray(this.hudVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bufferData(gl.ARRAY_BUFFER, V.subarray(0, nv * 8), gl.STREAM_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I.subarray(0, ni), gl.STREAM_DRAW);
-    const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.last = {};
+    if (nv !== this._hudNv || hv1 !== this._hudHv1 || hv2 !== this._hudHv2) {
+      this._hudNv = nv; this._hudHv1 = hv1; this._hudHv2 = hv2;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.hudVb); gl.bufferData(gl.ARRAY_BUFFER, V, gl.STREAM_DRAW, 0, nv * 8);
+    }
+    if (ni !== this._hudNi || hi1 !== this._hudHi1 || hi2 !== this._hudHi2) {
+      this._hudNi = ni; this._hudHi1 = hi1; this._hudHi2 = hi2;
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.hudIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STREAM_DRAW, 0, ni);
+    }
+    const M = this.main; gl.useProgram(M.p); gl.uniform4fv(M.u.fogCol, this.fogCol); gl.uniform4fv(M.u.vfogCol, this.vfogCol); gl.uniform1f(M.u.density, this.density); gl.uniform1f(M.u.alphaRef, this.alphaRef); this.resetLast();
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(0x80); gl.disable(gl.BLEND);
-    const emit = (list, count, pass, off) => {
-      let at = off, len = 0, s = -1;
-      for (let k = 0; k < count; k++) {
-        const r = list[k], c = recs[r + 5];
-        if (s >= 0 && this.same(recs, s, r)) { len += c; continue; }
-        if (len) this.run(recs, s, pass, at, len);
-        at += len; len = c; s = r;
-      }
-      if (len) this.run(recs, s, pass, at, len);
-    };
-    if (n0) emit(own0, n0, 0, s0);
-    if (n4) emit(own4, n4, 1, s4);
+    if (n0) this._emitOver(recs, own0, n0, 0, s0);
+    if (n4) this._emitOver(recs, own4, n4, 1, s4);
     gl.stencilMask(0); gl.disable(gl.STENCIL_TEST);
-    if (n2) { this.last = {}; gl.enable(gl.BLEND); emit(ord, n2, 2, s2); gl.disable(gl.BLEND); }
+    if (n2) { this.resetLast(); gl.enable(gl.BLEND); this._emitOver(recs, ord, n2, 2, s2); gl.disable(gl.BLEND); }
     gl.depthMask(true); this.stats.vertices = pic.nv;
+  }
+  _emitOver(recs, list, count, pass, off) {
+    let at = off, len = 0, s = -1;
+    for (let k = 0; k < count; k++) {
+      const r = list[k], c = recs[r + 5];
+      if (s >= 0 && this.same(recs, s, r)) { len += c; continue; }
+      if (len) this.run(recs, s, pass, at, len);
+      at += len; len = c; s = r;
+    }
+    if (len) this.run(recs, s, pass, at, len);
   }
   same(R, a, b) { return R[a + 3] === R[b + 3] && R[a + 2] === R[b + 2] && !((R[a + 1] ^ R[b + 1]) >>> 26) && !((R[a] ^ R[b]) & 0x8e); } // the bits that `run` looks at
   run(R, r, pass, at, n) { const gl = this.gl, u = this.main.u, L = this.last, pcw = R[r], isp = R[r + 1], tsp = R[r + 2], tcw = R[r + 3], tex = pcw >>> 3 & 1;

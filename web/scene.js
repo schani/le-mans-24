@@ -26,8 +26,8 @@ export class Scene extends Renderer {
     const P = (v, f, u, tf) => this.program(v, f, u, tf); this.p = { castSolid: P(S.CAST_SOLID_VS, S.EMPTY_FS), cast: P(S.CAST_VS, S.CAST_FS), carCastSolid: P(S.CAR_CAST_SOLID_VS, S.EMPTY_FS), carCast: P(S.CAR_CAST_VS, S.CAR_CAST_FS), ...this.printed ? {} : { loss: P(SCREEN, S.LOSS_FS), multi: P(SCREEN, S.MULTI_FS), mirrorSoft: P(SCREEN, S.MIRROR_SOFT_FS), diffuse: P(SCREEN, S.DIFFUSE_FS), sense: P(S.SENSE_VS, S.SENSE_FS, null, ['oSky', 'oGround']), holes: P(S.TRACK_VS, S.TRACK_FS.replace('void main()', 'const int PASS = 1;\nvoid main()')), glass: P(S.TRACK_VS, S.TRACK_FS.replace('void main()', 'const int PASS = 2;\nvoid main()')), nearSolid: P(S.NEAR_SOLID_VS, S.EMPTY_FS), near: P(S.NEAR_VS, S.CAST_FS), carNearSolid: P(S.CAR_NEAR_SOLID_VS, S.EMPTY_FS), carNear: P(S.CAR_NEAR_VS, S.CAR_CAST_FS), corner: P(SCREEN, S.CORNER_FS), smooth: P(SCREEN, S.SMOOTH_FS), mirror: P(S.MIRROR_VS, S.MIRROR_FS), small: P(SCREEN, S.SMALL_FS), large: P(SCREEN, S.LARGE_FS), ...wet ? {} : this.dryPrograms() } };
     this.moulds = new Map(); // which lamps (lamps.js) each car has, as far as it has been seen from near
     this.textures = new Textures(this, options.textures); this.surround = new Surround(this); this.clouds = new Clouds(this, this.printed); this.marks = new Marks(this); this.shape = new Shape(this); this.aloft = new Aloft(this); if (!this.printed) this.grass = new Grass(this); this.plants = new Plants(this); this.wood = new Wood(this); this.wheels = new Wheels(this); this.things = new Things(this); this.crowd = new Crowd(this); this.props = new Props(this); this.displays = new Displays(gl, !this.printed && !options.prewarm, canvas.height); this.cascades = CASCADES.map(r => ({ r, at: null })); if (!options.prewarm) this.ensureShadows();
-    // the corners of the game's stream once more, with the normals, in a 4-slot ring of compacted buffers
-    this._stRing = [0, 1, 2, 3].map(() => { const vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 32, 20); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 24); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, 32, 28); for (let i = 0; i < 5; i++) gl.enableVertexAttribArray(i); return { vao, vb, ib, vc: 0, ic: 0 }; }); gl.bindVertexArray(null); this.cvao = this._stRing[0].vao; this._stSlot = 0; this._stStamp = new Uint32Array(65536); this._stMap = new Uint32Array(65536); this._stGen = 0; this._stV = new Uint32Array(8192 * 8); this._stI = new Uint32Array(32768);
+    // the corners of the game's stream once more, with the normals (7 words / 28 bytes: pos, uv, col, normal; aOfs is unused by all scene shaders)
+    this.cvao = gl.createVertexArray(); this._stVb = gl.createBuffer(); this._stIb = gl.createBuffer(); gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 20); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, 28, 24); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(4); gl.bindVertexArray(null); this._stStamp = new Uint32Array(65536); this._stMap = new Uint32Array(65536); this._stGen = 0; this._stV = new Uint32Array(8192 * 7); this._stI = new Uint32Array(32768);
     const vf = (x, y, z, r) => { x -= vf.ox; y -= vf.oy; z -= vf.oz; const a = vf.fx * x + vf.fy * y + vf.fz * z; if (a < -r || a > vf.d + r) return false; return Math.abs(vf.rx * x + vf.ry * y + vf.rz * z) - a * vf.tx <= r * vf.sx && Math.abs(vf.ux * x + vf.uy * y + vf.uz * z) - a * vf.ty <= r * vf.sy; }; vf.k = 1; vf.d = 1e9; this._view = vf;
     const sf = (px, py, pz, pr) => Math.abs(px * sf.x0 + py * sf.x1 + pz * sf.x2 - sf.a) < sf.r + pr && Math.abs(px * sf.y0 + py * sf.y1 + pz * sf.y2 - sf.b) < sf.r + pr && px * sf.z0 + py * sf.z1 + pz * sf.z2 > sf.dr - pr; sf.k = 2; this._sh = sf;
     this._mir = { k: 3, f: 0, ax: 0, ay: 0, az: 0 };
@@ -427,24 +427,24 @@ export class Scene extends Renderer {
         if (filter === 1 && r.t === 4) continue; if (filter === 2 && r.t !== 4) continue;
         const q = r.q, a = R[q + 4], c = R[q + 5]; r.at = ni;
         if (ni + c > Ib.length) { let cap = Ib.length; while (cap < ni + c) cap <<= 1; const b = new Uint32Array(cap); b.set(Ib.subarray(0, ni)); Ib = this._stI = b; }
-        const needV = (nv + c) << 3;
-        if (needV > V.length) { let cap = V.length; while (cap < needV) cap <<= 1; const b = new Uint32Array(cap); b.set(V.subarray(0, nv << 3)); V = this._stV = b; }
+        const needV = (nv + c) * 7;
+        if (needV > V.length) { let cap = V.length; while (cap < needV) cap <<= 1; const b = new Uint32Array(cap); b.set(V.subarray(0, nv * 7)); V = this._stV = b; }
         for (let i = a, e = a + c; i < e; i++) {
           const v = I[i];
           if (stamp[v] !== gen) {
             stamp[v] = gen; const id = nv++; map[v] = id;
-            const dst = id << 3, src = v << 3;
+            const dst = id * 7, src = v << 3;
             V[dst] = C[src]; V[dst + 1] = C[src + 1]; V[dst + 2] = C[src + 2]; V[dst + 3] = C[src + 3];
-            V[dst + 4] = C[src + 4]; V[dst + 5] = C[src + 5]; V[dst + 6] = C[src + 6]; V[dst + 7] = C[src + 7];
+            V[dst + 4] = C[src + 4]; V[dst + 5] = C[src + 5]; V[dst + 6] = C[src + 7];
           }
           Ib[ni++] = map[v];
         }
       }
       if (pass === 0) this._castRawN = ni;
     }
-    const slot = this._stRing[this._stSlot = (this._stSlot + 1) & 3]; this.cvao = slot.vao; if (!ni) return;
-    gl.bindVertexArray(slot.vao); gl.bindBuffer(gl.ARRAY_BUFFER, slot.vb); const vbBytes = nv * 32; if (vbBytes > slot.vc) { slot.vc = Math.max(65536, 1 << (32 - Math.clz32(vbBytes - 1))); gl.bufferData(gl.ARRAY_BUFFER, slot.vc, gl.STREAM_DRAW); } gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 8);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.ib); const ibBytes = ni * 4; if (ibBytes > slot.ic) { slot.ic = Math.max(32768, 1 << (32 - Math.clz32(ibBytes - 1))); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, slot.ic, gl.STREAM_DRAW); } gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, Ib, 0, ni); gl.bindVertexArray(null); }
+    if (!ni) return;
+    gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bufferData(gl.ARRAY_BUFFER, V, gl.STREAM_DRAW, 0, nv * 7);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Ib, gl.STREAM_DRAW, 0, ni); gl.bindVertexArray(null); }
   mixing(c, tsp) { return c === 9 ? 0o11 : c === 6 ? 0o31 : tsp >>> 26; } // how a see-through part is laid over the picture
   stream(list, filter = 0, programs = this.p) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
     let rStart = 0, rCount = 0, rBody = null;
