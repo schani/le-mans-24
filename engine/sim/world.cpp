@@ -75,6 +75,8 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
   return 1;
 }
 
+OUTSIDE(f64, sim_lock)(int slot) { SimCarFacts f; return slot >= 0 && slot < CARS && sim_car_facts(slot, f) ? f.lock : 0; }
+
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed) {
   if (slot < 0 || slot >= CARS || !defs[slot].loaded) return;
   sim_weather = world.weather;

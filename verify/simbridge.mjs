@@ -16,7 +16,7 @@ const check = (ok, label, detail) => { console.log(`${ok ? 'OK  ' : 'FAIL'} ${la
 {
   const mkCar = (vx, vy, r, tyre = {}, gears = 6) => ({
     speed_own: [vx, vy, 0], omega_own: [0, 0, r], accel: [0, vx * r, 0], mass: 1250, gear: 1, gears,
-    wheel: [[1.2, 0.8, 0.33], [1.2, -0.8, 0.33], [-1.2, 0.8, 0.34], [-1.2, -0.8, 0.34]].map(hub => ({ hub, load: 3000, slip_angle: 0, slip_ratio: 0, slip_speed: 0, ...(hub[0] < 0 ? tyre : {}) })),
+    wheel: [[1.2, 0.8, 0.33], [1.2, -0.8, 0.33], [-1.2, 0.8, 0.34], [-1.2, -0.8, 0.34]].map(hub => ({ hub, load: 3000, grip: 1.3, slip_angle: 0, slip_ratio: 0, slip_speed: 0, ...(hub[0] < 0 ? tyre : {}) })),
   });
   const out = {};
   // Wheel bypasses filter 1:1
@@ -38,6 +38,10 @@ const check = (ok, label, detail) => { console.log(`${ok ? 'OK  ' : 'FAIL'} ${la
   const hL = new Hands(), oL = {}; for (let i = 0; i < 15; i++) hL.step({ steer: 0, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, mkCar(40, -6, 0.8), oL, { aids: 'auto' });
   const hR = new Hands(), oR = {}; for (let i = 0; i < 15; i++) hR.step({ steer: 0, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, mkCar(40, 6, -0.8), oR, { aids: 'auto' });
   check(oL.steer < -0.15 && oR.steer > 0.15 && Math.abs(oL.steer + oR.steer) < 1e-6, 'hands-countersteer', `leftSlide=${oL.steer.toFixed(3)} rightSlide=${oR.steer.toFixed(3)}`);
+
+  // Without help the stick asks for grip as well (not for an angle: 15 % of it turned the car round once), the wheels follow a slide half the way, and the true lock of the car counts for it, not the original's
+  const bare2 = (steer, c, lock) => { const h = new Hands(), o = {}; for (let i = 0; i < 120; i++) h.step({ steer, throttle: 0.5, brake: 0, device: DEVICE.GAMEPAD }, c, o, { aids: 'off', maxSteer: 0.305, lock }); return o.steer * lock; }, flat = mkCar(200 / 3.6, 0, 0), tail = mkCar(40, -6, 0.8), lets = bare2(0, tail, 0.5236) / Math.atan2(-6 + 1.2 * 0.8, 40);
+  check([0.4363, 0.5236].every(l => Math.abs(bare2(1, flat, l) - 0.15) < 0.01 && bare2(0.15, flat, l) < 0.012) && lets > 0.3 && lets < 0.7, 'hands-off', `200 km/h: all of the stick ${bare2(1, flat, 0.5236).toFixed(3)} rad, 15 % ${bare2(0.15, flat, 0.5236).toFixed(4)}; let go in a slide they follow ${(lets * 100).toFixed(0)} %`);
 
   // Tyre noise, smoke and marks: a tyre that holds makes none, however fast it creeps over the road; one beyond its best does; not one in the air
   const w = (slip_angle, slip_ratio, slip_speed, load = 3500) => slide({ slip_angle, slip_ratio, slip_speed, load }), holding = w(0.05, 0.03, 4), edge = w(0.11, 0, 5), burning = w(0.3, 0.2, 8), light = w(0.3, 0.2, 8, 100);
@@ -77,6 +81,10 @@ const makeSim = async () => {
     for (const kmh of [30, 45, 58, 80, 110, 160, 240]) for (const stick of [0.03, 0.5]) { sim.clear(8); sim.car(0, txt, name, { trim: 1, fuel: 75 }); sim.place(0, 0, 0, 0, 0, kmh / 3.6); sim.service(0, 75, 2); const h = new Hands(), c = sim.cars[0], o = sim.inputs[0]; h.gear = c.gear; let lo = 9, hi = -9; n++;
       for (let k = 0; k < 360; k++) { h.step({ steer: k < 10 ? 0.4 : stick, throttle: c.speed < kmh / 3.6 && k % 24 < 12 ? 0.95 : 0, brake: 0, handbrake: 0, device: DEVICE.GAMEPAD }, c, o, { aids: 'auto', maxSteer: 0.45 }); sim.step(); if (k >= 180) { lo = Math.min(lo, o.steer * 0.45); hi = Math.max(hi, o.steer * 0.45); } }
       if (hi - lo > worst[0]) worst = [hi - lo, `${name} ${kmh} km/h stick ${stick}`]; } }
+  // The same on the road: without help a little of the stick is a gentle bend at any speed, three quarters do not turn the car round
+  if (sim.lock) { const txt = (await simData.car('', 'porsche64')).physics, bend = (kmh, stick, style) => { sim.clear(8); sim.weather.style = style; sim.car(0, txt, 'porsche64', { trim: 1, fuel: 25 }); sim.place(0, 0, 0, 0, 0, kmh / 3.6); const h = new Hands(), c = sim.cars[0], o = sim.inputs[0]; h.gear = c.gear; let g = 0, side = 0; for (let k = 0; k < 360; k++) { h.step({ steer: k < 30 ? 0 : stick, throttle: clamp01(0.25 + (kmh / 3.6 - c.speed) * 0.6), brake: 0, handbrake: 0, device: DEVICE.GAMEPAD }, c, o, { aids: 'off', maxSteer: 0.305, lock: sim.lock(0), arcade: !!style }); sim.step(); g = Math.max(g, Math.abs(c.omega_own[2]) * c.speed / 9.81); side = Math.max(side, Math.abs(Math.atan2(c.speed_own[1], c.speed_own[0])) * 57.3); } return [g, side]; }, clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+    const little = [], much = []; for (const style of [0, 1]) for (const kmh of [60, 130, 200, 250]) { little.push(bend(kmh, 0.15, style)[0]); much.push(bend(kmh, 0.75, style)[1]); } sim.weather.style = 0;
+    check(sim.lock(0) > 0.4 && Math.max(...little) < 0.45 && Math.max(...much) < 12, 'hands-off-road', `lock ${sim.lock(0).toFixed(3)}; 15 % of the stick ${Math.max(...little).toFixed(2)} g at most, 75 % ${Math.max(...much).toFixed(1)} degrees sideways at most`); }
   check((n === 56 || !sim.service) && worst[0] < 0.04, 'hands-no-trembling', `${n} runs, front wheels move ${worst[0].toFixed(3)} rad at most (${worst[1]})`);
 }
 console.log('INFO sim backend:', simWasmPath ?? 'stub_sim.mjs');

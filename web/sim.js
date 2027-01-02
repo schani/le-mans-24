@@ -12,7 +12,7 @@ export async function openSim(program) { const res = await WebAssembly.instantia
   e.sim_new(0); const ground = list('SimGround', e.sim_ask_ground(0, 0, 0), 1)[0], line = list('SimLine', e.sim_ask_line(0, 0, 0), 1)[0], road = list('SimRoad', e.sim_ask_road(0, 0, 0), 1)[0];
   return { e, weather: list('SimWeather', e.sim_weathers(), 1)[0], inputs: list('SimInput', e.sim_inputs(), CARS), poses: list('SimPose', e.sim_poses(), CARS), cars: list('SimCarState', e.sim_cars(), CARS), events: list('SimEvent', e.sim_events(), 64), coneStates: list('SimCone', e.sim_cone_states(), CONES),
     clear: (inner = 0) => e.sim_new(inner), step: () => e.sim_step(), place: (slot, x, y, z, heading, speed = 0) => e.sim_place(slot, x, y, z, heading, speed), service: (slot, fuel = -1, tyres = 1) => e.sim_service(slot, fuel, tyres), eventCount: () => e.sim_event_count(), cones, coneCount: () => e.sim_cone_count(),
-    track: (collision, racingLine) => e.sim_track(...files(collision, racingLine)), car: (slot, physics, name, { trim = 0.5, fuel = -1 } = {}) => e.sim_car(slot, ...files(physics, name), trim, fuel),
+    track: (collision, racingLine) => e.sim_track(...files(collision, racingLine)), car: (slot, physics, name, { trim = 0.5, fuel = -1 } = {}) => e.sim_car(slot, ...files(physics, name), trim, fuel), lock: slot => e.sim_lock?.(slot) ?? 0,
     ground: (x, y, z) => (e.sim_ask_ground(x, y, z), ground), line: (x, y, z) => (e.sim_ask_line(x, y, z), line), road: (x, y, z) => (e.sim_ask_road(x, y, z), road), wall: (x, y, z, dx, dy, far = 100) => e.sim_ask_wall(x, y, z, dx, dy, far),
     // a moment to come back to
     save: () => bytes.slice(e.sim_world(), e.sim_world() + e.sim_world_size()), restore: moment => bytes.set(moment, e.sim_world()) }; }

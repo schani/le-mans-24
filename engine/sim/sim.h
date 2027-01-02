@@ -118,6 +118,7 @@ OUTSIDE(int, sim_car)(int slot, const char *physics, int length, const char *nam
 OUTSIDE(void, sim_place)(int slot, f64 x, f64 y, f64 z, f64 heading, f64 speed); // on its wheels, at rest in itself, rolling at this speed in the fitting gear
 OUTSIDE(void, sim_service)(int slot, f64 fuel, int tyres);             // in the pits: this much fuel in the tank (kg, below 0: as it is); tyres: 0 keep, 1 soft slick, 2 hard slick, 3 intermediate, 4 wet
 OUTSIDE(SimWeather *, sim_weathers)(); OUTSIDE(SimInput *, sim_inputs)(); OUTSIDE(SimPose *, sim_poses)(); OUTSIDE(SimCarState *, sim_cars)(); OUTSIDE(SimEvent *, sim_events)(); OUTSIDE(int, sim_event_count)(); // since the last step
+OUTSIDE(f64, sim_lock)(int slot);                                     // how far the road wheels of this car turn at steer 1 (rad)
 OUTSIDE(void, sim_step)();                                             // 1/120 s
 OUTSIDE(void *, sim_world)(); OUTSIDE(int, sim_world_size)();          // all that changes, in one block without pointers: copy it to remember a moment, write it back to return to it, bit for bit
 OUTSIDE(SimGround *, sim_ask_ground)(f64 x, f64 y, f64 z); OUTSIDE(SimRoad *, sim_ask_road)(f64 x, f64 y, f64 z); OUTSIDE(SimLine *, sim_ask_line)(f64 x, f64 y, f64 z); OUTSIDE(f64, sim_ask_wall)(f64 x, f64 y, f64 z, f64 dx, f64 dy, f64 far);
