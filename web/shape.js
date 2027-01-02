@@ -49,11 +49,7 @@ export class Shape {
     for (let i = 0; i < cn; i++) { const e = this._carPool[i]; if (e.parts.length) near.push(e); }
     near.sort((a, b) => a.c.d - b.c.d);
     let asked = 0, pn = 0, bn = 0, en = 0, wn = 0;
-    const bodyOf = (m, place, level, k) => {
-      let b = this._bodies[bn]; if (!b) this._bodies[bn] = b = { m: null, place: null, level: 0, k: 0 };
-      bn++; b.m = m; b.place = place; b.level = level; b.k = k; return b;
-    };
-    const lights = this.s.lights;
+    const bodies = this._bodies, lights = this.s.lights;
     for (let ni = 0, nL = near.length; ni < nL; ni++) {
       const { c, parts } = near[ni];
       parts.sort((a, b) => a.q - b.q);
@@ -85,20 +81,31 @@ export class Shape {
         }
         const mp = m.parts;
         for (let k = 0, mL = mp.length; k < mL; k++) {
-          const p = mp[k]; let own = p.own;
-          if (own[11] !== c.id) { own = own.slice(); own[11] = c.id; }
-          let wr = this._wholeRecs[wn]; if (!wr) this._wholeRecs[wn] = wr = { q: 0, c: 0, t: 0, car: true, skip: false, own: null, body: null };
-          wn++; wr.c = p.c; wr.t = p.t; wr.skip = false; wr.own = own; wr.body = bodyOf(m, place, level, k);
+          const p = mp[k];
+          let wr = this._wholeRecs[wn]; if (!wr) this._wholeRecs[wn] = wr = { q: 0, c: 0, t: 0, car: true, skip: false, own: null, ownBuf: new Uint32Array(12), body: null };
+          wn++;
+          let own = p.own;
+          if (own[11] !== c.id) { wr.ownBuf.set(own); wr.ownBuf[11] = c.id; own = wr.ownBuf; }
+          let b = bodies[bn]; if (!b) bodies[bn] = b = { m: null, place: null, level: 0, k: 0 };
+          bn++; b.m = m; b.place = place; b.level = level; b.k = k;
+          wr.c = p.c; wr.t = p.t; wr.skip = false; wr.own = own; wr.body = b;
           lists[p.list].push(wr);
         }
       } else {
         this.keep(c.id, m);
-        for (let k = 0, pL = parts.length; k < pL; k++) parts[k].body = bodyOf(m, place, level, k);
+        for (let k = 0, pL = parts.length; k < pL; k++) {
+          let b = bodies[bn]; if (!b) bodies[bn] = b = { m: null, place: null, level: 0, k: 0 };
+          bn++; b.m = m; b.place = place; b.level = level; b.k = k;
+          parts[k].body = b;
+        }
       }
       if (m.extra[1] && level < 2) {
         if (m.head) replaced.add(m.head.id);
         let ex = this._extras[en]; if (!ex) { const own = new Uint32Array(12); own[0] = 2; this._extras[en] = ex = { q: 0, c: 0, t: 0, own, body: null }; }
-        en++; ex.own[5] = m.extra[1]; ex.own[11] = c.id; ex.body = bodyOf(m, place, level, -1);
+        en++; ex.own[5] = m.extra[1]; ex.own[11] = c.id;
+        let b = bodies[bn]; if (!b) bodies[bn] = b = { m: null, place: null, level: 0, k: 0 };
+        bn++; b.m = m; b.place = place; b.level = level; b.k = -1;
+        ex.body = b;
         lists.solid.push(ex);
       }
       this.shown++;
@@ -112,9 +119,11 @@ export class Shape {
   keep(id, m) { let l = this.last.get(id); if (!l) this.last.set(id, l = new Set()); l.delete(m); l.add(m); if (l.size > 4) l.delete(l.values().next().value); }
   // a car that reaches into the camera is cut open by the game: parts are missing, others have lost corners. The graphics card does that by itself, so the whole car is drawn in its place: the model that has most of the uncut parts.
   // Without one that is like it (a coarser one, for the distance, is not) the game's own cut car is shown
-  whole(R, c, parts) { if (c.d > 7) return null; let best = null, most = parts.length * LIKE; const look = list => { for (const m of list) { if (!m.vao) continue; let n = 0; for (const { q, t } of parts) if (m.has.has(sort(R, q, t))) n++; if (n >= most) { most = n + 0.5; best = m; } } }; look([...this.last.get(c.id) ?? []].reverse()); if (!best && this.count % 20 === 0) { look(this.models.values()); if (best) this.keep(c.id, best); } return best; }
+  whole(R, c, parts) { if (c.d > 7) return null; let best = null, most = parts.length * LIKE; const pL = parts.length, last = this.last.get(c.id);
+    if (last) for (const m of last) { if (!m.vao) continue; let n = 0; for (let i = 0; i < pL; i++) { const p = parts[i]; if (m.has.has(sort(R, p.q, p.t))) n++; } if (n >= most) { most = n; best = m; } }
+    if (!best && this.count % 20 === 0) { for (const m of this.models.values()) { if (!m.vao) continue; let n = 0; for (let i = 0; i < pL; i++) { const p = parts[i]; if (m.has.has(sort(R, p.q, p.t))) n++; } if (n >= most) { most = n + 0.5; best = m; } } if (best) this.keep(c.id, best); } return best; }
   // the corners of a car in its own frame; none if the game has cut it
-  take(pic, c, parts) { const { recs: R, idx: I, scene: s, sceneU: U } = pic, V = pic.corners, F = new Float32Array(V.buffer, V.byteOffset, V.length), Q = s.subarray(N.SCENE + 16, N.SCENE + 32); let o = -1; for (let k = 0; k < U[N.CARS]; k++) if (U[N.CAR + k * 16] === c.id && !U[N.CAR + k * 16 + 1]) o = N.CAR + k * 16; if (o < 0) return null; const unit = i => (i << 22 >> 22) / 511, sx = Q[11] / Q[0], sy = Q[11] / Q[5], list = [];
+  take(pic, c, parts) { const { recs: R, idx: I, scene: s, sceneU: U } = pic, V = pic.corners, F = pic.cornersF ?? (this._takeF?.buffer === V.buffer && this._takeF.byteOffset === V.byteOffset && this._takeF.length >= V.length ? this._takeF : this._takeF = new Float32Array(V.buffer, V.byteOffset, V.length)), Q = s.subarray(N.SCENE + 16, N.SCENE + 32); let o = -1; for (let k = 0; k < U[N.CARS]; k++) if (U[N.CAR + k * 16] === c.id && !U[N.CAR + k * 16 + 1]) o = N.CAR + k * 16; if (o < 0) return null; const unit = i => (i << 22 >> 22) / 511, sx = Q[11] / Q[0], sy = Q[11] / Q[5], list = [];
     for (const r of parts) { const { q, t } = r, n = R[q + 5], v = new Float64Array(n * 11); for (let i = 0; i < n; i++) { const k = I[R[q + 4] + i] * 8, w = 1 / (Q[11] * F[k + 2]), x = (F[k] / 320 - 1) * w * sx - s[o + 13], y = (1 - F[k + 1] / 240) * w * sy - s[o + 14], z = w - s[o + 15], g = V[k + 7]; if (!(w >= 1.001)) return null; const a0 = unit(g), b0 = unit(g >>> 10), d0 = unit(g >>> 20), l = Math.hypot(a0, b0, d0) || 1, a = a0 / l, b = b0 / l, d = d0 / l, e = i * 11; for (let j = 0; j < 3; j++) { const m = o + 4 + j * 3; v[e + j] = x * s[m] + y * s[m + 1] + z * s[m + 2]; v[e + 3 + j] = g ? Math.round((a * s[m] + b * s[m + 1] + d * s[m + 2]) * 256) / 256 : 0; if (!(Math.abs(v[e + j]) <= 3.9)) return null; } v[e + 6] = F[k + 3]; v[e + 7] = F[k + 4]; v[e + 8] = V[k + 5]; }
       const col = R[q + 9], grey = (col & 255) < 35 && (col & 255) === (col >> 8 & 255) && (col & 255) === (col >> 16 & 255);
       list.push({ n, v, t, plain: !t && grey && (!col && !v[8] || r.c === 0) && !v[6] && !v[7], tcw: R[q + 3], over: t === 4, flat: !(R[q] >>> 1 & 1) }); } return list; }

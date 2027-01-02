@@ -161,19 +161,32 @@ void main() { ivec2 at = ivec2(int(aElement & 255u) * 4, int(aElement >> 8)); vE
 export const CAST_FS = F + TEXTURES + `in vec2 vUv; flat in vec4 vE, vS; void main() { int f = int(vE.w); if ((f & 1) == 0 && layer(vE.x, (f & 30) != 0 ? wrap(vUv, f, vS.xy) : vUv, dFdx(vUv), dFdy(vUv)).a < 0.4) discard; }`;
 // ---- what comes from the game's own polygon stream: cars, people, smoke. Corners: x and y in 640 x 480, z = 1 / w; normal seen from the camera
 const STREAM = `
-layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aCol; layout(location = 3) in vec4 aOfs; layout(location = 4) in vec4 aNormal; uniform vec4 uGame; uniform mat4 uWhole; // inverse scales of the game's projection; for bodies from shape.js, whose corners are given in the car's own frame: where the car is
+layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aCol; layout(location = 4) in vec4 aNormal; uniform vec4 uGame; uniform mat4 uWhole; // inverse scales of the game's projection; for bodies from shape.js, whose corners are given in the car's own frame: where the car is
 vec3 place() { if (uWhole[3][3] > 0.5) { vec3 p = aPos;
     if (abs(aUv.x + 24.0) < 0.3) { float a = uWhole[0].w; vec2 d = vec2(aUv.x + 24.0, aUv.y); p.yz += mat2(cos(a),sin(a),-sin(a),cos(a))*d-d; }
     if (aUv.x < -31.9 && aUv.x > -32.1) p.xy -= vec2(aUv.x + 32.0, aUv.y) * smoothstep(8.0, 27.0, length(uWhole[3].xyz)); if (aUv.x < -39.5 && aUv.x > -40.5) p.xy -= vec2(aUv.x + 40.0, aUv.y) * smoothstep(8.0, 28.0, length(uWhole[3].xyz)); if (aUv.x == -36.0 || aUv.x == -35.0) p.x += aUv.y * (float(aUv.x == -36.0) - smoothstep(8.0, 28.0, length(uWhole[3].xyz))); return (uWhole * vec4(p, 1.0)).xyz; } float w = uGame.z / max(aPos.z, 1e-9); return transpose(mat3(uView)) * vec3((aPos.x / 320.0 - 1.0) * w * uGame.x, (1.0 - aPos.y / 240.0) * w * uGame.y, w); }
 `;
-export const CAR_VS = F + PLACE + STREAM + `out vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; if (aUv.x == -35.0) vCol.rgb *= 1.0 - smoothstep(10.0, 26.0, length(uWhole[3].xyz)); vUv = aUv; gl_Position = clip(vP); }`;
+export const CAR_VS = F + PLACE + STREAM + `#ifdef MULTI_DRAW\nflat out int vDraw;\n#endif\nout vec3 vP, vN; out vec4 vCol; out vec2 vUv; flat out vec4 fCol; void main() { vP = place(); vN = aNormal.w == 0.0 ? vec3(0.0) : uWhole[3][3] > 0.5 ? mat3(uWhole) * aNormal.xyz : transpose(mat3(uView)) * aNormal.xyz; vCol = fCol = aCol.bgra; if (aUv.x == -35.0) vCol.rgb *= 1.0 - smoothstep(10.0, 26.0, length(uWhole[3].xyz)); vUv = aUv;
+#ifdef MULTI_DRAW
+vDraw = gl_DrawID;
+#endif
+gl_Position = clip(vP); }`;
 export const CAR_CAST_SOLID_VS = F + STREAM + `uniform mat4 uLight; void main() { vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAR_CAST_VS = F + STREAM + `uniform mat4 uLight; out vec2 vUv; void main() { vUv = aUv; vec4 q = uLight * vec4(place(), 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`;
 export const CAR_CAST_FS = F + `in vec2 vUv; uniform sampler2D uTex; void main() { if (texture(uTex, vUv).a < 0.4) discard; }`;
 // uKind: 0 painted body, 1 textured body, 2 wheels, driver and other parts, 3 glass, 4 thing without normals that stands beside the track, 5 smoke and dust, 6 lights, 7 marks on the ground, 8 hills on the horizon, 9 flames
 export const CAR_FS = F + SKYMAP + HAZE + SHADOW + LIGHT + AROUND + `
-in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; // textured, shading, use alpha, ignore the texture's alpha
-uniform vec4 uBase; uniform bool uFlat; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
+in vec3 vP, vN; in vec4 vCol; in vec2 vUv; flat in vec4 fCol; uniform sampler2D uTex; const bool uHoles = PASS == 1; layout(location = 0) out vec4 o;
+#ifdef MULTI_DRAW
+flat in int vDraw;
+uniform ivec2 uDraw[32];
+uniform sampler2D uCarTex1, uCarTex2, uCarTex3;
+vec4 sampleCar(int s, vec2 u) { return s == 0 ? texture(uTex, u) : s == 1 ? texture(uCarTex1, u) : s == 2 ? texture(uCarTex2, u) : texture(uCarTex3, u); }
+vec4 sampleCarLod(int s, vec2 u, float l) { return s == 0 ? textureLod(uTex, u, l) : s == 1 ? textureLod(uCarTex1, u, l) : s == 2 ? textureLod(uCarTex2, u, l) : textureLod(uCarTex3, u, l); }
+ivec2 carTexSize(int s) { return s == 0 ? textureSize(uTex, 0) : s == 1 ? textureSize(uCarTex1, 0) : s == 2 ? textureSize(uCarTex2, 0) : textureSize(uCarTex3, 0); }
+#else
+uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase; uniform bool uFlat; // textured, shading, use alpha, ignore the texture's alpha
+#endif
 #ifdef WET
 uniform vec2 uFlow; // speed and distance the water has run back along the car
 // Beads in panel coordinates. Their small bright cap and dark foot stay together.
@@ -192,20 +205,36 @@ ${PANELS}${LENS}uniform mat4 uWhole;${BOWL}${TAIL}
 float cover(float d, float w, float px) { return clamp((w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / px); }
 float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 void main() {
-  vec4 k = uFlat ? fCol : vCol; if (uBase.a > 0.0) k.rgb = uBase.rgb; if (uMode.z == 0) k.a = 1.0; vec4 t = vec4(1.0);
-  if (uMode.x == 1) { t = texture(uTex, vUv); if (uKind == 0 && uMode.w == 0) { vec2 n = vec2(textureSize(uTex, 0)), dx = dFdx(vUv) * n, dy = dFdy(vUv) * n; float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)); if (lod < 1.5) { vec4 b = textureLod(uTex, vUv, 2.0) * 0.5 + textureLod(uTex, vUv, 3.0) * 0.5; float a = b.a; t.a = clamp((a - 0.47) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0); } } if (uMode.w == 1) t.a = 1.0; if (uMode.y == 0) k = t; else if (uMode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (uMode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
+#ifdef MULTI_DRAW
+  ivec2 di = uDraw[vDraw]; int dx = di.x, mp = dx >> 4;
+  int kind = dx & 15; ivec4 mode = ivec4(mp & 1, mp >> 1 & 3, mp >> 3 & 1, mp >> 4 & 1);
+  int tSlot = dx >> 9 & 3; bool flatS = (dx >> 11 & 1) != 0;
+  vec4 base = di.y != 0 ? vec4(float(di.y >> 16 & 255) / 255.0, float(di.y >> 8 & 255) / 255.0, float(di.y & 255) / 255.0, 1.0) : vec4(0.0);
+#else
+  int kind = uKind; ivec4 mode = uMode; vec4 base = uBase; bool flatS = uFlat;
+#endif
+  vec4 k = flatS ? fCol : vCol; if (base.a > 0.0) k.rgb = base.rgb; if (mode.z == 0) k.a = 1.0; vec4 t = vec4(1.0);
+  if (mode.x == 1) {
+#ifdef MULTI_DRAW
+    t = sampleCar(tSlot, vUv);
+    if (kind == 0 && mode.w == 0) { vec2 n = vec2(carTexSize(tSlot)), dx = dFdx(vUv) * n, dy = dFdy(vUv) * n; float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)); if (lod < 1.5) { vec4 b = sampleCarLod(tSlot, vUv, 2.0) * 0.5 + sampleCarLod(tSlot, vUv, 3.0) * 0.5; float a = b.a; t.a = clamp((a - 0.47) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0); } }
+#else
+    t = texture(uTex, vUv);
+    if (kind == 0 && mode.w == 0) { vec2 n = vec2(textureSize(uTex, 0)), dx = dFdx(vUv) * n, dy = dFdy(vUv) * n; float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)); if (lod < 1.5) { vec4 b = textureLod(uTex, vUv, 2.0) * 0.5 + textureLod(uTex, vUv, 3.0) * 0.5; float a = b.a; t.a = clamp((a - 0.47) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0); } }
+#endif
+    if (mode.w == 1) t.a = 1.0; if (mode.y == 0) k = t; else if (mode.y == 1) k = vec4(k.rgb * t.rgb, t.a); else if (mode.y == 2) k.rgb = mix(k.rgb, t.rgb, t.a); else k *= t; }
   if (uHoles) { k.a = clamp((k.a - 0.5) / max(fwidth(k.a), 0.05) + 0.5, 0.0, 1.0); }
   vec3 alb = pow(k.rgb, vec3(2.2)), v = -normalize(vP), c;
-  if (uKind == 6) { o = vec4(squeeze(alb * haze(vP).a * 1.6) * min(k.a * 1.2, 1.0), 0.0); return; } // lights: as bright in the picture as in the original, but the brighter what is behind them, the less they add to it, see mixing() in scene.js
-  if (uKind == 9) { o = vec4(squeeze(pow(clamp(k.rgb * 2.0 - 1.06, 0.0, 1.0), vec3(2.2)) * vec3(3.4, 1.7, 0.65) * haze(vP).a), 0.0); return; } // flames from the exhaust: the original doubles and multiplies (grey: no change); here what is brighter than grey shines
-  if (uKind == 8) { vec3 q = normalize(vP), far = clearSky(normalize(vec3(q.x, 0.03, q.z))); o = vec4(squeeze((far * 0.72 + alb * (uSunCol.rgb * 0.05 + ambient(vec3(0, 1, 0)) * 0.2)) * uMisc.x), k.a); return; } // hills on the horizon
+  if (kind == 6) { o = vec4(squeeze(alb * haze(vP).a * 1.6) * min(k.a * 1.2, 1.0), 0.0); return; } // lights: as bright in the picture as in the original, but the brighter what is behind them, the less they add to it, see mixing() in scene.js
+  if (kind == 9) { o = vec4(squeeze(pow(clamp(k.rgb * 2.0 - 1.06, 0.0, 1.0), vec3(2.2)) * vec3(3.4, 1.7, 0.65) * haze(vP).a), 0.0); return; } // flames from the exhaust: the original doubles and multiplies (grey: no change); here what is brighter than grey shines
+  if (kind == 8) { vec3 q = normalize(vP), far = clearSky(normalize(vec3(q.x, 0.03, q.z))); o = vec4(squeeze((far * 0.72 + alb * (uSunCol.rgb * 0.05 + ambient(vec3(0, 1, 0)) * 0.2)) * uMisc.x), k.a); return; } // hills on the horizon
   float open; vec3 l = uSun.xyz;
-  if (uKind == 5) { float s = sunlight(vP, vec3(0, 1, 0)), g = pow(clamp(dot(-v, l), 0.0, 1.0), 6.0); c = mix(alb, vec3(lum(alb)), 0.3) * (uSunCol.rgb * s * (0.2 + 0.8 * g) + around(vP, vec3(0, 1, 0), open)); float behind = uProj.z / max(NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy * 0.5), 0)).r, 1e-7) - 1.0 / gl_FragCoord.w; o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a * clamp(behind * 1.6, 0.0, 1.0)); return; }
-  vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = uKind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
+  if (kind == 5) { float s = sunlight(vP, vec3(0, 1, 0)), g = pow(clamp(dot(-v, l), 0.0, 1.0), 6.0); c = mix(alb, vec3(lum(alb)), 0.3) * (uSunCol.rgb * s * (0.2 + 0.8 * g) + around(vP, vec3(0, 1, 0), open)); float behind = uProj.z / max(NEAR(texelFetch(uNear, ivec2(gl_FragCoord.xy * 0.5), 0)).r, 1e-7) - 1.0 / gl_FragCoord.w; o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a * clamp(behind * 1.6, 0.0, 1.0)); return; }
+  vec3 g = normalize(cross(dFdx(vP), dFdy(vP))); if (dot(g, v) < 0.0) g = -g; vec3 n = dot(vN, vN) > 0.1 ? normalize(vN) : g; if (dot(n, g) < 0.0) n = kind == 3 ? -n : normalize(n - 1.02 * dot(n, g) * g);
   float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); vec3 r = reflect(-v, n), amb = around(vP, n, open); if (uLamps.x > 0.5) { // let the markings show through even in the centre of the beam
     vec3 b = beams(vP, n); amb += b / (1.0 + 0.42 * uMisc.x * lum(b)); } float up = mix(0.55, 1.0, open);
-  if (uKind == 4 || uKind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
-  if (uKind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
+  if (kind == 4 || kind == 7 || vUv.x < -34.5) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; c = alb * (uSunCol.rgb * s / PI * nl + amb); o = vec4(squeeze(hazed(c, vP) * uMisc.x), k.a); return; }
+  if (kind == 3) { float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 sun = uSunCol.rgb * s; float f = fresnel(vec3(0.05), nv).x; vec3 e = mirrored(r, 0.85); c = alb * 0.25 * (sun / PI * nl + amb); float a = clamp((abs(vUv.x+12.0)<0.01 ? 0.21 : 0.45) + f, 0.0, 1.0); c = c * (1.0 - f) + e * f * up + (s > 0.0 ? highlight(n, v, l, 0.12, vec3(0.05)) * sun : vec3(0.0));
 #ifdef WET
     if (uWhole[3].w > 0.5 && dot(vP, vP) < 144.0) {
       float gpx = length(dFdx(vP));
@@ -220,7 +249,7 @@ void main() {
 ${CLEAR}
     o = vec4(squeeze(hazed(c, vP) * uMisc.x), a); return; }
   // paint: colour with a soft shine below a clear, smooth coat
-  bool part = uKind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
+  bool part = kind == 2; float coat = part ? 0.25 : 1.0, rough = part ? 0.55 : 0.42; vec3 f0 = mix(vec3(0.04), alb, part ? 0.0 : 0.12); float f = 0.04 + 0.96 * pow(1.0 - nv, 5.0); f *= coat;
 #ifdef WET
   // wing.js encodes the profile of the folded lip in the UVs. Thin streams
   // gather on that edge, then run down its back face.
@@ -237,7 +266,7 @@ ${CLEAR}
     vec3 L = vec3(dot(uCar[0], vec4(vP, 1.0)), dot(uCar[1], vec4(vP, 1.0)), dot(uCar[2], vec4(vP, 1.0))), G = vec3(dot(uCar[0].xyz, g), dot(uCar[1].xyz, g), dot(uCar[2].xyz, g)); float px = 0.5 * (length(dFdx(vP)) + length(dFdy(vP))), near = 1.0 - smoothstep(0.006, 0.02, px), high = uShape[0].w, across = abs(L.z); vec3 bent = vec3(0.0);
     vec4 spots = texture(uDetail, vec3(L.x * 0.22, (L.y - across) * 0.45, 4)), fine = texture(uDetail, vec3(L.x * 0.9, (L.y - across) * 1.3, 4));
     float dark = max(alb.r, max(alb.g, alb.b)); // black parts are made of carbon fibre, but not what is printed on them: flags, numbers, names
-    if (!(uKind == 0 && uMode.x == 1 && t.a > 0.5) && dark < 0.05 && dark - min(alb.r, min(alb.g, alb.b)) < 0.012 && px < 0.008) { vec2 q = (abs(G.y) > 0.6 ? L.xz : abs(G.z) > 0.6 ? L.xy : L.zy) / 0.011; vec2 i = floor(q); float over = mod(i.x + i.y, 4.0) < 2.0 ? 1.0 : -1.0, show = 1.0 - smoothstep(0.2, 0.62, px / 0.011); vec2 h = fract(q) - 0.5; bent += (over > 0.0 ? uCar[0].xyz * h.x : uCar[2].xyz * h.y) * 0.13 * show; alb += vec3(0.007, 0.0074, 0.0085) * (1.0 + over * 0.8 * show); f0 = mix(f0, vec3(0.055), show); }
+    if (!(kind == 0 && mode.x == 1 && t.a > 0.5) && dark < 0.05 && dark - min(alb.r, min(alb.g, alb.b)) < 0.012 && px < 0.008) { vec2 q = (abs(G.y) > 0.6 ? L.xz : abs(G.z) > 0.6 ? L.xy : L.zy) / 0.011; vec2 i = floor(q); float over = mod(i.x + i.y, 4.0) < 2.0 ? 1.0 : -1.0, show = 1.0 - smoothstep(0.2, 0.62, px / 0.011); vec2 h = fract(q) - 0.5; bent += (over > 0.0 ? uCar[0].xyz * h.x : uCar[2].xyz * h.y) * 0.13 * show; alb += vec3(0.007, 0.0074, 0.0085) * (1.0 + over * 0.8 * show); f0 = mix(f0, vec3(0.055), show); }
     // where nose, middle and tail meet: a gap, with fasteners on both sides
     if (near > 0.0 && uShape[1].w > 0.5) { float slant = inversesqrt(max(1.0 - G.x * G.x, 0.04)); float s1 = abs(G.z) > 0.65 ? L.y : L.z; for (int i = 0; i < 2; i++) { float d = (L.x - (i == 0 ? uShape[1].x - 0.47 : uShape[1].y + 0.47)) * slant, gap = cover(d, 0.0032, px); alb *= 1.0 - 0.92 * gap * near; f *= 1.0 - gap * near; bent += uCar[0].xyz * clamp(d / 0.006, -1.0, 1.0) * cover(d, 0.008, px) * 0.35 * near; vec2 q = vec2(abs(d) - 0.03, (fract(s1 / 0.125) - 0.5) * 0.125); float pin = clamp((0.0075 - length(q)) / px + 0.5, 0.0, 1.0) * near; alb = mix(alb, vec3(0.10), pin); f0 = mix(f0, vec3(0.6), pin); f *= 1.0 - pin; }
       // slits that let the air out above the wheels
@@ -264,7 +293,7 @@ ${PANEL_PAINT}
 #endif
     float speck = near > 0.0 && G.x > 0.25 ? smoothstep(0.25, 0.6, G.x) * step(0.985, hash3(floor(L / 0.014))) * smoothstep(0.48, 0.34, length(fract(L / 0.014) - 0.5)) * near : 0.0; alb = mix(alb, vec3(0.12, 0.098, 0.072), dirt * 0.62); alb *= 1.0 - 0.7 * speck; f *= (1.0 - 0.75 * dirt) * (1.0 - speck); rough = mix(rough, 0.75, dirt); level += dirt * 2.5; amb *= mix(0.5, 1.0, smoothstep(-0.02, 0.22, L.y + max(G.y, 0.0)));
 ${WEATHER}
-${LENS_PAINT}
+${LENS_PAINT.replaceAll('uMode', 'mode')}
     // flakes of metal in the paint; not right in front of the eye, where each would be a white square
     if (px < 0.01 && px > 0.0018 && dark > 0.03) { vec3 i = floor(L / 0.0035); float a = hash3(i), b = hash3(i + 17.0); vec3 m = normalize(n + (vec3(a, b, hash3(i + 31.0)) - 0.5) * 0.7); gleam = pow(max(dot(m, normalize(v + l)), 0.0), 900.0) * (1.0 - dirt) * smoothstep(0.0018, 0.0036, px) * (1.0 - smoothstep(0.0036, 0.007, px)) * 0.35; }
     if (dot(bent, bent) > 1e-5) { n = normalize(n + bent); nl = clamp(dot(n, l), 0.0, 1.0); r = reflect(-v, n); } }

@@ -9,30 +9,56 @@ const VS = F + PLACE + `
 layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUv;
 layout(location=2) in vec4 aCol; layout(location=4) in vec4 aNormal;
 uniform mat4 uWhole;
+#ifdef MULTI_DRAW
+flat out int vDraw;
+#endif
 out vec2 vUv; out vec3 vN,vP,vLocal; out vec4 vCol;
 void main() {
   vLocal = vec3(aPos.x,aPos.y-uWhole[0].w,aPos.z);
   vUv = aUv; vN = mat3(uWhole)*aNormal.xyz; vCol = aCol.bgra;
   vP = (uWhole*vec4(aPos,1.0)).xyz - 2.0*uWhole[1].xyz*(vLocal.y-0.012);
+#ifdef MULTI_DRAW
+  vDraw = gl_DrawID;
+#endif
   gl_Position = clip(vP);
   // Leave space below the screen for lights just outside the chase view.
   gl_Position.y = 0.86*gl_Position.y + 0.14*gl_Position.w;
 }`;
 const FS = F + BOWL + LENS + `
-uniform mat4 uWhole; uniform sampler2D uTex; uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase;
+uniform mat4 uWhole; uniform sampler2D uTex;
+#ifdef MULTI_DRAW
+flat in int vDraw;
+uniform ivec2 uDraw[32];
+uniform sampler2D uCarTex1, uCarTex2, uCarTex3;
+vec4 sampleCar(int s, vec2 u) { return s == 0 ? texture(uTex, u) : s == 1 ? texture(uCarTex1, u) : s == 2 ? texture(uCarTex2, u) : texture(uCarTex3, u); }
+#else
+uniform int uKind; uniform ivec4 uMode; uniform vec4 uBase;
+#endif
 in vec2 vUv; in vec3 vN,vP,vLocal; in vec4 vCol; out vec4 o;
 #define uCar uWhole
 ` + TAIL + `
 void main() {
+#ifdef MULTI_DRAW
+  ivec2 di = uDraw[vDraw]; int dx = di.x, mp = dx >> 4;
+  int kind = dx & 15, tSlot = dx >> 9 & 3;
+  ivec4 mode = ivec4(mp & 1, mp >> 1 & 3, mp >> 3 & 1, mp >> 4 & 1);
+  vec4 base = di.y != 0 ? vec4(float(di.y >> 16 & 255) / 255.0, float(di.y >> 8 & 255) / 255.0, float(di.y & 255) / 255.0, 1.0) : vec4(0.0);
+#else
+  int kind = uKind; ivec4 mode = uMode; vec4 base = uBase;
+#endif
   vec3 n = normalize(vN);
-  vec4 k = uBase.a > 0.0 ? uBase : vCol;
-  if (uMode.x == 1) {
+  vec4 k = base.a > 0.0 ? base : vCol;
+  if (mode.x == 1) {
+#ifdef MULTI_DRAW
+    vec4 t = sampleCar(tSlot,vUv);
+#else
     vec4 t = texture(uTex,vUv);
-    if (uMode.y == 0) k = t; else if (uMode.y == 2) k.rgb = mix(k.rgb,t.rgb,t.a); else k *= t;
+#endif
+    if (mode.y == 0) k = t; else if (mode.y == 2) k.rgb = mix(k.rgb,t.rgb,t.a); else k *= t;
   }
   float up = 0.22 + 0.78*smoothstep(-0.7,0.7,n.y);
   vec3 c = pow(k.rgb, vec3(2.2)) * (uSky.rgb*up + uSunCol.rgb/PI*max(0.0,dot(n,uSun.xyz))) * uMisc.x;
-  if (uKind == 3) {
+  if (kind == 3) {
     c *= 0.28;
     if (abs(vUv.x+16.0)<0.85) {
       vec3 v = reflect(-normalize(vP),uWhole[1].xyz);
@@ -50,7 +76,10 @@ void main() {
   }
   o = vec4(sqrt(max(c,0.0))*0.5,1.0) * (2.0*fract(uWhole[2].w)) * (1.0-smoothstep(10.0,17.0,length(vP)));
 }`;
+const WET_UNITS = [0, 20, 28, 30];
 
+const CMP_NUM = (x, y) => x - y;
+const CMP_LIST = (x, y) => x.bi - y.bi || x.ci - y.ci || x.cu - y.cu || (x.tex ? x.tcw : -1) - (y.tex ? y.tcw : -1) || (x.tex ? x.tp : 0) - (y.tex ? y.tp : 0) || x.c - y.c || x.mode - y.mode || x.base - y.base || x.first - y.first;
 export class Inverted {
   constructor(s) {
     this.s = s; const { gl } = s;
@@ -87,7 +116,7 @@ export class Inverted {
         planes.set(p, d); distance.push(d);
       }
     }
-    distance.sort((x, y) => x - y);
+    distance.sort(CMP_NUM);
     const limit = Math.min(17, distance[2] ?? 17);
     // Fade towards the fourth car's distance before exchanging places.
     const edge = Math.min(19, distance[3] ?? 19);
@@ -155,32 +184,80 @@ export class Inverted {
     box[1] = Math.max(0, box[1] - 0.09); box[3] = Math.min(1, box[3] + 0.09);
     // Sort within each batch (solid, stickers, glass) by car and material state to batch draws.
     list.length = ln;
-    list.sort((x, y) => x.bi - y.bi || x.ci - y.ci || x.cu - y.cu || (x.tex ? x.tcw : -1) - (y.tex ? y.tcw : -1) || (x.tex ? x.tp : 0) - (y.tex ? y.tp : 0) || x.c - y.c || x.mode - y.mode || x.base - y.base || x.first - y.first);
+    list.sort(CMP_LIST);
     if (s.control) s.control.clipControlEXT(s.control.LOWER_LEFT_EXT, s.control.ZERO_TO_ONE_EXT);
     s.plain(); gl.viewport(0,0,a,b); gl.clearColor(0,0,0,0); gl.clearDepth(s.farthest); gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.nearer);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,null); gl.frontFace(gl.CW);
     const p = this.car, u = p.u; gl.useProgram(p.p);
-    let lcu = -1, lc = -1, lmode = -1, lbase = -1, lplace = null, ltcw = -1, ltsp = -1, lcar = -1;
-    let rStart = 0, rCount = 0, rM = null;
-    const flush = () => { if (!rCount) return; gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; rCount = 0; };
-    for (let i = 0; i < ln; i++) {
-      const e = list[i], isCar = e.c < 5 ? 1 : 0;
-      const needTex = e.tex && (ltcw !== e.tcw || ltsp !== e.tp || lcar !== isCar);
-      if (lcu === e.cu && !needTex && lc === e.c && lmode === e.mode && lbase === e.base && lplace === e.place && rM === e.m && rCount && rStart + rCount === e.first) {
-        rCount += e.count; continue;
+    if (s.multi && u.uDraw) {
+      const mdC = s._mdCounts, mdS = s._mdStarts, mdD = s._mdDraw;
+      const stTcw = s._mdTexTcw, stTp = s._mdTexTp, stCar = s._mdTexCar, texMax = s._carTexMax;
+      let lcu = -1, lplace = null, rM = null, lwide = 2, mn = 0, slotN = 0, ldx = -1, ldy = -1;
+      for (let i = 0; i < ln; i++) {
+        const e = list[i], isCar = e.c < 5 ? 1 : 0, wide = e.m.wide;
+        const outerSame = lcu === e.cu && lplace === e.place && rM === e.m;
+        let tSlot = 0, needBind = false, clash = false;
+        if (e.tex) {
+          tSlot = -1;
+          for (let si = 0; si < slotN; si++) if (stTcw[si] === e.tcw && stCar[si] === isCar) {
+            if (stTp[si] === e.tp) { tSlot = si; break; }
+            if ((stTp[si] & 63) === (e.tp & 63)) clash = true;
+          }
+          if (tSlot < 0) needBind = true;
+        }
+        const dx = (e.c & 15) | (e.mode << 4), dy = e.base ? 0x1000000 | (e.base & 0xffffff) : 0;
+        if (outerSame && !needBind && mn > 0 && ldx === (dx | (tSlot << 9)) && ldy === dy && mdS[mn - 1] + mdC[mn - 1] * lwide === e.first * wide) {
+          mdC[mn - 1] += e.count; continue;
+        }
+        if (mn > 0 && (!outerSame || mn === 32 || (needBind && (slotN === texMax || clash)))) {
+          gl.uniform2iv(u.uDraw, mdD, 0, mn * 2);
+          s.multi.multiDrawElementsWEBGL(gl.TRIANGLES, mdC, 0, lwide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mdS, 0, mn);
+          s.stats.draws++; mn = 0;
+          if (needBind && (slotN === texMax || clash)) slotN = 0;
+        }
+        if (!outerSame) {
+          if (lcu !== e.cu) { lcu = e.cu; if (e.cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(e.cu === 2 ? gl.BACK : gl.FRONT); } }
+          if (lplace !== e.place) gl.uniformMatrix4fv(u.uWhole, false, lplace = e.place);
+          if (rM !== e.m) { gl.bindVertexArray((rM = e.m).vao); lwide = wide; }
+        }
+        if (needBind) {
+          if (slotN === texMax || clash) slotN = 0;
+          tSlot = slotN++; stTcw[tSlot] = e.tcw; stTp[tSlot] = e.tp; stCar[tSlot] = isCar;
+          s._bindCarTex(WET_UNITS[tSlot], e.tsp, e.tcw, e.c, e.t);
+        }
+        const dxs = dx | (tSlot << 9), o2 = mn << 1;
+        mdS[mn] = e.first * wide; mdC[mn] = e.count; mdD[o2] = dxs; mdD[o2 + 1] = dy;
+        ldx = dxs; ldy = dy; mn++;
       }
-      flush();
-      if (lcu !== e.cu) { lcu = e.cu; if (e.cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(e.cu === 2 ? gl.BACK : gl.FRONT); } }
-      if (needTex) { ltcw = e.tcw; ltsp = e.tp; lcar = isCar; if (e.c < 5 && s.textures.car(e.tsp, e.tcw)) { if (e.t !== 4) { const k = e.tcw * 64 + (e.tsp & 63), x = s.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); s.tex.delete(k); } } } else s.texture(e.tsp, e.tcw); }
-      if (lc !== e.c) gl.uniform1i(u.uKind, lc = e.c);
-      if (lmode !== e.mode) { lmode = e.mode; gl.uniform4i(u.uMode, e.mode & 1, e.mode >> 1 & 3, e.mode >> 3 & 1, e.mode >> 4 & 1); }
-      if (lbase !== e.base) { lbase = e.base; gl.uniform4f(u.uBase, (e.base >>> 16 & 255) / 255, (e.base >>> 8 & 255) / 255, (e.base & 255) / 255, e.base ? 1 : 0); }
-      if (lplace !== e.place) gl.uniformMatrix4fv(u.uWhole, false, lplace = e.place);
-      if (rM !== e.m) gl.bindVertexArray((rM = e.m).vao);
-      rStart = e.first; rCount = e.count;
+      if (mn) {
+        gl.uniform2iv(u.uDraw, mdD, 0, mn * 2);
+        s.multi.multiDrawElementsWEBGL(gl.TRIANGLES, mdC, 0, lwide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mdS, 0, mn);
+        s.stats.draws++;
+      }
+      gl.activeTexture(gl.TEXTURE0);
+    } else {
+      let lcu = -1, lc = -1, lmode = -1, lbase = -1, lplace = null, ltcw = -1, ltsp = -1, lcar = -1;
+      let rStart = 0, rCount = 0, rM = null;
+      for (let i = 0; i < ln; i++) {
+        const e = list[i], isCar = e.c < 5 ? 1 : 0;
+        const needTex = e.tex && (ltcw !== e.tcw || ltsp !== e.tp || lcar !== isCar);
+        if (lcu === e.cu && !needTex && lc === e.c && lmode === e.mode && lbase === e.base && lplace === e.place && rM === e.m && rCount && rStart + rCount === e.first) {
+          rCount += e.count; continue;
+        }
+        if (rCount) { gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; rCount = 0; }
+        if (lcu !== e.cu) { lcu = e.cu; if (e.cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(e.cu === 2 ? gl.BACK : gl.FRONT); } }
+        if (needTex) { ltcw = e.tcw; ltsp = e.tp; lcar = isCar; if (e.c < 5 && s.textures.car(e.tsp, e.tcw)) { if (e.t !== 4) { const k = e.tcw * 64 + (e.tsp & 63), x = s.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); s.tex.delete(k); } } } else s.texture(e.tsp, e.tcw); }
+        if (lc !== e.c) gl.uniform1i(u.uKind, lc = e.c);
+        if (lmode !== e.mode) { lmode = e.mode; gl.uniform4i(u.uMode, e.mode & 1, e.mode >> 1 & 3, e.mode >> 3 & 1, e.mode >> 4 & 1); }
+        if (lbase !== e.base) { lbase = e.base; gl.uniform4f(u.uBase, (e.base >>> 16 & 255) / 255, (e.base >>> 8 & 255) / 255, (e.base & 255) / 255, e.base ? 1 : 0); }
+        if (lplace !== e.place) gl.uniformMatrix4fv(u.uWhole, false, lplace = e.place);
+        if (rM !== e.m) gl.bindVertexArray((rM = e.m).vao);
+        rStart = e.first; rCount = e.count;
+      }
+      if (rCount) { gl.drawElements(gl.TRIANGLES, rCount, rM.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rM.wide); s.stats.draws++; }
     }
-    flush(); gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
+    gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
     wheels.reflect(this.tyres, limit, this.opacity);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]);
     if (s.control) s.control.clipControlEXT(s.control.LOWER_LEFT_EXT, s.control.NEGATIVE_ONE_TO_ONE_EXT);
