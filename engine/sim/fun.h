@@ -15,7 +15,13 @@ struct TowState { // tow.cpp & contact.cpp: slipstream, start and bounce recover
   f64 start_val, start_t;                // start result (0, 0..1, -1) and remaining launch/burnout timer (s)
   f64 bounce_t, stuck_t, pad[2];         // post-bounce align timer (s), stuck timer (s), spare
 };
-struct JellyState { f64 room[24]; };   // jelly.cpp
+struct JellyState {
+  f64 roll, pitch, heave, sway, surge, squash;
+  f64 v_roll, v_pitch, v_heave, v_sway, v_surge, v_squash;
+  f64 acc_x, acc_y, acc_z;
+  f64 prev_hop, prev_hop_v, prev_push, air_time, trav_base, init;
+  f64 pad[3];
+};   // jelly.cpp
 struct Boost { f64 left, whole, gain, of; }; // seconds left and in all; share of top speed on top; SimFun.boost_of
 struct FunState { DriftState drift; TowState tow; JellyState jelly; Boost boost; };
 
