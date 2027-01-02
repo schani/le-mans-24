@@ -669,11 +669,13 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
       // 2. Post-bounce nose alignment AND wrong-way recovery (never stay backwards > ~0.8 s)
       const f64 s_xy = sqrt(bodies[i].vel.x * bodies[i].vel.x + bodies[i].vel.y * bodies[i].vel.y);
       const V3 fwd_h = unit(V3{m.x.x, m.x.y, 0.0});
-      int seg = -1; SimLine ln;
-      const bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
+      int seg = fun_car ? fun_car(slot_of[i]).line_seg : -1; SimLine ln; // (the road it is on, not the one that crosses over it)
+      bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
+      if (has_ln && abs(ln.side) > 9.0) { seg = -1; has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found; } // (thrown across the grass: another part of the circuit may be nearer)
       const V3 t_trk = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : fwd_h;
       const f64 dot_trk = dot(fwd_h, t_trk);
-      const bool wrong_way = has_ln && dot_trk < 0.35;
+      const bool wrong_way = has_ln && dot_trk < -0.2 && !(fun_out && fun_out(slot_of[i]).drift != 0.0); // (a deep drift into a hairpin points far across the road: that is the driver's business)
+      if (ts && wrong_way) ts->bounce_t = max(ts->bounce_t, 0.5); // (and then all the way round)
       const bool post_bounce = ts && ts->bounce_t > 0.0;
 
       if (post_bounce || wrong_way) {
@@ -972,7 +974,7 @@ void sim_contacts(SimBody *bodies, int n, f64 h) {
 
       const V3 nh = wall_n[i];
       const f64 sin_th = clamp(wall_imp[i] / s0_xy, 0.0, 1.0);
-      int seg = -1; SimLine ln;
+      int seg = fun_car ? fun_car(slot_of[i]).line_seg : -1; SimLine ln;
       const bool has_ln = sim_line(bodies[i].pos.x, bodies[i].pos.y, bodies[i].pos.z, seg, ln) && ln.found;
       V3 t_trk = has_ln ? V3{cos(ln.heading), sin(ln.heading), 0.0} : unit(V3{v0.x, v0.y, 0.0});
       V3 tw = t_trk - nh * dot(t_trk, nh);
