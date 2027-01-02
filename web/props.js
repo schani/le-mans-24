@@ -88,7 +88,7 @@ function propMesh() {
 }
 export class Props {
   constructor(s) { this.s = s; const { gl } = s; this.p = s.program(VS, s.style?.prop.fs ?? FS, s.style?.units); this.near = s.printed ? null : s.program(NEAR_VS, EMPTY); this.shade = s.program(CAST_VS, EMPTY); const M = propMesh(); this.forms = M.forms;
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, M.buf, gl.STATIC_DRAW); [[3, gl.FLOAT, 0], [3, gl.FLOAT, 12], [4, gl.UNSIGNED_BYTE, 24], [2, gl.FLOAT, 28]].forEach(([n, t, at], k) => { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, n, t, t !== gl.FLOAT, 36, at); }); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M.idx, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 4; k < 7; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.list = []; this.squares = []; this.formNames = Object.keys(this.forms); this.groups = this.formNames.map(k => ({ form: this.forms[k], n: 0, at: 0, list: [] })); this.formId = new Map(this.formNames.map((k, i) => [k, i])); }
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, M.buf, gl.STATIC_DRAW); [[3, gl.FLOAT, 0], [3, gl.FLOAT, 12], [4, gl.UNSIGNED_BYTE, 24], [2, gl.FLOAT, 28]].forEach(([n, t, at], k) => { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, n, t, t !== gl.FLOAT, 36, at); }); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M.idx, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 4; k < 7; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.list = []; this.squares = []; this.formNames = Object.keys(this.forms); this.groups = this.formNames.map(k => ({ form: this.forms[k], n: 0, at: 0, idx: new Int32Array(64) })); this.formId = new Map(this.formNames.map((k, i) => [k, i])); }
   // looks for places. T, X, I: the track; flora: name of the country, see plants.js
   plant(T, X, I, flora, gravel) { const { s } = this, { ground, triI, triF } = s.plants, list = this.list = [], every = { recovery: 450, workshop: 260, shelter: 115, ...EVERY.rest, ...(flora === 'france' ? EVERY.france : flora === 'moravia' || flora === 'england' ? EVERY.fields : {}) };
     const mkGrid = stride => { let d = new Float64Array(1024 * stride), n = 0, ni = new Int32Array(2048), nx = new Int32Array(2048), nn = 0, stamp = new Uint32Array(1024), gen = 0; const head = new Map();
@@ -176,36 +176,96 @@ export class Props {
     stands(T, X, I, put, PAIRS);
     furnish(T.garages ?? [], put, (x, y, z, ox, oz, team) => s.crowd?.add(x, y, z, Math.atan2(oz, ox), 3 + team / 8, 1)); s.crowd?.finish();
     if (T.E.length !== 6160) illuminate(T, X, I, list, put, s.surround.lamps);
-    const SQ = 48, sq = new Map(); for (const p of list) { p.fi = this.formId.get(p.form); p.f = new Float32Array(p.data); p.far2 = p.data[5] * p.data[5]; const k = Math.floor(p.at[0] / SQ) * 65536 + Math.floor(p.at[2] / SQ); let b = sq.get(k); if (!b) sq.set(k, b = { list: [], lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9], maxFar: 0 }); b.list.push(p); b.maxFar = Math.max(b.maxFar, p.data[5]); p.data = null; for (let j = 0; j < 3; j++) { const c = p.at[j] + (j === 1 ? p.r / 2 : 0); b.lo[j] = Math.min(b.lo[j], c - p.r); b.hi[j] = Math.max(b.hi[j], c + p.r); } }
-    this.squares = [...sq.values()].map(b => ({ list: b.list, mx: (b.lo[0] + b.hi[0]) / 2, my: (b.lo[1] + b.hi[1]) / 2, mz: (b.lo[2] + b.hi[2]) / 2, r: Math.hypot(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2]) / 2, maxFar: b.maxFar }));
-    const n = list.length; this.list = []; return n; }
+    const SQ = 48, BQ = 192, sq = new Map(), n = list.length;
+    for (let i = 0; i < n; i++) {
+      const p = list[i], ax = p.at[0], ay = p.at[1], az = p.at[2], pr = p.r, pf = p.data[5];
+      const k = Math.floor(ax / SQ) * 65536 + Math.floor(az / SQ);
+      let b = sq.get(k); if (!b) sq.set(k, b = { list: [], x0: 1e9, y0: 1e9, z0: 1e9, x1: -1e9, y1: -1e9, z1: -1e9, maxFar: 0 });
+      b.list.push(p); if (pf > b.maxFar) b.maxFar = pf;
+      const cy = ay + pr * 0.5;
+      if (ax - pr < b.x0) b.x0 = ax - pr; if (ax + pr > b.x1) b.x1 = ax + pr;
+      if (cy - pr < b.y0) b.y0 = cy - pr; if (cy + pr > b.y1) b.y1 = cy + pr;
+      if (az - pr < b.z0) b.z0 = az - pr; if (az + pr > b.z1) b.z1 = az + pr;
+    }
+    // Group 48 m squares into 192 m coarse blocks and pack all prop instances into flat typed arrays
+    const bm = new Map();
+    for (const b of sq.values()) {
+      b.mx = (b.x0 + b.x1) * 0.5; b.my = (b.y0 + b.y1) * 0.5; b.mz = (b.z0 + b.z1) * 0.5;
+      b.r = Math.hypot(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0) * 0.5;
+      const bk = Math.floor(b.mx / BQ) * 65536 + Math.floor(b.mz / BQ);
+      let bl = bm.get(bk); if (!bl) bm.set(bk, bl = []); bl.push(b);
+    }
+    const nb = bm.size, ns = sq.size;
+    const blk = this._blk = new Float64Array(nb * 5), blkR = this._blkR = new Int32Array(nb * 2);
+    const sqA = this._sq = new Float64Array(ns * 5), sqR = this._sqR = new Int32Array(ns * 2);
+    const pXYZR = this._pXYZR = new Float32Array(n * 5), pFi = this._pFi = new Uint16Array(n), pNight = this._pNight = new Uint8Array(n), pData = this._pData = new Float32Array(n * WORDS);
+    let bi = 0, si = 0, pi = 0;
+    for (const bl of bm.values()) {
+      const s0 = si; let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9, bFar = 0;
+      for (let j = 0, bll = bl.length; j < bll; j++) {
+        const b = bl[j], p0 = pi;
+        if (b.x0 < x0) x0 = b.x0; if (b.x1 > x1) x1 = b.x1;
+        if (b.y0 < y0) y0 = b.y0; if (b.y1 > y1) y1 = b.y1;
+        if (b.z0 < z0) z0 = b.z0; if (b.z1 > z1) z1 = b.z1;
+        if (b.maxFar > bFar) bFar = b.maxFar;
+        const s5 = si * 5, s2 = si * 2;
+        sqA[s5] = b.mx; sqA[s5 + 1] = b.my; sqA[s5 + 2] = b.mz; sqA[s5 + 3] = b.r; sqA[s5 + 4] = b.maxFar;
+        const L = b.list;
+        for (let i = 0, ll = L.length; i < ll; i++) {
+          const p = L[i], pd = p.data, p5 = pi * 5, p12 = pi * WORDS;
+          pXYZR[p5] = p.at[0]; pXYZR[p5 + 1] = p.at[1] + p.r * 0.5; pXYZR[p5 + 2] = p.at[2]; pXYZR[p5 + 3] = p.r; pXYZR[p5 + 4] = pd[5] * pd[5];
+          pFi[pi] = this.formId.get(p.form);
+          pNight[pi] = (p.form === 'flood' || p.form === 'strip') ? 1 : 0;
+          for (let d = 0; d < WORDS; d++) pData[p12 + d] = pd[d];
+          pi++;
+        }
+        sqR[s2] = p0; sqR[s2 + 1] = pi; si++;
+      }
+      const b5 = bi * 5, b2 = bi * 2;
+      blk[b5] = (x0 + x1) * 0.5; blk[b5 + 1] = (y0 + y1) * 0.5; blk[b5 + 2] = (z0 + z1) * 0.5; blk[b5 + 3] = Math.hypot(x1 - x0, y1 - y0, z1 - z0) * 0.5; blk[b5 + 4] = bFar;
+      blkR[b2] = s0; blkR[b2 + 1] = si; bi++;
+    }
+    this._nb = nb; this.squares = []; this.list = []; return n; }
   choose(eye, inside, far = 1000) {
-    const { gl } = this.s, G = this.groups, squares = this.squares, ex = eye[0], ez = eye[2], far2 = far * far, mode = inside.k;
+    const { gl } = this.s, G = this.groups, nb = this._nb | 0;
     for (let i = 0; i < G.length; i++) G[i].n = 0;
+    if (!nb) { this.all = 0; return; }
+    const blk = this._blk, blkR = this._blkR, sqA = this._sq, sqR = this._sqR, pXYZR = this._pXYZR, pFi = this._pFi, pNight = this._pNight, pData = this._pData;
+    const ex = eye[0], ez = eye[2], far2 = far * far, mode = inside.k, night = !!this.s.night;
     const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
     let all = 0;
-    for (let si = 0, sl = squares.length; si < sl; si++) {
-      const q = squares[si], qx = q.mx, qy = q.my, qz = q.mz, qr = q.r, qdx = qx - ex, qdz = qz - ez, maxD = (far < q.maxFar ? far : q.maxFar) + qr;
-      if (qdx * qdx + qdz * qdz > maxD * maxD) continue;
-      if (mode === 1) { const px = qx - ox, py = qy - oy, pz = qz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
-      else if (mode === 2) { const da = qx * sx0 + qy * sx1 + qz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = qx * sy0 + qy * sy1 + qz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (qx * sz0 + qy * sz1 + qz * sz2 <= sdr - qr) continue; }
-      else if (!inside(qx, qy, qz, qr)) continue;
-      const L = q.list;
-      for (let i = 0, ll = L.length; i < ll; i++) {
-        const p = L[i], pat = p.at, x = pat[0], y = pat[1], z = pat[2], dx = x - ex, dz = z - ez, d2 = dx * dx + dz * dz;
-        if (d2 > far2 || d2 > p.far2 || (!this.s.night && (p.form === 'flood' || p.form === 'strip'))) continue;
-        const pr = p.r, cy = y + pr * 0.5;
-        if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -pr || a > fd + pr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > pr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > pr * sy) continue; }
-        else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + pr) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + pr) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - pr) continue; }
-        else if (!inside(x, cy, z, pr)) continue;
-        const g = G[p.fi]; g.list[g.n++] = p.f; all += WORDS;
+    for (let bi = 0; bi < nb; bi++) {
+      const b5 = bi * 5, bx = blk[b5], by = blk[b5 + 1], bz = blk[b5 + 2], br = blk[b5 + 3], bmf = blk[b5 + 4], bdx = bx - ex, bdz = bz - ez, bMax = (far < bmf ? far : bmf) + br;
+      if (bdx * bdx + bdz * bdz > bMax * bMax) continue;
+      if (mode === 1) { const px = bx - ox, py = by - oy, pz = bz - oz, a = fx * px + fy * py + fz * pz; if (a < -br || a > fd + br) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > br * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > br * sy) continue; }
+      else if (mode === 2) { const da = bx * sx0 + by * sx1 + bz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + br) continue; const db = bx * sy0 + by * sy1 + bz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + br) continue; if (bx * sz0 + by * sz1 + bz * sz2 <= sdr - br) continue; }
+      else if (!inside(bx, by, bz, br)) continue;
+      for (let si = blkR[bi << 1], se = blkR[(bi << 1) + 1]; si < se; si++) {
+        const s5 = si * 5, qx = sqA[s5], qy = sqA[s5 + 1], qz = sqA[s5 + 2], qr = sqA[s5 + 3], qmf = sqA[s5 + 4], qdx = qx - ex, qdz = qz - ez, maxD = (far < qmf ? far : qmf) + qr;
+        if (qdx * qdx + qdz * qdz > maxD * maxD) continue;
+        if (mode === 1) { const px = qx - ox, py = qy - oy, pz = qz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
+        else if (mode === 2) { const da = qx * sx0 + qy * sx1 + qz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = qx * sy0 + qy * sy1 + qz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (qx * sz0 + qy * sz1 + qz * sz2 <= sdr - qr) continue; }
+        else if (!inside(qx, qy, qz, qr)) continue;
+        for (let pi = sqR[si << 1], pe = sqR[(si << 1) + 1]; pi < pe; pi++) {
+          if (!night && pNight[pi]) continue;
+          const p5 = pi * 5, x = pXYZR[p5], cy = pXYZR[p5 + 1], z = pXYZR[p5 + 2], dx = x - ex, dz = z - ez, d2 = dx * dx + dz * dz;
+          if (d2 > far2 || d2 > pXYZR[p5 + 4]) continue;
+          const pr = pXYZR[p5 + 3];
+          if (mode === 1) { const px = x - ox, py = cy - oy, pz = z - oz, a = fx * px + fy * py + fz * pz; if (a < -pr || a > fd + pr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > pr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > pr * sy) continue; }
+          else if (mode === 2) { const da = x * sx0 + cy * sx1 + z * sx2 - sa; if ((da < 0 ? -da : da) >= sr + pr) continue; const db = x * sy0 + cy * sy1 + z * sy2 - sb; if ((db < 0 ? -db : db) >= sr + pr) continue; if (x * sz0 + cy * sz1 + z * sz2 <= sdr - pr) continue; }
+          else if (!inside(x, cy, z, pr)) continue;
+          const g = G[pFi[pi]];
+          if (g.n === g.idx.length) { const b = new Int32Array(g.n * 2); b.set(g.idx); g.idx = b; }
+          g.idx[g.n++] = pi; all += WORDS;
+        }
       }
     }
     this.all = all; if (!all) return;
     if (!this.data || this.data.length < all) this.data = new Float32Array(all * 2);
-    let at = 0; for (let i = 0; i < G.length; i++) { const g = G[i]; if (!g.n) continue; g.at = at; for (let j = 0; j < g.n; j++, at += WORDS) this.data.set(g.list[j], at); }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, all), gl.STREAM_DRAW);
+    const data = this.data;
+    let at = 0; for (let i = 0; i < G.length; i++) { const g = G[i], gn = g.n; if (!gn) continue; g.at = at; const idx = g.idx; for (let j = 0; j < gn; j++, at += WORDS) { const s = idx[j] * WORDS; data[at] = pData[s]; data[at + 1] = pData[s + 1]; data[at + 2] = pData[s + 2]; data[at + 3] = pData[s + 3]; data[at + 4] = pData[s + 4]; data[at + 5] = pData[s + 5]; data[at + 6] = pData[s + 6]; data[at + 7] = pData[s + 7]; data[at + 8] = pData[s + 8]; data[at + 9] = pData[s + 9]; data[at + 10] = pData[s + 10]; data[at + 11] = pData[s + 11]; } }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, all);
   }
   draw(p, setup) { const { gl } = this.s, G = this.groups; if (!this.all) return; gl.useProgram(p.p); setup?.(p); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.disable(gl.CULL_FACE); for (let i = 0; i < G.length; i++) { const g = G[i]; if (!g.n) continue; const base = g.at * 4; for (let k = 0; k < 3; k++) gl.vertexAttribPointer(4 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, g.form.count, gl.UNSIGNED_SHORT, g.form.first * 2, g.n); this.s.stats.draws++; } gl.bindVertexArray(null); }
 }

@@ -162,10 +162,12 @@ export class Crowd {
       }
       if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; }
     }
+    T.course._rg = null;
     this.finish = () => {
-      const list = [...squares.values()].sort((p, q) => p.key < q.key ? -1 : 1), data = new Float32Array(this.count * WORDS); let at = 0;
-      this.squares = list.map(s => {
-        const first = at, n = s.n, d = s.d, ord = new Int32Array(n);
+      const list = [...squares.values()].sort((p, q) => p.key < q.key ? -1 : 1), ns = list.length, data = new Float32Array(this.count * WORDS); let at = 0;
+      const sqM = this._sqM = new Float64Array(ns * 4), sqFirst = this._sqFirst = new Int32Array(ns), sqN = this._sqN = new Int32Array(ns), sqOwn = this._sqOwn = new Array(ns);
+      for (let si = 0; si < ns; si++) {
+        const s = list[si], first = at, n = s.n, d = s.d, ord = new Int32Array(n);
         for (let i = 0; i < n; i++) ord[i] = i;
         ord.sort((a, b) => d[a * WORDS + 5] - d[b * WORDS + 5]);
         const own = new Float32Array(n);
@@ -175,10 +177,26 @@ export class Crowd {
           data[dst + 4] = d[src + 4]; data[dst + 5] = d[src + 5]; data[dst + 6] = d[src + 6]; data[dst + 7] = d[src + 7];
           own[i] = d[src + 5];
         }
-        const mx = (s.lo0 + s.hi0) / 2, my = (s.lo1 + s.hi1) / 2, mz = (s.lo2 + s.hi2) / 2;
-        return { first, n, own, m: [mx, my, mz], r: norm(s.hi0 - mx, s.hi1 - my, s.hi2 - mz) };
-      });
+        const mx = (s.lo0 + s.hi0) / 2, my = (s.lo1 + s.hi1) / 2, mz = (s.lo2 + s.hi2) / 2, s4 = si * 4;
+        sqM[s4] = mx; sqM[s4 + 1] = my; sqM[s4 + 2] = mz; sqM[s4 + 3] = norm(s.hi0 - mx, s.hi1 - my, s.hi2 - mz);
+        sqFirst[si] = first; sqN[si] = n; sqOwn[si] = own;
+      }
+      // Group consecutive runs of 8 squares into coarse bounding blocks while preserving exact draw order
+      const B = 8, nb = Math.ceil(ns / B), blk = this._blk = new Float64Array(nb * 4);
+      for (let bi = 0; bi < nb; bi++) {
+        let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+        for (let i = bi * B, ie = Math.min(ns, i + B); i < ie; i++) {
+          const s4 = i * 4, mx = sqM[s4], my = sqM[s4 + 1], mz = sqM[s4 + 2], r = sqM[s4 + 3];
+          if (mx - r < x0) x0 = mx - r; if (mx + r > x1) x1 = mx + r;
+          if (my - r < y0) y0 = my - r; if (my + r > y1) y1 = my + r;
+          if (mz - r < z0) z0 = mz - r; if (mz + r > z1) z1 = mz + r;
+        }
+        const b4 = bi * 4;
+        blk[b4] = (x0 + x1) * 0.5; blk[b4 + 1] = (y0 + y1) * 0.5; blk[b4 + 2] = (z0 + z1) * 0.5; blk[b4 + 3] = norm(x1 - x0, y1 - y0, z1 - z0) * 0.5;
+      }
+      this._ns = ns; this._nb = nb; this.squares = [];
       const { gl } = this.s; gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); if (this.count && !this.what) this.take();
+      this.add = null; this.finish = null;
     }; if (!defer) this.finish(); return any; }
   // far away only a part of them, but wider (see `person` in the shader), so that a stand looks just as full: at the start in Suzuka 17,000 would be in the picture, most of them a few pixels high
   draw(eye, inside, { p = this.p, far = 900, light, toward } = {}) {
@@ -187,21 +205,37 @@ export class Crowd {
     const T = gl.TEXTURE_2D_ARRAY; gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.what); gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(T, this.face); gl.activeTexture(gl.TEXTURE0);
     if (light) { gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform3f(p.u.uTo, toward[0], toward[1], toward[2]); }
     this.shown = 0; let from = -1, n = 0;
-    const go = () => { if (n) { const base = from * WORDS * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); this.s.stats.draws++; this.shown += n; } n = 0; };
-    const ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k, squares = this.squares;
+    const stats = this.s.stats, ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k;
+    const sqM = this._sqM, sqFirst = this._sqFirst, sqN = this._sqN, sqOwn = this._sqOwn, blk = this._blk, ns = this._ns | 0, nb = this._nb | 0;
     const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
-    for (let i = 0, L = squares.length; i < L; i++) {
-      const q = squares[i], m = q.m, mx = m[0], my = m[1], mz = m[2], qr = q.r, dx = mx - ex, dz = mz - ez, lim = far + qr;
-      if (dx * dx + dz * dz > lim * lim) continue;
-      if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
-      else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
-      else if (!inside(mx, my, mz, qr)) continue;
-      if (from + n !== q.first) { go(); from = q.first; }
-      let cnt = q.n; const dy = my - ey, most = 1.2 * share(Math.sqrt(dx * dx + dy * dy + dz * dz) - qr);
-      if (most < 1 && !light) for (let lo = cnt = 0, hi = q.n; lo < hi;) { const mid = lo + hi >> 1; if (q.own[mid] < most) cnt = lo = mid + 1; else hi = mid; }
-      n += cnt; if (cnt < q.n) { go(); from = -1; }
+    for (let bi = 0; bi < nb; bi++) {
+      const b4 = bi << 2, bx = blk[b4], by = blk[b4 + 1], bz = blk[b4 + 2], br = blk[b4 + 3], bdx = bx - ex, bdz = bz - ez, blim = far + br;
+      if (bdx * bdx + bdz * bdz > blim * blim) continue;
+      if (mode === 1) { const px = bx - ox, py = by - oy, pz = bz - oz, a = fx * px + fy * py + fz * pz; if (a < -br || a > fd + br) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > br * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > br * sy) continue; }
+      else if (mode === 2) { const da = bx * sx0 + by * sx1 + bz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + br) continue; const db = bx * sy0 + by * sy1 + bz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + br) continue; if (bx * sz0 + by * sz1 + bz * sz2 <= sdr - br) continue; }
+      else if (!inside(bx, by, bz, br)) continue;
+      for (let i = bi << 3, ie = i + 8 < ns ? i + 8 : ns; i < ie; i++) {
+        const s4 = i << 2, mx = sqM[s4], my = sqM[s4 + 1], mz = sqM[s4 + 2], qr = sqM[s4 + 3], dx = mx - ex, dz = mz - ez, lim = far + qr;
+        if (dx * dx + dz * dz > lim * lim) continue;
+        if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
+        else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
+        else if (!inside(mx, my, mz, qr)) continue;
+        const first = sqFirst[i], qn = sqN[i];
+        if (from + n !== first) {
+          if (n) { const base = from * WORDS * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); stats.draws++; this.shown += n; n = 0; }
+          from = first;
+        }
+        let cnt = qn; const dy = my - ey, most = 1.2 * share(Math.sqrt(dx * dx + dy * dy + dz * dz) - qr);
+        if (most < 1 && !light) { const own = sqOwn[i]; for (let lo = cnt = 0, hi = qn; lo < hi;) { const mid = lo + hi >> 1; if (own[mid] < most) cnt = lo = mid + 1; else hi = mid; } }
+        n += cnt;
+        if (cnt < qn) {
+          if (n) { const base = from * WORDS * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); stats.draws++; this.shown += n; n = 0; }
+          from = -1;
+        }
+      }
     }
-    go(); gl.bindVertexArray(null);
+    if (n) { const base = from * WORDS * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, WORDS * 4, base); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, WORDS * 4, base + 16); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); stats.draws++; this.shown += n; }
+    gl.bindVertexArray(null);
   }
 }

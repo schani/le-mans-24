@@ -93,4 +93,5 @@ export function stands(T, X, I, put, pairs) {
       for (let i = 0; i < m; i++) put('seats', x - ox * depth * i / m, a[1] - h * (i + 1) / m, z - oz * depth * i / m, ox, oz, { stretch: [width, h / m, depth / m], pair: pairs[(i + j) % 4 === 0 ? 2 : j % 2], far: 1000 });
     }
   }
+  T.banks = null;
 }

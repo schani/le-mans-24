@@ -308,7 +308,38 @@ export class Things {
         }
       }
     }
-    this.squares = [...squares.values()].map(s => ({ m: [(s.lo0 + s.hi0) / 2, (s.lo1 + s.hi1) / 2, (s.lo2 + s.hi2) / 2], r: Math.hypot(s.hi0 - s.lo0, s.hi1 - s.lo1, s.hi2 - s.lo2) / 2, of: Object.entries(s.of).map(([kind, a]) => ({ kind, ki: this.kindNames.indexOf(kind) * 3, f0: KINDS[kind].far[0], f1: KINDS[kind].far[1], a: new Float32Array(a) })) })); return any; }
+    this.squares = [...squares.values()].map(s => ({ m: [(s.lo0 + s.hi0) / 2, (s.lo1 + s.hi1) / 2, (s.lo2 + s.hi2) / 2], r: Math.hypot(s.hi0 - s.lo0, s.hi1 - s.lo1, s.hi2 - s.lo2) / 2, of: Object.entries(s.of).map(([kind, a]) => ({ kind, ki: this.kindNames.indexOf(kind) * 3, f0: KINDS[kind].far[0], f1: KINDS[kind].far[1], a: new Float32Array(a) })) }));
+    // Build flat 2-level block hierarchy (160 m blocks -> 20 m squares -> kind slices) for fast choose()
+    const BQ = 160, bm = new Map();
+    for (let i = 0, L = this.squares.length; i < L; i++) {
+      const q = this.squares[i], k = Math.floor(q.m[0] / BQ) * 65536 + Math.floor(q.m[2] / BQ);
+      let b = bm.get(k); if (!b) bm.set(k, b = []); b.push(q);
+    }
+    const nb = bm.size, ns = this.squares.length; let no = 0;
+    for (let i = 0; i < ns; i++) no += this.squares[i].of.length;
+    const blk = this._blk = new Float64Array(nb * 4), blkR = this._blkR = new Int32Array(nb * 2);
+    const sq = this._sq = new Float64Array(ns * 4), sqR = this._sqR = new Int32Array(ns * 2);
+    const ofKi = this._ofKi = new Int32Array(no), ofF0 = this._ofF0 = new Float32Array(no), ofF1 = this._ofF1 = new Float32Array(no), ofA = this._ofA = new Array(no);
+    let bi = 0, si = 0, oi = 0;
+    for (const list of bm.values()) {
+      const s0 = si; let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+      for (let i = 0, ll = list.length; i < ll; i++) {
+        const q = list[i], mx = q.m[0], my = q.m[1], mz = q.m[2], qr = q.r;
+        if (mx - qr < x0) x0 = mx - qr; if (mx + qr > x1) x1 = mx + qr;
+        if (my - qr < y0) y0 = my - qr; if (my + qr > y1) y1 = my + qr;
+        if (mz - qr < z0) z0 = mz - qr; if (mz + qr > z1) z1 = mz + qr;
+        const s4 = si * 4, s2 = si * 2, o0 = oi;
+        sq[s4] = mx; sq[s4 + 1] = my; sq[s4 + 2] = mz; sq[s4 + 3] = qr;
+        const of = q.of;
+        for (let j = 0, ol = of.length; j < ol; j++) { const o = of[j]; ofKi[oi] = o.ki; ofF0[oi] = o.f0; ofF1[oi] = o.f1; ofA[oi] = o.a; oi++; }
+        sqR[s2] = o0; sqR[s2 + 1] = oi; si++;
+      }
+      const b4 = bi * 4, b2 = bi * 2;
+      blk[b4] = (x0 + x1) * 0.5; blk[b4 + 1] = (y0 + y1) * 0.5; blk[b4 + 2] = (z0 + z1) * 0.5; blk[b4 + 3] = Math.hypot(x1 - x0, y1 - y0, z1 - z0) * 0.5;
+      blkR[b2] = s0; blkR[b2 + 1] = si; bi++;
+    }
+    this._nb = nb;
+    return any; }
   // a flag: the pole is where the track has corners below one of its sides
   flag(i0, i1, i2, k, X, V, put, cells) {
     let a = i0, b = i1, c = i2;
@@ -334,25 +365,40 @@ export class Things {
   }
   // puts the bodies that `inside` accepts into the buffer. coarse: how many steps less fine
   choose(eye, inside, coarse, far = 1e9) {
-    const { gl } = this.s, G = this.groups, squares = this.squares, ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k;
+    const { gl } = this.s, G = this.groups, nb = this._nb | 0;
     for (let i = 0; i < G.length; i++) G[i].n = 0;
+    if (!nb) { this.all = 0; return; }
+    const blk = this._blk, blkR = this._blkR, sq = this._sq, sqR = this._sqR, ofKi = this._ofKi, ofF0 = this._ofF0, ofF1 = this._ofF1, ofA = this._ofA;
+    const ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k, hasFar = far < 1e8, allCoarse = coarse >= 2 && !hasFar;
     const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
     let all = 0;
-    for (let i = 0, L = squares.length; i < L; i++) {
-      const q = squares[i], m = q.m, mx = m[0], my = m[1], mz = m[2], qr = q.r;
-      const d = Math.sqrt((mx - ex) * (mx - ex) + (my - ey) * (my - ey) + (mz - ez) * (mz - ez)) - qr;
-      if (d > far) continue;
-      if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
-      else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
-      else if (!inside(mx, my, mz, qr)) continue;
-      const of = q.of;
-      for (let j = 0, ol = of.length; j < ol; j++) { const o = of[j], l = (d < o.f0 ? 0 : d < o.f1 ? 1 : 2) + coarse, g = G[o.ki + (l > 2 ? 2 : l)]; g.list[g.n++] = o.a; all += o.a.length; }
+    for (let bi = 0; bi < nb; bi++) {
+      const b4 = bi << 2, bx = blk[b4], by = blk[b4 + 1], bz = blk[b4 + 2], br = blk[b4 + 3];
+      if (hasFar) { const lim = far + br, dx = bx - ex, dy = by - ey, dz = bz - ez; if (dx * dx + dy * dy + dz * dz > lim * lim) continue; }
+      if (mode === 1) { const px = bx - ox, py = by - oy, pz = bz - oz, a = fx * px + fy * py + fz * pz; if (a < -br || a > fd + br) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > br * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > br * sy) continue; }
+      else if (mode === 2) { const da = bx * sx0 + by * sx1 + bz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + br) continue; const db = bx * sy0 + by * sy1 + bz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + br) continue; if (bx * sz0 + by * sz1 + bz * sz2 <= sdr - br) continue; }
+      else if (!inside(bx, by, bz, br)) continue;
+      for (let si = blkR[bi << 1], se = blkR[(bi << 1) + 1]; si < se; si++) {
+        const s4 = si << 2, mx = sq[s4], my = sq[s4 + 1], mz = sq[s4 + 2], qr = sq[s4 + 3];
+        if (mode === 1) { const px = mx - ox, py = my - oy, pz = mz - oz, a = fx * px + fy * py + fz * pz; if (a < -qr || a > fd + qr) continue; const vx = rx * px + ry * py + rz * pz; if ((vx < 0 ? -vx : vx) - a * tx > qr * sx) continue; const vy = ux * px + uy * py + uz * pz; if ((vy < 0 ? -vy : vy) - a * ty > qr * sy) continue; }
+        else if (mode === 2) { const da = mx * sx0 + my * sx1 + mz * sx2 - sa; if ((da < 0 ? -da : da) >= sr + qr) continue; const db = mx * sy0 + my * sy1 + mz * sy2 - sb; if ((db < 0 ? -db : db) >= sr + qr) continue; if (mx * sz0 + my * sz1 + mz * sz2 <= sdr - qr) continue; }
+        else if (!inside(mx, my, mz, qr)) continue;
+        const o0 = sqR[si << 1], o1 = sqR[(si << 1) + 1];
+        if (allCoarse) {
+          for (let j = o0; j < o1; j++) { const g = G[ofKi[j] + 2], a = ofA[j]; g.list[g.n++] = a; all += a.length; }
+        } else {
+          const dx = mx - ex, dy = my - ey, dz = mz - ez, d = Math.sqrt(dx * dx + dy * dy + dz * dz) - qr;
+          if (d > far) continue;
+          for (let j = o0; j < o1; j++) { const l = (d < ofF0[j] ? 0 : d < ofF1[j] ? 1 : 2) + coarse, g = G[ofKi[j] + (l > 2 ? 2 : l)], a = ofA[j]; g.list[g.n++] = a; all += a.length; }
+        }
+      }
     }
     this.all = all; if (!all) return;
     if (!this.data || this.data.length < all) this.data = new Float32Array(Math.ceil(all * 1.5));
-    let at = 0; for (let i = 0; i < G.length; i++) { const g = G[i]; if (!g.n) continue; g.at = at; for (let j = 0; j < g.n; j++) { const a = g.list[j]; this.data.set(a, at); at += a.length; } g.count = (at - g.at) / WORDS; }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, all), gl.STREAM_DRAW);
+    const data = this.data;
+    let at = 0; for (let i = 0; i < G.length; i++) { const g = G[i]; if (!g.n) continue; g.at = at; const list = g.list; for (let j = 0, gn = g.n; j < gn; j++) { const a = list[j]; data.set(a, at); at += a.length; } g.count = (at - g.at) / WORDS; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, all);
   }
   draw(p, setup, open = false, coarse = 0) { const { gl } = this.s, G = this.groups; if (!this.all) return; gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); let now = null; const arr = Array.isArray(p); for (let i = 0; i < G.length; i++) { const g = G[i]; if (!g.n) continue; const q = arr ? p[g.stack ? 0 : 1] : p; if (q !== now) { gl.useProgram((now = q).p); setup?.(q); } if (open || g.open) gl.disable(gl.CULL_FACE); else gl.enable(gl.CULL_FACE); const f = coarse ? this.forms[g.kind][Math.min(g.l + coarse, 2)] : g.form, base = g.at * 4; for (let k = 0; k < 4; k++) gl.vertexAttribPointer(3 + k, 4, gl.FLOAT, false, WORDS * 4, base + k * 16); gl.drawElementsInstanced(gl.TRIANGLES, f.count, gl.UNSIGNED_SHORT, f.first * 2, g.count); this.s.stats.draws++; } gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); }
 }
