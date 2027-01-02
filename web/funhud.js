@@ -114,7 +114,7 @@ export class FunHud {
     const rem = (4 - r) * (31 / 30) - (time - this._redAt);
     if (rem <= 0.44 || rem > 3.16) { h.show = false; return h; }
     h.show = true;
-    h.progress = clamp((3.10 - rem) / (3.10 - 0.95), 0, 1.16);
+    h.progress = clamp((3.10 - rem) / (3.10 - 1.30), 0, 1);
     h.inZone = rem <= 1.30 && rem >= 0.60;
     h.sweet = clamp(1 - Math.abs(rem - 0.95) / 0.35, 0, 1);
     const fadeIn = clamp((3.10 - rem) / 0.22, 0, 1);
