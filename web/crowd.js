@@ -1,6 +1,6 @@
 // People beside the track. The game has walls with pictures of rows of people; here every one of them stands or sits for himself, in his own clothes, and does something: waits, takes pictures, claps, and throws up his arms when the cars come.
 // They are modelled as round bodies by formula. Pictures of them are taken once, from 8 sides in 16 poses, with the direction of every spot and what it is (skin, shirt, trousers), so that each can be lit and dressed anew.
-import { PLACE, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, HEAD, SCREEN } from './glsl.js'; import { F, AROUND } from './shaders.js'; import { PAIRS } from './garage.js';
+import { PLACE, SKYMAP, HAZE, SHADOW, LIGHT, MIRRORS, HEAD, SCREEN } from './glsl.js'; import { F, AROUND } from './shaders.js'; import { PAIRS } from './garage.js'; import { roadGrid } from './things.js';
 const NEAR = 80, LEAST = 0.28, share = d => Math.max(LEAST, Math.min(1, (NEAR / Math.max(d, 1)) ** 1.25)); // metres up to which all of them are drawn; share of them at a distance
 const SQ = 24, WORDS = 8, SIDES = 8, POSES = 16, BUILDS = 4, CW = 64, CH = 128; // side of the squares; numbers for each person; pictures: from so many sides, in so many poses, of so many people; size of one
 // pictures of the game with people. rows: parts of the picture (top to bottom) that show one row each; wall: the picture has no holes, what is behind the people becomes concrete; seats: from here on down it shows seats on a slope
@@ -98,14 +98,88 @@ export class Crowd {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, mid); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.face, 0, b); gl.blitFramebuffer(0, 0, w, h, 0, 0, w >> 1, h >> 1, gl.COLOR_BUFFER_BIT, gl.LINEAR); }
     for (const t of [this.what, this.face]) { gl.bindTexture(T, t); gl.generateMipmap(T); } gl.bindFramebuffer(gl.FRAMEBUFFER, null); for (const r of parts) gl.deleteRenderbuffer(r); for (const f of [big, mid, small]) gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.takeP = null; }
   // reads the rows from the panels; uses: for each element what its picture shows. Panels with holes go (`keep`, as in things.js), the others stay as plain walls; result: whether triangles were moved
-  plant(T, X, V, I, uses, defer = false) { const { E } = T, squares = new Map(), taken = new Set(), roads = [], RC = 32, rg = new Map(); T.course.edges.forEach((e, k) => { if (k % 3 === 0) { const p = [(e[0] + e[3]) / 2, (e[2] + e[5]) / 2]; roads.push(p); const q = Math.floor(p[0] / RC) * 65536 + Math.floor(p[1] / RC); let l = rg.get(q); if (!l) rg.set(q, l = []); l.push(p); } }); let seed = 7, any = false; const ground = (x, z) => this.s.surround.ground(x, z); const r = () => { seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0; return ((seed ^ seed >>> 13) >>> 0) / 4294967296; }, road = (x, z) => { const cx = Math.floor(x / RC), cz = Math.floor(z / RC); let b = 1e18, at = null; for (let rad = 0; rad <= 6; rad++) { for (let i = -rad; i <= rad; i++) for (let j = -rad; j <= rad; j++) { if (rad && Math.abs(i) < rad && Math.abs(j) < rad) continue; const l = rg.get((cx + i) * 65536 + cz + j); if (!l) continue; for (let q = 0; q < l.length; q++) { const p = l[q], d = (p[0] - x) ** 2 + (p[1] - z) ** 2; if (d < b) { b = d; at = p; } } } if (b <= (rad * RC) ** 2) return at; } for (const q of roads) { const d = (q[0] - x) ** 2 + (q[1] - z) ** 2; if (d < b) { b = d; at = q; } } return at; };
-    this.count = 0; this.walls = new Set(); const add = (x, y, z, look, sits, baked, most = 1) => { const k = Math.round(x / 0.36) + ',' + Math.round(z / 0.36) + ',' + Math.round(y / 1.2); if (taken.has(k)) return; taken.add(k); const q = Math.floor(x / SQ) + ',' + Math.floor(z / SQ); let s = squares.get(q); if (!s) squares.set(q, s = { a: [], lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9] }); s.a.push([x, y, z, 1.62 + 0.26 * r(), look + (r() - 0.5) * 0.9, r() * most, +sits, baked]); [x, y, z].forEach((v, j) => { s.lo[j] = Math.min(s.lo[j], v - (j === 1 ? 0 : 0.6)); s.hi[j] = Math.max(s.hi[j], v + (j === 1 ? 2.2 : 0.6)); }); this.count++; }; this.add = add; // (props.js adds more)
-    E.forEach((e, k) => { const use = uses[k]; if (!use) return; if (use.wall) this.walls.add(k); const kept = [], gone = []; for (let i = e.first; i < e.first + e.count; i += 3) { const id = [I[i], I[i + 1], I[i + 2]], P = id.map(v => [X[v * 8], X[v * 8 + 1], X[v * 8 + 2], X[v * 8 + 4], X[v * 8 + 5], (V[v * 8 + 3] >>> 8 & 255) / 255]), [a, b, c] = P, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2], nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = norm(nx, ny, nz) || 1, up = Math.abs(ny) / l, vs = P.map(p => p[4]), base = Math.floor(Math.min(...vs) + 0.01), lo = Math.min(...vs) - base, hi = Math.max(...vs) - base;
-        if (up < 0.3) { const row = use.rows.find(([p, q]) => lo > p - 0.06 && hi < q + 0.06); if (!row) { kept.push(...id); continue; } (use.wall ? kept : gone).push(...id); // the triangle of a panel that stands on the ground, as in things.js
-          let best = null, d = 1e9; for (const [i, j, m] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) { const q = Math.abs(P[i][4] - P[j][4]); if (q < d) { d = q; best = [P[i], P[j], P[m]]; } } const [A, B, C] = best, dx = B[0] - A[0], dz = B[2] - A[2], len = norm(dx, dz); if (len < 0.3) continue; const f = clamp(((C[0] - A[0]) * dx + (C[2] - A[2]) * dz) / (len * len)); if (C[1] < A[1] + (B[1] - A[1]) * f) continue; const at = road((A[0] + B[0]) / 2, (A[2] + B[2]) / 2); let ox = dz / len, oz = -dx / len; if ((at[0] - A[0]) * ox + (at[1] - A[2]) * oz < 0) { ox = -ox; oz = -oz; } const look = Math.atan2(oz, ox), n = Math.floor(len / 0.5); for (let line = 0; line < (use.wall ? 2 : 1); line++) for (let j = 0; j < n; j++) { if (r() < 0.1) continue; const q = (j + 0.5 + (r() - 0.5) * 0.5) / n, y = A[1] + (B[1] - A[1]) * q; let out = (use.wall ? line ? 1.05 : 0.3 : 0.0) + (r() - 0.5) * 0.35, x = A[0] + dx * q, z = A[2] + dz * q, h = y; const meadow = !use.wall && Math.abs(ground(x, z) - y) < 0.5; if (meadow) { out = (r() - 0.5) * 5; const g = ground(x + ox * out, z + oz * out); if (Math.abs(g - y) < 1.2) h = g; else out = 0; } add(x + ox * out, h, z + oz * out, look, r() < (use.wall ? line ? 0.96 : 0.1 : 0.12), A[5] + (B[5] - A[5]) * q); } }
-        else { kept.push(...id); if (use.seats && lo > use.seats - 0.06 && up < 0.97) { const Y = P.map(p => p[1]), y0 = Math.min(...Y), y1 = Math.max(...Y), rise = 0.42; let ox = nx * Math.sign(ny), oz = nz * Math.sign(ny); const m = norm(ox, oz) || 1; ox /= m; oz /= m; const look = Math.atan2(oz, ox); for (let y = Math.ceil(y0 / rise) * rise; y < y1; y += rise) { const cut = []; for (let j = 0; j < 3; j++) { const p = P[j], q = P[(j + 1) % 3]; if ((p[1] - y) * (q[1] - y) < 0) { const f = (y - p[1]) / (q[1] - p[1]); cut.push([p[0] + (q[0] - p[0]) * f, p[2] + (q[2] - p[2]) * f]); } } if (cut.length < 2) continue; const [p, q] = cut, len = norm(q[0] - p[0], q[1] - p[1]), n = Math.floor(len / 0.62); for (let j = 0; j < n; j++) { if (r() < 0.45) continue; const f = (j + 0.5) / n; add(p[0] + (q[0] - p[0]) * f, y - 0.35, p[1] + (q[1] - p[1]) * f, look, r() < 0.8, a[5]); } } } } }
-      if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; } });
-    this.finish = () => { const list = [...squares.entries()].sort((p, q) => p[0] < q[0] ? -1 : 1).map(x => x[1]), data = new Float32Array(this.count * WORDS); let at = 0; this.squares = list.map(s => { const first = at; s.a.sort((p, q) => p[5] - q[5]); /* (by chance, so that any first part of them is spread evenly) */ for (const p of s.a) data.set(p, at++ * WORDS); const m = s.lo.map((x, j) => (x + s.hi[j]) / 2); return { first, n: s.a.length, own: Float32Array.from(s.a, p => p[5]), m, r: norm(...s.hi.map((x, j) => x - m[j])) }; }); const { gl } = this.s; gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); if (this.count && !this.what) this.take(); }; if (!defer) this.finish(); return any; }
+  plant(T, X, V, I, uses, defer = false) { const { E } = T, squares = new Map(), taken = new Set(), rg = roadGrid(T.course), rgX = rg.rx, rgZ = rg.rz; let seed = 7, any = false; const ground = (x, z) => this.s.surround.ground(x, z); const r = () => { seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0; return ((seed ^ seed >>> 13) >>> 0) / 4294967296; };
+    this.count = 0; this.walls = new Set();
+    const add = (x, y, z, look, sits, baked, most = 1) => {
+      const ix = Math.round(x / 0.36) + 0x20000, iz = Math.round(z / 0.36) + 0x20000, iy = Math.round(y / 1.2) + 0x800;
+      const k = (ix >= 0 && ix < 0x40000 && iz >= 0 && iz < 0x40000 && iy >= 0 && iy < 0x1000) ? (ix * 0x40000 + iz) * 0x1000 + iy : (ix - 0x20000) + ',' + (iz - 0x20000) + ',' + (iy - 0x800);
+      if (taken.has(k)) return; taken.add(k);
+      const cx = Math.floor(x / SQ), cz = Math.floor(z / SQ), q = cx * 65536 + cz;
+      let s = squares.get(q); if (!s) squares.set(q, s = { key: cx + ',' + cz, d: new Float64Array(64 * WORDS), n: 0, lo0: 1e9, lo1: 1e9, lo2: 1e9, hi0: -1e9, hi1: -1e9, hi2: -1e9 });
+      let o = s.n * WORDS; if (o + WORDS > s.d.length) { const b = new Float64Array(s.d.length * 2); b.set(s.d); s.d = b; }
+      const d = s.d; d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = 1.62 + 0.26 * r(); d[o + 4] = look + (r() - 0.5) * 0.9; d[o + 5] = r() * most; d[o + 6] = +sits; d[o + 7] = baked; s.n++;
+      if (x - 0.6 < s.lo0) s.lo0 = x - 0.6; if (x + 0.6 > s.hi0) s.hi0 = x + 0.6;
+      if (y < s.lo1) s.lo1 = y; if (y + 2.2 > s.hi1) s.hi1 = y + 2.2;
+      if (z - 0.6 < s.lo2) s.lo2 = z - 0.6; if (z + 0.6 > s.hi2) s.hi2 = z + 0.6;
+      this.count++;
+    }; this.add = add; // (props.js adds more)
+    const kept = [], gone = [];
+    for (let k = 0, el = E.length; k < el; k++) { const use = uses[k]; if (!use) continue; const e = E[k]; if (use.wall) this.walls.add(k); kept.length = 0; gone.length = 0;
+      const rows = use.rows, rLen = rows.length, wall = use.wall, seats = use.seats;
+      for (let i = e.first, end = e.first + e.count; i < end; i += 3) {
+        const i0 = I[i], i1 = I[i + 1], i2 = I[i + 2], o0 = i0 * 8, o1 = i1 * 8, o2 = i2 * 8;
+        const ax = X[o0], ay = X[o0 + 1], az = X[o0 + 2], bx = X[o1], by = X[o1 + 1], bz = X[o1 + 2], cx = X[o2], cy = X[o2 + 1], cz = X[o2 + 2];
+        const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = norm(nx, ny, nz) || 1, up = Math.abs(ny) / l;
+        const v0 = X[o0 + 5], v1 = X[o1 + 5], v2 = X[o2 + 5], vmin = v0 < v1 ? (v0 < v2 ? v0 : v2) : (v1 < v2 ? v1 : v2), vmax = v0 > v1 ? (v0 > v2 ? v0 : v2) : (v1 > v2 ? v1 : v2), base = Math.floor(vmin + 0.01), lo = vmin - base, hi = vmax - base;
+        if (up < 0.3) {
+          let rowOk = false; for (let ri = 0; ri < rLen; ri++) { const rr = rows[ri]; if (lo > rr[0] - 0.06 && hi < rr[1] + 0.06) { rowOk = true; break; } }
+          if (!rowOk) { kept.push(i0, i1, i2); continue; }
+          if (wall) kept.push(i0, i1, i2); else gone.push(i0, i1, i2);
+          const q01 = Math.abs(v0 - v1), q12 = Math.abs(v1 - v2), q20 = Math.abs(v2 - v0);
+          let a = o0, b = o1, c = o2;
+          if (q12 < q01 && q12 <= q20) { a = o1; b = o2; c = o0; }
+          else if (q20 < q01 && q20 < q12) { a = o2; b = o0; c = o1; }
+          const Ax = X[a], Ay = X[a + 1], Az = X[a + 2], Bx = X[b], By = X[b + 1], Bz = X[b + 2], Cx = X[c], Cy = X[c + 1], Cz = X[c + 2];
+          const dx = Bx - Ax, dz = Bz - Az, len = norm(dx, dz); if (len < 0.3) continue;
+          const f = clamp(((Cx - Ax) * dx + (Cz - Az) * dz) / (len * len)); if (Cy < Ay + (By - Ay) * f) continue;
+          const rp = rg.nearest((Ax + Bx) / 2, (Az + Bz) / 2);
+          let ox = dz / len, oz = -dx / len; if ((rgX[rp] - Ax) * ox + (rgZ[rp] - Az) * oz < 0) { ox = -ox; oz = -oz; }
+          const look = Math.atan2(oz, ox), n = Math.floor(len / 0.5), Ab = (V[a + 3] >>> 8 & 255) / 255, Bb = (V[b + 3] >>> 8 & 255) / 255, dB = Bb - Ab, dY = By - Ay;
+          for (let line = 0; line < (wall ? 2 : 1); line++) for (let j = 0; j < n; j++) {
+            if (r() < 0.1) continue;
+            const q = (j + 0.5 + (r() - 0.5) * 0.5) / n, y = Ay + dY * q;
+            let out = (wall ? line ? 1.05 : 0.3 : 0.0) + (r() - 0.5) * 0.35, x = Ax + dx * q, z = Az + dz * q, h = y;
+            if (!wall && Math.abs(ground(x, z) - y) < 0.5) { out = (r() - 0.5) * 5; const g = ground(x + ox * out, z + oz * out); if (Math.abs(g - y) < 1.2) h = g; else out = 0; }
+            add(x + ox * out, h, z + oz * out, look, r() < (wall ? line ? 0.96 : 0.1 : 0.12), Ab + dB * q);
+          }
+        } else {
+          kept.push(i0, i1, i2);
+          if (seats && lo > seats - 0.06 && up < 0.97) {
+            const y0 = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy), y1 = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy), rise = 0.42;
+            const sgn = Math.sign(ny); let ox = nx * sgn, oz = nz * sgn; const m = norm(ox, oz) || 1; ox /= m; oz /= m; const look = Math.atan2(oz, ox), ab = (V[o0 + 3] >>> 8 & 255) / 255;
+            for (let y = Math.ceil(y0 / rise) * rise; y < y1; y += rise) {
+              let cn = 0, c0x = 0, c0z = 0, c1x = 0, c1z = 0;
+              if ((ay - y) * (by - y) < 0) { const f = (y - ay) / (by - ay); c0x = ax + (bx - ax) * f; c0z = az + (bz - az) * f; cn = 1; }
+              if ((by - y) * (cy - y) < 0) { const f = (y - by) / (cy - by); const px = bx + (cx - bx) * f, pz = bz + (cz - bz) * f; if (!cn) { c0x = px; c0z = pz; } else { c1x = px; c1z = pz; } cn++; }
+              if ((cy - y) * (ay - y) < 0) { const f = (y - cy) / (ay - cy); const px = cx + (ax - cx) * f, pz = cz + (az - cz) * f; if (!cn) { c0x = px; c0z = pz; } else if (cn === 1) { c1x = px; c1z = pz; } cn++; }
+              if (cn < 2) continue;
+              const len = norm(c1x - c0x, c1z - c0z), n = Math.floor(len / 0.62);
+              for (let j = 0; j < n; j++) { if (r() < 0.45) continue; const f = (j + 0.5) / n; add(c0x + (c1x - c0x) * f, y - 0.35, c0z + (c1z - c0z) * f, look, r() < 0.8, ab); }
+            }
+          }
+        }
+      }
+      if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; }
+    }
+    this.finish = () => {
+      const list = [...squares.values()].sort((p, q) => p.key < q.key ? -1 : 1), data = new Float32Array(this.count * WORDS); let at = 0;
+      this.squares = list.map(s => {
+        const first = at, n = s.n, d = s.d, ord = new Int32Array(n);
+        for (let i = 0; i < n; i++) ord[i] = i;
+        ord.sort((a, b) => d[a * WORDS + 5] - d[b * WORDS + 5]);
+        const own = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          const src = ord[i] * WORDS, dst = at++ * WORDS;
+          data[dst] = d[src]; data[dst + 1] = d[src + 1]; data[dst + 2] = d[src + 2]; data[dst + 3] = d[src + 3];
+          data[dst + 4] = d[src + 4]; data[dst + 5] = d[src + 5]; data[dst + 6] = d[src + 6]; data[dst + 7] = d[src + 7];
+          own[i] = d[src + 5];
+        }
+        const mx = (s.lo0 + s.hi0) / 2, my = (s.lo1 + s.hi1) / 2, mz = (s.lo2 + s.hi2) / 2;
+        return { first, n, own, m: [mx, my, mz], r: norm(s.hi0 - mx, s.hi1 - my, s.hi2 - mz) };
+      });
+      const { gl } = this.s; gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); if (this.count && !this.what) this.take();
+    }; if (!defer) this.finish(); return any; }
   // far away only a part of them, but wider (see `person` in the shader), so that a stand looks just as full: at the start in Suzuka 17,000 would be in the picture, most of them a few pixels high
   draw(eye, inside, { p = this.p, far = 900, light, toward } = {}) {
     const { gl } = this.s; if (!this.count) return;

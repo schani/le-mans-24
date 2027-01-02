@@ -106,6 +106,39 @@ void main() { vec3 n = normalize(vN), v = -normalize(vP), g = n, alb; float d = 
   float open, nl = clamp(dot(n, uSun.xyz), 0.0, 1.0), nv = clamp(dot(n, v), 0.02, 1.0); if (part == 6) nl = nl + 0.45 * clamp(-dot(n, uSun.xyz), 0.0, 1.0); float s = nl > 0.0 ? sunlight(vP, g) : 0.0; vec3 amb = around(vP, n, open), r = reflect(-v, n); if (uLamps.x > 0.5) amb += beams(vP, n); vec3 sun = uSunCol.rgb * s * mix(1.0, ao, 0.45);
   vec3 c = alb * (sun / PI * nl + amb * ao) + (s > 0.0 ? highlight(n, v, uSun.xyz, rough, f0) * sun : vec3(0.0)) + mirrored(r, rough * 6.0) * envBrdf(f0, rough, nv) * open * ao * mix(0.3, 1.0, smoothstep(-0.1, 0.3, r.y)); o = vec4(squeeze(hazed(c, vP) * uMisc.x), 1.0); }`.replace('TYRE_IN', '4.8');
 const NEAR_VS = F + PLACE + PUT + `void main() { vec3 n; gl_Position = clip(put(n) - uEye.xyz); }`, CAST_VS = F + PUT + `uniform mat4 uLight; uniform vec3 uFrom; void main() { vec3 n; vec4 q = uLight * vec4(put(n) - uFrom, 1.0); gl_Position = vec4(q.xy * 2.0 - 1.0, DEPTH(q.z), 1.0); }`, EMPTY = F + `void main() { }`;
+// Shared 32 m road-edge spatial grid (used by things.js and crowd.js)
+export function roadGrid(course) {
+  if (course._rg) return course._rg;
+  const edges = course.edges, RC = 32, n = Math.ceil(edges.length / 3);
+  const rx = new Float64Array(n), rz = new Float64Array(n), next = new Int32Array(n), head = new Map();
+  let m = 0;
+  for (let k = 0, el = edges.length; k < el; k += 3) {
+    const e = edges[k], x = (e[0] + e[3]) / 2, z = (e[2] + e[5]) / 2;
+    rx[m] = x; rz[m] = z;
+    const q = Math.floor(x / RC) * 65536 + Math.floor(z / RC);
+    next[m] = head.get(q) ?? -1; head.set(q, m++);
+  }
+  const nearest = (x, z) => {
+    const cx = Math.floor(x / RC), cz = Math.floor(z / RC);
+    let b = 1e18, at = -1;
+    for (let rad = 0; rad <= 6; rad++) {
+      for (let i = -rad; i <= rad; i++) for (let j = -rad; j <= rad; j++) {
+        if (rad && Math.abs(i) < rad && Math.abs(j) < rad) continue;
+        for (let p = head.get((cx + i) * 65536 + cz + j); p !== undefined && p >= 0; p = next[p]) {
+          const dx = rx[p] - x, dz = rz[p] - z, d = dx * dx + dz * dz;
+          if (d < b || (d === b && p < at)) { b = d; at = p; }
+        }
+      }
+      if (b <= (rad * RC) * (rad * RC)) return at;
+    }
+    for (let p = 0; p < m; p++) {
+      const dx = rx[p] - x, dz = rz[p] - z, d = dx * dx + dz * dz;
+      if (d < b || (d === b && p < at)) { b = d; at = p; }
+    }
+    return at;
+  };
+  return course._rg = { rx, rz, nearest };
+}
 export class Things {
   dry() { return [0, 1].map(k => this.s.program(VS, (this.s.style?.thing.fs ?? FS).replace('void main()', `const int KIND = ${k};\nvoid main()`), this.s.style?.units)); }
   wet() { return [0, 1].map(k => this.s.program(VS, FS.replace('void main()', `\n#define WET\nconst int KIND = ${k};\nvoid main()`))); }
@@ -113,42 +146,192 @@ export class Things {
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, M.verts, gl.STATIC_DRAW); for (let k = 0; k < 3; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 36, k * 12); } gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M.idx, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 3; k < 7; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); this.squares = [];
     this.kindNames = Object.keys(KINDS); this.groups = []; for (let ki = 0; ki < this.kindNames.length; ki++) { const kind = this.kindNames[ki]; for (let l = 0; l < 3; l++) this.groups.push({ kind, l, stack: kind === 'stack', open: kind === 'walk' || kind === 'rail' || kind === 'flag', form: this.forms[kind][l], n: 0, at: 0, count: 0, list: [] }); } }
   // reads the panels. uses: for each element what its picture shows, or null. Triangles that are replaced go to the end of their element, which ends before them from then on (`keep`)
-  plant(T, X, V, I, uses) { const { E } = T, tops = new Map(), CELL = 4, key = (x, z) => Math.floor(x / CELL) * 65536 + Math.floor(z / CELL), found = []; this.squares = []; T.banks = []; let any = false;
-    const roads = [], RC = 32, rg = new Map(); T.course.edges.forEach((e, k) => { if (k % 3 === 0) { const p = [(e[0] + e[3]) / 2, (e[2] + e[5]) / 2]; roads.push(p); const q = Math.floor(p[0] / RC) * 65536 + Math.floor(p[1] / RC); let l = rg.get(q); if (!l) rg.set(q, l = []); l.push(p); } });
-    const road = (x, z) => { const cx = Math.floor(x / RC), cz = Math.floor(z / RC); let b = 1e18; for (let rad = 0; rad <= 6; rad++) { for (let i = -rad; i <= rad; i++) for (let j = -rad; j <= rad; j++) { if (rad && Math.abs(i) < rad && Math.abs(j) < rad) continue; const l = rg.get((cx + i) * 65536 + cz + j); if (!l) continue; for (let q = 0; q < l.length; q++) { const r = l[q], d = (r[0] - x) ** 2 + (r[1] - z) ** 2; if (d < b) b = d; } } if (b <= (rad * RC) ** 2) return Math.sqrt(b); } for (const r of roads) { const d = (r[0] - x) ** 2 + (r[1] - z) ** 2; if (d < b) b = d; } return Math.sqrt(b); };
-    E.forEach((e, k) => { const use = uses[k]; if (!use) return;
-      if (use.is === 'wall') { T.D[k * 16 + 12] = -1; return; }
+  plant(T, X, V, I, uses) { const { E } = T, CELL = 4; this.squares = []; T.banks = []; let any = false;
+    const rg = roadGrid(T.course), rgX = rg.rx, rgZ = rg.rz;
+    const road = (x, z) => { const p = rg.nearest(x, z); if (p < 0) return 1e9; const dx = rgX[p] - x, dz = rgZ[p] - z; return Math.sqrt(dx * dx + dz * dz); };
+    // flat storage for top triangles (9 floats per tri: ax,ay,az, bx,by,bz, cx,cy,cz) and linked-list grid
+    let topD = new Float64Array(512 * 9), topN = 0, topNi = new Int32Array(1024), topNx = new Int32Array(1024), topNn = 0;
+    const topHead = new Map();
+    const addTop = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      const id = topN++; if (topN * 9 > topD.length) { const b = new Float64Array(topD.length * 2); b.set(topD); topD = b; }
+      const o = id * 9; topD[o] = ax; topD[o + 1] = ay; topD[o + 2] = az; topD[o + 3] = bx; topD[o + 4] = by; topD[o + 5] = bz; topD[o + 6] = cx; topD[o + 7] = cy; topD[o + 8] = cz;
+      const x0 = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx), x1 = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+      const z0 = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz), z1 = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+      for (let x = Math.floor(x0 / CELL), xe = Math.floor(x1 / CELL); x <= xe; x++) for (let z = Math.floor(z0 / CELL), ze = Math.floor(z1 / CELL); z <= ze; z++) {
+        const q = x * 65536 + z;
+        if (topNn === topNi.length) { const a = new Int32Array(topNn * 2), b = new Int32Array(topNn * 2); a.set(topNi); b.set(topNx); topNi = a; topNx = b; }
+        topNi[topNn] = id; topNx[topNn] = topHead.get(q) ?? -1; topHead.set(q, topNn++);
+      }
+    };
+    let foundI = new Int32Array(4096 * 4), foundN = 0;
+    const addFound = (k, i0, i1, i2) => {
+      if ((foundN + 1) * 4 > foundI.length) { const b = new Int32Array(foundI.length * 2); b.set(foundI); foundI = b; }
+      const o = foundN++ * 4; foundI[o] = k; foundI[o + 1] = i0; foundI[o + 2] = i1; foundI[o + 3] = i2;
+    };
+    const kept = [], gone = [];
+    for (let k = 0, el = E.length; k < el; k++) { const use = uses[k]; if (!use) continue; const e = E[k];
+      if (use.is === 'wall') { T.D[k * 16 + 12] = -1; continue; }
       if (use.is === 'post' && (e.pcw >>> 24 & 7) === 2) T.D[k * 16 + 12] = -use.at;
-      const kept = [], gone = []; for (let i = e.first; i < e.first + e.count; i += 3) { const id = [I[i], I[i + 1], I[i + 2]], P = id.map(v => [X[v * 8], X[v * 8 + 1], X[v * 8 + 2], X[v * 8 + 4], X[v * 8 + 5], (V[v * 8 + 3] >>> 8 & 255) / 255]), [a, b, c] = P, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2], ny = uz * vx - ux * vz, l = Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx) || 1, flat = Math.abs(ny) > 0.7 * l, vs = P.map(p => p[4]), low = Math.floor(Math.min(...vs) + 0.01), inPart = !use.v || Math.min(...vs) - low > use.v[0] - 0.06 && Math.max(...vs) - low < use.v[1] + 0.06;
-        if (use.is === 'bank') { kept.push(...id); terrace(P, T.banks); continue; }
-        if (use.is === 'board') { kept.push(...id); if (!flat) found.push({ use, k, P }); continue; }
-        if (use.is === 'tops' || use.is === 'stack' && flat && (!use.also || inPart)) { gone.push(...id); const x0 = Math.min(a[0], b[0], c[0]), x1 = Math.max(a[0], b[0], c[0]), z0 = Math.min(a[2], b[2], c[2]), z1 = Math.max(a[2], b[2], c[2]); for (let x = Math.floor(x0 / CELL); x <= Math.floor(x1 / CELL); x++) for (let z = Math.floor(z0 / CELL); z <= Math.floor(z1 / CELL); z++) { const q = x * 65536 + z; if (!tops.has(q)) tops.set(q, []); tops.get(q).push(P); } continue; }
-        if (flat || !inPart || use.is === 'post' && false) { kept.push(...id); continue; } (use.is === 'post' ? kept : gone).push(...id); found.push({ use, k, P }); }
-      if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; } });
+      kept.length = 0; gone.length = 0; const is = use.is, uvRange = use.v, also = use.also;
+      for (let i = e.first, end = e.first + e.count; i < end; i += 3) {
+        const i0 = I[i], i1 = I[i + 1], i2 = I[i + 2], o0 = i0 * 8, o1 = i1 * 8, o2 = i2 * 8;
+        const ax = X[o0], ay = X[o0 + 1], az = X[o0 + 2], bx = X[o1], by = X[o1 + 1], bz = X[o1 + 2], cx = X[o2], cy = X[o2 + 1], cz = X[o2 + 2];
+        const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.hypot(nx, ny, nz) || 1, flat = Math.abs(ny) > 0.7 * l;
+        let inPart = true;
+        if (uvRange) { const v0 = X[o0 + 5], v1 = X[o1 + 5], v2 = X[o2 + 5], vmin = v0 < v1 ? (v0 < v2 ? v0 : v2) : (v1 < v2 ? v1 : v2), vmax = v0 > v1 ? (v0 > v2 ? v0 : v2) : (v1 > v2 ? v1 : v2), low = Math.floor(vmin + 0.01); inPart = vmin - low > uvRange[0] - 0.06 && vmax - low < uvRange[1] + 0.06; }
+        if (is === 'bank') { kept.push(i0, i1, i2); terrace([[ax, ay, az, X[o0 + 4], X[o0 + 5], (V[o0 + 3] >>> 8 & 255) / 255], [bx, by, bz, X[o1 + 4], X[o1 + 5], (V[o1 + 3] >>> 8 & 255) / 255], [cx, cy, cz, X[o2 + 4], X[o2 + 5], (V[o2 + 3] >>> 8 & 255) / 255]], T.banks); continue; }
+        if (is === 'board') { kept.push(i0, i1, i2); if (!flat) addFound(k, i0, i1, i2); continue; }
+        if (is === 'tops' || is === 'stack' && flat && (!also || inPart)) { gone.push(i0, i1, i2); addTop(ax, ay, az, bx, by, bz, cx, cy, cz); continue; }
+        if (flat || !inPart) { kept.push(i0, i1, i2); continue; }
+        if (is === 'post') kept.push(i0, i1, i2); else gone.push(i0, i1, i2);
+        addFound(k, i0, i1, i2);
+      }
+      if (gone.length) { any = true; I.set(kept, e.first); I.set(gone, e.first + kept.length); e.keep = kept.length; }
+    }
     // height of the tops of the stacks at a place, or null
-    const top = (x, z, y) => { for (const [a, b, c] of tops.get(key(x, z)) ?? []) { const d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]); if (Math.abs(d) < 1e-6) continue; const s = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d, t = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d; if (s < -0.02 || t < -0.02 || s + t > 1.02) continue; const h = a[1] * s + b[1] * t + c[1] * (1 - s - t); if (Math.abs(h - y) < 0.7) return h; } return null; };
-    const squares = new Map(), put = (kind, A, B, u0, u1, out, lean, h, deep, v0, v1, k, baked) => { const x = (A[0] + B[0]) / 2, z = (A[2] + B[2]) / 2, q = Math.floor(x / SQ) * 65536 + Math.floor(z / SQ); let s = squares.get(q); if (!s) squares.set(q, s = { lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9], of: {} }); (s.of[kind] ??= []).push(...A, u0, ...B, u1, Math.atan2(out[1], out[0]), lean, h, deep, v0, v1, k, baked); for (const p of [A, B]) for (let j = 0; j < 3; j++) { s.lo[j] = Math.min(s.lo[j], p[j] - (j === 1 ? 0 : 0.3)); s.hi[j] = Math.max(s.hi[j], p[j] + (j === 1 ? h : 0.3)); } }, taken = new Map(), free = (kind, x, z, far) => { const c = 1, i = Math.floor(x / c), j = Math.floor(z / c); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const o of taken.get(kind + ((i + a) * 65536 + j + b)) ?? []) if (Math.hypot(o[0] - x, o[1] - z) < far) return false; const q = kind + (i * 65536 + j); if (!taken.has(q)) taken.set(q, []); taken.get(q).push([x, z]); return true; };
-    this.n = { stack: 0, rail: 0, post: 0, flag: 0 }; let flagCells = null; for (const { use, k, P } of found) { if (use.is === 'board') {
-        // One triangle has the whole top edge. Reject roofs, narrow returns,
-        // sloping banners and the short adverts painted on barriers.
-        const [a, b, c] = P.sort((p, q) => q[1] - p[1]), dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz);
-        if (l < 6 || b[1] - c[1] < 1.85 || a[1] - b[1] > 0.18 || Math.min(Math.hypot(c[0] - a[0], c[2] - a[2]), Math.hypot(c[0] - b[0], c[2] - b[2])) > 0.24) continue;
-        if (!free('w', a[0] + dx / 2, a[2] + dz / 2, 0.9)) continue;
-        const count = Math.round(l / 2.3), end = i => [0, 1, 2].map(j => a[j] + (b[j] - a[j]) * i / count);
-        for (let i = 0; i < count; i++) put('walk', end(i), end(i + 1), 0, 1, [dz / l, -dx / l], 0, 1, 1, 0, 1, k, 0.85);
+    const top = (x, z, y) => {
+      const q = Math.floor(x / CELL) * 65536 + Math.floor(z / CELL);
+      for (let p = topHead.get(q); p !== undefined && p >= 0; p = topNx[p]) {
+        const o = topNi[p] * 9, ax = topD[o], az = topD[o + 2], bx = topD[o + 3], bz = topD[o + 5], cx = topD[o + 6], cz = topD[o + 8];
+        const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(d) < 1e-6) continue;
+        const s = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d; if (s < -0.02) continue;
+        const t = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d; if (t < -0.02 || s + t > 1.02) continue;
+        const h = topD[o + 1] * s + topD[o + 4] * t + topD[o + 7] * (1 - s - t);
+        if (Math.abs(h - y) < 0.7) return h;
+      }
+      return null;
+    };
+    const squares = new Map();
+    const put = (kind, ax, ay, az, u0, bx, by, bz, u1, ox, oz, lean, h, deep, v0, v1, k, baked) => {
+      const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5, q = Math.floor(mx / SQ) * 65536 + Math.floor(mz / SQ);
+      let s = squares.get(q); if (!s) squares.set(q, s = { lo0: 1e9, lo1: 1e9, lo2: 1e9, hi0: -1e9, hi1: -1e9, hi2: -1e9, of: {} });
+      let arr = s.of[kind]; if (!arr) s.of[kind] = arr = [];
+      arr.push(ax, ay, az, u0, bx, by, bz, u1, Math.atan2(oz, ox), lean, h, deep, v0, v1, k, baked);
+      const x0 = (ax < bx ? ax : bx) - 0.3, x1 = (ax > bx ? ax : bx) + 0.3;
+      const y0 = ay < by ? ay : by, y1 = (ay > by ? ay : by) + h;
+      const z0 = (az < bz ? az : bz) - 0.3, z1 = (az > bz ? az : bz) + 0.3;
+      if (x0 < s.lo0) s.lo0 = x0; if (y0 < s.lo1) s.lo1 = y0; if (z0 < s.lo2) s.lo2 = z0;
+      if (x1 > s.hi0) s.hi0 = x1; if (y1 > s.hi1) s.hi1 = y1; if (z1 > s.hi2) s.hi2 = z1;
+    };
+    // 4 integer-keyed spatial grids for free(): 0=walk, 1=stack, 2=rail, 3=post
+    const takenHeads = [new Map(), new Map(), new Map(), new Map()];
+    let tkX = new Float64Array(4096), tkZ = new Float64Array(4096), tkNext = new Int32Array(4096), tkN = 0;
+    const free = (ki, x, z, far) => {
+      const H = takenHeads[ki], ix = Math.floor(x), iz = Math.floor(z), far2 = far * far * 1.000001;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+        for (let p = H.get((ix + a) * 65536 + iz + b); p !== undefined && p >= 0; p = tkNext[p]) {
+          const dx = tkX[p] - x, dz = tkZ[p] - z;
+          if (dx * dx + dz * dz < far2 && Math.hypot(dx, dz) < far) return false;
+        }
+      }
+      if (tkN === tkX.length) { const ax = new Float64Array(tkN * 2), az = new Float64Array(tkN * 2), an = new Int32Array(tkN * 2); ax.set(tkX); az.set(tkZ); an.set(tkNext); tkX = ax; tkZ = az; tkNext = an; }
+      const q = ix * 65536 + iz; tkX[tkN] = x; tkZ[tkN] = z; tkNext[tkN] = H.get(q) ?? -1; H.set(q, tkN++);
+      return true;
+    };
+    this.n = { stack: 0, rail: 0, post: 0, flag: 0 }; let flagCells = null;
+    for (let fi = 0; fi < foundN; fi++) {
+      const fo = fi * 4, k = foundI[fo], use = uses[k], is = use.is;
+      const i0 = foundI[fo + 1] * 8, i1 = foundI[fo + 2] * 8, i2 = foundI[fo + 3] * 8;
+      if (is === 'board') {
+        let a = i0, b = i1, c = i2;
+        if (X[b + 1] > X[a + 1]) { const t = a; a = b; b = t; }
+        if (X[c + 1] > X[b + 1]) { const t = b; b = c; c = t; if (X[b + 1] > X[a + 1]) { const t2 = a; a = b; b = t2; } }
+        const ax = X[a], ay = X[a + 1], az = X[a + 2], bx = X[b], by = X[b + 1], bz = X[b + 2], cx = X[c], cy = X[c + 1], cz = X[c + 2];
+        const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);
+        if (l < 6 || by - cy < 1.85 || ay - by > 0.18 || Math.min(Math.hypot(cx - ax, cz - az), Math.hypot(cx - bx, cz - bz)) > 0.24) continue;
+        if (!free(0, ax + dx / 2, az + dz / 2, 0.9)) continue;
+        const count = Math.round(l / 2.3), dy = by - ay, ox = dz / l, oz = -dx / l;
+        for (let i = 0; i < count; i++) {
+          put('walk', ax + dx * i / count, ay + dy * i / count, az + dz * i / count, 0, ax + dx * (i + 1) / count, ay + dy * (i + 1) / count, az + dz * (i + 1) / count, 1, ox, oz, 0, 1, 1, 0, 1, k, 0.85);
+        }
         continue;
       }
-      if (use.is === 'flag') { if (!flagCells) { flagCells = new Map(); for (let i = 0; i < X.length; i += 8) { const q = Math.floor(X[i]) * 65536 + Math.floor(X[i + 2]); let l = flagCells.get(q); if (!l) flagCells.set(q, l = []); l.push(i); } } this.flag(P, k, X, put, flagCells); continue; } // the triangle of a panel that stands on the ground: two corners with the same height in the picture, the third above them
-      let best = null, d = 1e9; for (const [i, j, m] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) { const q = Math.abs(P[i][4] - P[j][4]); if (q < d) { d = q; best = [P[i], P[j], P[m]]; } } let [a, b, c] = best; if (Math.abs(c[4] - a[4]) < 0.1) continue; const dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz); if (len < 0.3) continue; const f = clamp(((c[0] - a[0]) * dx + (c[2] - a[2]) * dz) / (len * len)), foot = a[1] + (b[1] - a[1]) * f, h = c[1] - foot; if (h < 0.35 || h > 6) continue;
-      let out = [dz / len, -dx / len]; const mx = (a[0] + b[0]) / 2, mz = (a[2] + b[2]) / 2, y = (a[1] + b[1]) / 2 + h, off = (c[0] - a[0] - dx * f) * out[0] + (c[2] - a[2] - dz * f) * out[1], hit = e => top(mx + out[0] * e, mz + out[1] * e, y) !== null, inn = hit(0.25), ex = hit(-0.25); const sure = use.is === 'stack' && inn !== ex, turn = sure ? inn : road(mx + out[0] * 1.5, mz + out[1] * 1.5) > road(mx - out[0] * 1.5, mz - out[1] * 1.5); if (turn) out = [-out[0], -out[1]]; const lean = turn ? -off : off;
+      if (is === 'flag') {
+        if (!flagCells) {
+          const nv = X.length >> 3, head = new Map(), next = new Int32Array(nv);
+          for (let i = 0, vi = 0; vi < nv; i += 8, vi++) { const q = Math.floor(X[i]) * 65536 + Math.floor(X[i + 2]); next[vi] = head.get(q) ?? -1; head.set(q, vi); }
+          flagCells = { head, next };
+        }
+        this.flag(i0, i1, i2, k, X, V, put, flagCells); continue;
+      }
+      // the triangle of a panel that stands on the ground: two corners with the same height in the picture, the third above them
+      const v0 = X[i0 + 5], v1 = X[i1 + 5], v2 = X[i2 + 5];
+      const q01 = Math.abs(v0 - v1), q12 = Math.abs(v1 - v2), q20 = Math.abs(v2 - v0);
+      let a = i0, b = i1, c = i2;
+      if (q12 < q01 && q12 <= q20) { a = i1; b = i2; c = i0; }
+      else if (q20 < q01 && q20 < q12) { a = i2; b = i0; c = i1; }
+      let av = X[a + 5], cv = X[c + 5]; if (Math.abs(cv - av) < 0.1) continue;
+      let ax = X[a], ay = X[a + 1], az = X[a + 2], au = X[a + 4], ab = (V[a + 3] >>> 8 & 255) / 255;
+      let bx = X[b], by = X[b + 1], bz = X[b + 2], bu = X[b + 4], bb = (V[b + 3] >>> 8 & 255) / 255;
+      const cx = X[c], cy = X[c + 1], cz = X[c + 2];
+      const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz); if (len < 0.3) continue;
+      const f = clamp(((cx - ax) * dx + (cz - az) * dz) / (len * len)), foot = ay + (by - ay) * f, h = cy - foot; if (h < 0.35 || h > 6) continue;
+      let ox = dz / len, oz = -dx / len;
+      const mx = (ax + bx) / 2, mz = (az + bz) / 2, y = (ay + by) / 2 + h, off = (cx - ax - dx * f) * ox + (cz - az - dz * f) * oz;
+      const inn = top(mx + ox * 0.25, mz + oz * 0.25, y) !== null, ex = top(mx - ox * 0.25, mz - oz * 0.25, y) !== null;
+      const sure = is === 'stack' && inn !== ex, turn = sure ? inn : road(mx + ox * 1.5, mz + oz * 1.5) > road(mx - ox * 1.5, mz - oz * 1.5);
+      if (turn) { ox = -ox; oz = -oz; } const lean = turn ? -off : off;
       // A and B so that the front looks outwards
-      if (dx * out[1] - dz * out[0] < 0) [a, b] = [b, a]; const at = q => [0, 1, 2, 3, 5].map(j => a[j] + (b[j] - a[j]) * q), v0 = a[4], v1 = c[4], turned = v1 < v0 ? 1 : -1;
-      if (use.is === 'stack') { const n = Math.max(1, Math.round(len / 0.62)), w = len / n; let deep = 0; if (sure) while (deep < 2.4 && top(mx - out[0] * (deep + 0.2), mz - out[1] * (deep + 0.2), y) !== null) deep += 0.2; const rows = clamp(Math.round(deep / Math.max(0.55, w * 0.9)), 1, 3), D = rows > 1 || deep > 0.4 ? Math.min(Math.max(deep / rows, 0.45), w * 1.25) : w; for (let r = 0; r < rows; r++) for (let i = 0; i < n; i++) { const q0 = at((i + 0.5) / n), x = q0[0] - out[0] * (r + 0.5) * D, z = q0[2] - out[1] * (r + 0.5) * D; if (!free('s', x, z, w * 0.62)) continue; const uc = (Math.floor(q0[3] * use.cols) + 0.5) / use.cols, tx = (b[0] - a[0]) / len * w / 2, tz = (b[2] - a[2]) / len * w / 2, k2 = Math.floor(Math.min(v0, v1) + 0.01), e = 0.04 * (use.v[1] - use.v[0]), lo = k2 + use.v[1] - e, hi = k2 + use.v[0] + e + (use.also ? 0.14 : 0); const rise = (b[1] - a[1]) / (2 * n); put('stack', [x - tx, q0[1] - 0.02 - rise, z - tz], [x + tx, q0[1] - 0.02 + rise, z + tz], uc, uc, out, 0, h + 0.02, D, turned > 0 ? lo : hi, turned > 0 ? hi : lo, k, q0[4]); this.n.stack++; } }
-      else if (use.is === 'rail') { if (use.v[1] < 1 && Math.max(v0, v1) - Math.floor(Math.min(v0, v1) + 0.01) > use.v[1] + 0.1) continue; const n = Math.max(1, Math.round(len / 4)); if (!free('r', mx, mz, 0.5) && len > 2) continue; for (let i = 0; i < n; i++) { const p = at(i / n), q = at((i + 1) / n); put('rail', p.slice(0, 3), q.slice(0, 3), p[3], q[3], out, lean, h, 1, v0, v1, k, (p[4] + q[4]) / 2); this.n.rail++; } }
-      else { const [ua, ub] = [a[3], b[3]], lo = Math.min(ua, ub), hi = Math.max(ua, ub); if (hi - lo < 0.01 || (hi - lo) / len > 2) continue; for (let u = Math.ceil(lo - use.at) + use.at; u <= hi; u++) { const p = at((u - ua) / (ub - ua)); if (!free('p', p[0], p[2], 0.6)) continue; const r = 0.035, tx = (b[0] - a[0]) / len * r, tz = (b[2] - a[2]) / len * r; put('post', [p[0] - tx, p[1], p[2] - tz], [p[0] + tx, p[1], p[2] + tz], u, u, out, lean, h, 2 * r, v0, v1, k, p[4]); this.n.post++; } } }
-    this.squares = [...squares.values()].map(s => ({ m: s.lo.map((x, j) => (x + s.hi[j]) / 2), r: Math.hypot(...s.hi.map((x, j) => x - s.lo[j])) / 2, of: Object.entries(s.of).map(([kind, a]) => ({ kind, ki: this.kindNames.indexOf(kind) * 3, f0: KINDS[kind].far[0], f1: KINDS[kind].far[1], a: new Float32Array(a) })) })); return any; }
+      if (dx * oz - dz * ox < 0) { const t = ax; ax = bx; bx = t; const t1 = ay; ay = by; by = t1; const t2 = az; az = bz; bz = t2; const t3 = au; au = bu; bu = t3; const t4 = ab; ab = bb; bb = t4; av = X[b + 5]; }
+      const adx = bx - ax, ady = by - ay, adz = bz - az, adu = bu - au, adb = bb - ab, turned = cv < av ? 1 : -1;
+      if (is === 'stack') {
+        const n = Math.max(1, Math.round(len / 0.62)), w = len / n;
+        let deep = 0; if (sure) while (deep < 2.4 && top(mx - ox * (deep + 0.2), mz - oz * (deep + 0.2), y) !== null) deep += 0.2;
+        const rows = clamp(Math.round(deep / Math.max(0.55, w * 0.9)), 1, 3), D = rows > 1 || deep > 0.4 ? Math.min(Math.max(deep / rows, 0.45), w * 1.25) : w;
+        const tx = adx / len * w / 2, tz = adz / len * w / 2, k2 = Math.floor(Math.min(av, cv) + 0.01), ee = 0.04 * (use.v[1] - use.v[0]), lo = k2 + use.v[1] - ee, hi = k2 + use.v[0] + ee + (use.also ? 0.14 : 0), rise = ady / (2 * n), pv0 = turned > 0 ? lo : hi, pv1 = turned > 0 ? hi : lo;
+        for (let r = 0; r < rows; r++) for (let i = 0; i < n; i++) {
+          const q = (i + 0.5) / n, qx = ax + adx * q, qy = ay + ady * q, qz = az + adz * q, x = qx - ox * (r + 0.5) * D, z = qz - oz * (r + 0.5) * D;
+          if (!free(1, x, z, w * 0.62)) continue;
+          const uc = (Math.floor((au + adu * q) * use.cols) + 0.5) / use.cols;
+          put('stack', x - tx, qy - 0.02 - rise, z - tz, uc, x + tx, qy - 0.02 + rise, z + tz, uc, ox, oz, 0, h + 0.02, D, pv0, pv1, k, ab + adb * q);
+          this.n.stack++;
+        }
+      } else if (is === 'rail') {
+        if (use.v[1] < 1 && Math.max(av, cv) - Math.floor(Math.min(av, cv) + 0.01) > use.v[1] + 0.1) continue;
+        const n = Math.max(1, Math.round(len / 4));
+        if (!free(2, mx, mz, 0.5) && len > 2) continue;
+        for (let i = 0; i < n; i++) {
+          const f0 = i / n, f1 = (i + 1) / n;
+          put('rail', ax + adx * f0, ay + ady * f0, az + adz * f0, au + adu * f0, ax + adx * f1, ay + ady * f1, az + adz * f1, au + adu * f1, ox, oz, lean, h, 1, av, cv, k, (ab + adb * f0 + ab + adb * f1) / 2);
+          this.n.rail++;
+        }
+      } else {
+        const lo = au < bu ? au : bu, hi = au > bu ? au : bu;
+        if (hi - lo < 0.01 || (hi - lo) / len > 2) continue;
+        const r = 0.035, tx = adx / len * r, tz = adz / len * r;
+        for (let u = Math.ceil(lo - use.at) + use.at; u <= hi; u++) {
+          const q = (u - au) / adu, px = ax + adx * q, py = ay + ady * q, pz = az + adz * q;
+          if (!free(3, px, pz, 0.6)) continue;
+          put('post', px - tx, py, pz - tz, u, px + tx, py, pz + tz, u, ox, oz, lean, h, 2 * r, av, cv, k, ab + adb * q);
+          this.n.post++;
+        }
+      }
+    }
+    this.squares = [...squares.values()].map(s => ({ m: [(s.lo0 + s.hi0) / 2, (s.lo1 + s.hi1) / 2, (s.lo2 + s.hi2) / 2], r: Math.hypot(s.hi0 - s.lo0, s.hi1 - s.lo1, s.hi2 - s.lo2) / 2, of: Object.entries(s.of).map(([kind, a]) => ({ kind, ki: this.kindNames.indexOf(kind) * 3, f0: KINDS[kind].far[0], f1: KINDS[kind].far[1], a: new Float32Array(a) })) })); return any; }
   // a flag: the pole is where the track has corners below one of its sides
-  flag(P, k, X, put, cells) { const [a, b, c] = [...P].sort((p, q) => p[1] - q[1]), dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz), h = c[1] - (a[1] + b[1]) / 2; if (len < 0.5 || h < 0.4 || Math.abs(b[1] - a[1]) > 0.3 * h) return; const below = p => { const cx = Math.floor(p[0]), cz = Math.floor(p[2]); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const idx of cells.get((cx + i) * 65536 + cz + j) ?? []) if (Math.abs(X[idx] - p[0]) < 0.45 && Math.abs(X[idx + 2] - p[2]) < 0.45 && X[idx + 1] < p[1] - 1.2) return true; return false; }, swap = Math.abs(b[4] - a[4]) > Math.abs(b[3] - a[3]), [i, j] = swap ? [4, 3] : [3, 4], atB = Math.hypot(c[0] - b[0], c[2] - b[2]) < Math.hypot(c[0] - a[0], c[2] - a[2]), foot = atB ? b : a; put('flag', a.slice(0, 3), b.slice(0, 3), a[i], b[i], [dz / len, -dx / len], below(b) && !below(a) ? 1 : 0, h, swap ? -1 : 1, foot[j], c[j], k, a[5]); this.n.flag++; }
+  flag(i0, i1, i2, k, X, V, put, cells) {
+    let a = i0, b = i1, c = i2;
+    if (X[b + 1] < X[a + 1]) { const t = a; a = b; b = t; }
+    if (X[c + 1] < X[b + 1]) { const t = b; b = c; c = t; if (X[b + 1] < X[a + 1]) { const t2 = a; a = b; b = t2; } }
+    const ax = X[a], ay = X[a + 1], az = X[a + 2], bx = X[b], by = X[b + 1], bz = X[b + 2], cx = X[c], cy = X[c + 1], cz = X[c + 2];
+    const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz), h = cy - (ay + by) / 2;
+    if (len < 0.5 || h < 0.4 || Math.abs(by - ay) > 0.3 * h) return;
+    const { head, next } = cells;
+    const below = (px, py, pz) => {
+      const gx = Math.floor(px), gz = Math.floor(pz);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
+        for (let vi = head.get((gx + i) * 65536 + gz + j); vi !== undefined && vi >= 0; vi = next[vi]) {
+          const idx = vi * 8;
+          if (Math.abs(X[idx] - px) < 0.45 && Math.abs(X[idx + 2] - pz) < 0.45 && X[idx + 1] < py - 1.2) return true;
+        }
+      return false;
+    };
+    const swap = Math.abs(X[b + 5] - X[a + 5]) > Math.abs(X[b + 4] - X[a + 4]), uOff = swap ? 5 : 4, vOff = swap ? 4 : 5;
+    const atB = Math.hypot(cx - bx, cz - bz) < Math.hypot(cx - ax, cz - az), foot = atB ? b : a;
+    put('flag', ax, ay, az, X[a + uOff], bx, by, bz, X[b + uOff], dz / len, -dx / len, below(bx, by, bz) && !below(ax, ay, az) ? 1 : 0, h, swap ? -1 : 1, X[foot + vOff], X[c + vOff], k, (V[a + 3] >>> 8 & 255) / 255);
+    this.n.flag++;
+  }
   // puts the bodies that `inside` accepts into the buffer. coarse: how many steps less fine
   choose(eye, inside, coarse, far = 1e9) {
     const { gl } = this.s, G = this.groups, squares = this.squares, ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k;
