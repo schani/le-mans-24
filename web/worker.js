@@ -1,7 +1,7 @@
 // The game runs in this worker. It never returns to the event loop while a race is on: it sleeps on shared memory between frames, reads the disc image
 // through a helper that it waits for, takes the controller state from shared memory, and hands pictures to the painter (painter.js) and sound to the page.
 import { openDisc, openKept, reopenDisc } from './disc.js'; import { Engine, HEAP } from './engine.js'; import { Hand } from './ta.js'; import { save, makeBase } from './between.js'; import { N, track } from './world.js'; import { Motors, M } from './motors.js';
-export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
+export const CTL = { WAKE: 0, BUTTONS: 1, AXES: 2, STATE: 3, WPOS: 4, RPOS: 5, AUDIO: 6, GAPS: 7, WIDE: 8, RESCUE: 9, STEER: 10, GAS: 11, BRAKE: 12, HANDBRAKE: 13, DEVICE: 14, SHIFT: 15, PLAIN: 16 }, RING = 16384, VBLANK = 1001 / 60; // ms per vertical blank (59.94 Hz)
 class Stop extends Error {} class Over extends Error {} let disc, wasm, sin, engineReady, dropBlocks, reader, readerCtl, readerBuf, discMeta, runner, reserve, reserveP, simModP, simDataP, menuSoundP = Promise.resolve(), readerQ = Promise.resolve(), launchSeq = 0, dropTimer = 0, prepPort = null, prepP = Promise.resolve();
 // disc files, read in blocks by a second worker (disc-reader.js); disc-reader holds the 20 MB LRU across races, and each worker keeps a small local window for sequential sub-reads
 const BLOCK = 1 << 19, KEEP = 4;
@@ -139,11 +139,11 @@ async function start({ ini, language, ctl, ring, port, rtc, test, pack, smooth =
     const cross = Atomics.load(C, CTL.BUTTONS), turn = Math.abs(CF[CTL.STEER]) > 0.05 || bridge.menuOpen ? 0 : (cross >> 6 & 1) - (cross >> 7 & 1); // the cross steers too, as in the original, like keys; but not while the pit menu needs it
     _rawIn.steer = turn || CF[CTL.STEER]; _rawIn.throttle = CF[CTL.GAS]; _rawIn.brake = CF[CTL.BRAKE]; _rawIn.handbrake = CF[CTL.HANDBRAKE]; _rawIn.shiftUp = up; _rawIn.shiftDown = dn; _rawIn.rescue = rescue; _rawIn.device = turn ? 2 : Atomics.load(C, CTL.DEVICE); return _rawIn;
   };
-  const sentMeta = new Int32Array(jobs.length), PARTS = [[0], [1], [2], [3], [4]], _jobBody = { seq: 0, which: 0, state: null, game: 0, due: 0, pack: false, wide: 1, of: 4, parts: null, simSlot: undefined, noStep: false }, _jobMsg = { job: _jobBody };
+  const sentMeta = new Int32Array(jobs.length), PARTS = [[0], [1], [2], [3], [4]], _jobBody = { seq: 0, which: 0, state: null, game: 0, due: 0, pack: false, wide: 1, of: 4, parts: null, simSlot: undefined, noStep: false, plain: 0 }, _jobMsg = { job: _jobBody };
   const sendJob = (idx, snapObj, of, parts, due, simSlot, noStep) => {
     const full = sentMeta[idx] !== snapObj.state.metaSeq;
     if (full) sentMeta[idx] = snapObj.state.metaSeq;
-    _jobBody.seq = snapObj.seq; _jobBody.which = snapObj.which; _jobBody.state = full ? snapObj.state : snapObj.slim; _jobBody.game = snapObj.game; _jobBody.due = due; _jobBody.pack = snapObj.pack; _jobBody.wide = snapObj.wide; _jobBody.of = of; _jobBody.parts = parts; _jobBody.simSlot = simSlot; _jobBody.noStep = noStep;
+    _jobBody.seq = snapObj.seq; _jobBody.which = snapObj.which; _jobBody.state = full ? snapObj.state : snapObj.slim; _jobBody.game = snapObj.game; _jobBody.due = due; _jobBody.pack = snapObj.pack; _jobBody.wide = snapObj.wide; _jobBody.of = of; _jobBody.parts = parts; _jobBody.simSlot = simSlot; _jobBody.noStep = noStep; _jobBody.plain = C[CTL.PLAIN]; // the new graphics have given up: the game's own road and sky are needed again
     jobs[idx].postMessage(_jobMsg);
   };
   // The game calculates step N+1 right after drawing picture N, two vertical blanks before it draws picture N+1. So the new simulation's four parts of a step come at their times between step N+1 and picture N+1, and belong to the state after the step (`curSnap`).
