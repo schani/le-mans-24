@@ -436,37 +436,33 @@ export class Wood {
     }
     all.buffer.transfer?.(0); dBuf.transfer?.(0);
     if (this.bc3P && s.s3tc) {
-      const fmt = s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT, bp = this.bc3P, SW = 128, SH = 192 * 6;
-      const cf = gl.createFramebuffer(), cr = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, cr); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA32UI, SW, SH); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr);
+      const fmt = s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT, bp = this.bc3P;
+      const cf = gl.createFramebuffer(), cr = gl.createRenderbuffer(), pbo = gl.createBuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, cr); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA32UI, 128, 128);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 6 * 349568, gl.STREAM_COPY);
       s.plain(); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, raw); gl.activeTexture(gl.TEXTURE0);
+      gl.uniform2i(bp.u.uOff, 0, 0);
+      let off = 0;
       for (let k = 0; k < 6; k++) {
-        const y0 = k * 192; gl.uniform1i(bp.u.uLayer, k);
-        for (let l = 0, ox = 0; l < 10; l++) {
-          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2), by = l ? y0 + 128 : y0, bx = l ? ox : 0;
-          gl.viewport(bx, by, bw, bw); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uOff, bx, by); gl.uniform2i(bp.u.uSize, n, n); gl.drawArrays(gl.TRIANGLES, 0, 3);
-          if (l) ox += bw;
+        gl.uniform1i(bp.u.uLayer, k);
+        for (let l = 0; l < 10; l++) {
+          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2);
+          gl.viewport(0, 0, bw, bw); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uSize, n, n); gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.readPixels(0, 0, bw, bw, gl.RGBA_INTEGER, gl.UNSIGNED_INT, off);
+          off += bw * bw * 16;
         }
       }
-      const out = new Uint32Array(SW * SH * 4); gl.readPixels(0, 0, SW, SH, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(raw);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(raw);
       const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, 10, fmt, 512, 512, 6);
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(T, k, v);
       if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2);
-      const u8 = new Uint8Array(out.buffer), tmp = new Uint8Array(64 * 64 * 16);
-      for (let k = 0; k < 6; k++) {
-        const y0 = k * 192;
-        for (let l = 0, ox = 0; l < 10; l++) {
-          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2);
-          if (l === 0) gl.compressedTexSubImage3D(T, 0, 0, 0, k, n, n, 1, fmt, u8.subarray(y0 * SW * 16, (y0 + 128) * SW * 16));
-          else {
-            const row = bw * 16;
-            for (let y = 0; y < bw; y++) tmp.set(u8.subarray(((y0 + 128 + y) * SW + ox) * 16, ((y0 + 128 + y) * SW + ox) * 16 + row), y * row);
-            gl.compressedTexSubImage3D(T, l, 0, 0, k, n, n, 1, fmt, tmp.subarray(0, bw * row));
-            ox += bw;
-          }
-        }
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo); off = 0;
+      for (let k = 0; k < 6; k++) for (let l = 0; l < 10; l++) {
+        const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2), bytes = bw * bw * 16;
+        gl.compressedTexSubImage3D(T, l, 0, 0, k, n, n, 1, fmt, bytes, off); off += bytes;
       }
-      out.buffer.transfer?.(0); tmp.buffer.transfer?.(0); this.leaf = t;
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.deleteBuffer(pbo); this.leaf = t;
     } else this.leaf = raw;
     gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.leafP = null; }
   // takes the pictures of only the forms planted on the current track, at twice the size
@@ -481,8 +477,8 @@ export class Wood {
     const p = this.takeP, big = gl.createFramebuffer(), mid = gl.createFramebuffer(), small = gl.createFramebuffer(), parts = [rb(gl.RGBA8), rb(gl.RGBA8), rb(gl.DEPTH_COMPONENT16), rb(gl.RGBA8, w, h)];
     gl.bindFramebuffer(gl.FRAMEBUFFER, big); parts.slice(0, 3).forEach((r, i) => gl.framebufferRenderbuffer(gl.FRAMEBUFFER, i < 2 ? gl.COLOR_ATTACHMENT0 + i : gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, r));
     gl.bindFramebuffer(gl.FRAMEBUFFER, mid); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, parts[3]);
-    let cf = null, cr = null; const SW = 256, SH = used.length * 96;
-    if (pack) { cr = rb(gl.RGBA32UI, SW, SH); cf = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr); }
+    let cf = null, cr = null, pbo = null, packOff = 0;
+    if (pack) { cr = rb(gl.RGBA32UI, 256, 64); cf = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr); pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, used.length * 349440, gl.STREAM_COPY); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
     s.plain();
     used.forEach((idx, k) => { const f = this.forms[idx]; f.layer = k; gl.bindVertexArray(this.vao); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.leaf); gl.activeTexture(gl.TEXTURE0); gl.bindFramebuffer(gl.FRAMEBUFFER, big); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.clearDepth(1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.CULL_FACE); gl.useProgram(p.p); gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]);
       for (let i = 0; i < SIDES; i++) { const a = i / SIDES * 2 * Math.PI; gl.viewport(i * w * 2 / SIDES, 0, w * 2 / SIDES, h * 2); gl.uniform4f(p.u.uSide, Math.cos(a), Math.sin(a), f.W, f.reach); gl.uniform4f(p.u.uTwigs, f.left, f.size, s.style ? 1 : 0.6, 0); gl.drawElements(gl.TRIANGLES, f.count, gl.UNSIGNED_SHORT, f.first * 2); }
@@ -491,29 +487,17 @@ export class Wood {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, mid); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.faces, 0, k); gl.blitFramebuffer(0, 0, w, h, 0, 0, w >> 1, h >> 1, gl.COLOR_BUFFER_BIT, gl.LINEAR);
       if (pack) {
         gl.bindTexture(T, scratch); gl.generateMipmap(T);
-        const bp = this.bc3P, y0 = k * 96; s.plain(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, scratch); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(bp.u.uLayer, 0);
-        for (let l = 0, ox = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2, bx = l ? ox : 0, by = l ? y0 + 64 : y0; gl.viewport(bx, by, bw, bh); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uOff, bx, by); gl.uniform2i(bp.u.uSize, mw, mh); gl.drawArrays(gl.TRIANGLES, 0, 3); if (l) ox += bw; }
+        const bp = this.bc3P; s.plain(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, scratch); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(bp.u.uLayer, 0); gl.uniform2i(bp.u.uOff, 0, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        for (let l = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2; gl.viewport(0, 0, bw, bh); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uSize, mw, mh); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, bw, bh, gl.RGBA_INTEGER, gl.UNSIGNED_INT, packOff); packOff += bw * bh * 16; }
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       }
     });
     if (pack) {
-      const out = new Uint32Array(SW * SH * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.readPixels(0, 0, SW, SH, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(scratch);
-      gl.bindTexture(T, this.sides);
-      const u8 = new Uint8Array(out.buffer), tmp = new Uint8Array(128 * 32 * 16);
-      for (let k = 0; k < used.length; k++) {
-        const y0 = k * 96;
-        for (let l = 0, ox = 0; l < 6; l++) {
-          const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2;
-          if (l === 0) gl.compressedTexSubImage3D(T, 0, 0, 0, k, mw, mh, 1, fmt, u8.subarray(y0 * SW * 16, (y0 + 64) * SW * 16));
-          else {
-            const row = bw * 16;
-            for (let y = 0; y < bh; y++) tmp.set(u8.subarray(((y0 + 64 + y) * SW + ox) * 16, ((y0 + 64 + y) * SW + ox) * 16 + row), y * row);
-            gl.compressedTexSubImage3D(T, l, 0, 0, k, mw, mh, 1, fmt, tmp.subarray(0, bh * row));
-            ox += bw;
-          }
-        }
-      }
-      out.buffer.transfer?.(0); tmp.buffer.transfer?.(0);
+      gl.bindTexture(T, this.sides); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
+      for (let k = 0, off = 0; k < used.length; k++) for (let l = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bytes = (mw >> 2) * (mh >> 2) * 16; gl.compressedTexSubImage3D(T, l, 0, 0, k, mw, mh, 1, fmt, bytes, off); off += bytes; }
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.deleteBuffer(pbo);
     } else { gl.bindTexture(T, this.sides); gl.generateMipmap(T); }
     gl.bindTexture(T, this.faces); gl.generateMipmap(T); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x);
     if (this.squares) for (let i = 0; i < this.squares.length; i++) { const sq = this.squares[i], sf = sq.f, sform = sq.form; for (let ti = 0, to = 0; ti < sq.n; ti++, to += 12) { const f = this.forms[sform[ti]]; sf[to + 10] = sf[to + 5] * f.rw; sf[to + 11] = f.layer + sf[to + 6] * 0.99; } } }
