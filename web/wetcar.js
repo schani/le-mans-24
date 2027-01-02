@@ -139,7 +139,7 @@ export class Inverted {
           const id = (r.own ?? pic.recs)[r.q+11], fr = wheels.frames?.get(id);
           if (!fr) { planes.set(p, null); continue; }
           const place = this.places[pn] ?? (this.places[pn] = new Float32Array(16));
-          place.set(p); place[3] = -fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14];
+          place.set(p); place[3] = fr.floor ?? (-fr.m[7] - p[4]*p[12] - p[5]*p[13] - p[6]*p[14]);
           // The integer is the lamp index, the fraction is half the opacity.
           const fade = Math.min(1,(edge - dist)/2);
           this.opacity.set(id,fade); place[11] += 0.5*fade;

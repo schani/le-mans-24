@@ -1,6 +1,7 @@
 // The new graphics. The game's own renderer (render.js) sees only the triangles of one picture; this one also knows the whole track (world.js), the cameras and the sun, and draws the same scene with real light:
 // a sky with scattering air, shadows cast by the sun, surfaces with materials, reflections, haze, and a tone curve as on film. The displays over the picture are drawn last, as the game draws them.
 import { surface } from './wet.js';
+import { applyJelly, jellyStream } from './jelly.js';
 import { lampsOf } from './lamps.js';
 import { Air } from './air.js';
 import { sunOf, usual } from './daytime.js';
@@ -372,7 +373,7 @@ export class Scene extends Renderer {
   draw(pic, over) {
     const s = pic.scene, U = pic.sceneU; if (!over && !this.track && !this.failed) { this.readRegs(pic.regs); return; } if (over || !this.track || !U?.[N.GROUPS] || !pic.nv) return super.draw(pic, over);
     // `turn`: at 120 pictures a second clouds (1), light of the sky (3) and reflections (0 and 2) take turns
-    const { gl, control } = this; this.readRegs(pic.regs); this.size(); this.tint(s); const cam = this.camera(s), { eye } = cam, cars = this.cars(s, U, cam), T = this.track; this.time = pic.time ?? (this.time ?? 0) + 1 / 120; this.clockwork(s[N.CLOCK]); this.hour(s[N.SECONDS]); this.count = (this.count ?? -1) + 1; const turn = this.time - (this.before ?? 0) < 0.012 && this.mirrored && this.clouds.next >= 0 ? this.count & 3 : -1; this.before = this.time; this.dome = this.clouds.step(this.time); this.marks.step(pic.wheels, this.time); this.textures.arrive(); this.begin();
+    const { gl, control } = this; this.readRegs(pic.regs); this.size(); this.tint(s); const cam = this.camera(s), { eye } = cam, cars = this.cars(s, U, cam); this._hasJelly = applyJelly(pic, cars, cam, this.wheels); const T = this.track; this.time = pic.time ?? (this.time ?? 0) + 1 / 120; this.clockwork(s[N.CLOCK]); this.hour(s[N.SECONDS]); this.count = (this.count ?? -1) + 1; const turn = this.time - (this.before ?? 0) < 0.012 && this.mirrored && this.clouds.next >= 0 ? this.count & 3 : -1; this.before = this.time; this.dome = this.clouds.step(this.time); this.marks.step(pic.wheels, this.time); this.textures.arrive(); this.begin();
     // the light: the sun, or at night the moon
     const { L, light, night, byMoon, lit, sun } = this.lightOf(s); this.rain?.light(light); if (night > 0) this.surround.needLamps();
     const air = this._air; air.y = sun[1] < -0.06 ? Math.max(sun[1], -0.3) : sun[1]; air.night = night;
@@ -383,7 +384,7 @@ export class Scene extends Renderer {
     // The original rear lamp sprites are two-sided and shine straight
     // through the bonnet when the driver looks back.
     let lookBack = false; if (!this.printed) for (let i = 0, cl = cars.length; i < cl; i++) { const c = cars[i]; if (c.own && dot(c.ahead, cam.ahead) < -0.5) { lookBack = true; break; } }
-    this.sort(pic, lookBack); this.wheels?.find(pic, this.lists3, cars, cam, this.time); this.shape.find(pic, this.lists3, cars); this.upload(pic); gl.depthMask(true); gl.colorMask(true, true, true, true);
+    this.sort(pic, lookBack); this.wheels?.find(pic, this.lists3, cars, cam, this.time); this.shape.find(pic, this.lists3, cars); this.upload(pic, cars, cam); gl.depthMask(true); gl.colorMask(true, true, true, true);
     this.mark?.('clouds'); if (turn < 0 || turn === 1) this.clouds.update(lit(2.2), L); this.mark?.('sky'); if (turn < 0 || turn === 3) this.sky(air);
     const seen = this.view(cam); const g = this.game; g[0] = 1 / cam.px; g[1] = 1 / cam.py; g[2] = 1 / cam.w; g[3] = 0;
     this.mark?.('shadow'); this.shadowsOfSun(pic, cam, cascades, turn); if (control) control.clipControlEXT(control.LOWER_LEFT_EXT, control.ZERO_TO_ONE_EXT); this.bind('uShadowMap', gl.TEXTURE_2D_ARRAY, this.shadowMap);
@@ -550,9 +551,10 @@ export class Scene extends Renderer {
     m0 *= inv; m1 *= inv; m2 *= inv;
     const x = Math.max(m0, (this.wheels?.frames?.get(c.id)?.shape[1] ?? 2.1) + 0.05), high = m1, down = high * 0.1;
     const py = high - (x - m0) * down, pz = side * m2, b = this._beamPool[bn];
-    const ca = c.at, ah = c.ahead, up = c.up, rt = c.right;
+    const jb = c.jelly, ca = jb ? jb.at : c.at, ah = jb ? jb.ahead : c.ahead, up = jb ? jb.up : c.up, rt = jb ? jb.right : c.right;
+    const uah = jb ? jb.uAh : c.ahead, uup = jb ? jb.uUp : c.up;
     b.at[0] = ca[0] + ah[0] * x + up[0] * py + rt[0] * pz; b.at[1] = ca[1] + ah[1] * x + up[1] * py + rt[1] * pz; b.at[2] = ca[2] + ah[2] * x + up[2] * py + rt[2] * pz;
-    const tx = ah[0] - up[0] * down, ty = ah[1] - up[1] * down, tz = ah[2] - up[2] * down, tl = Math.hypot(tx, ty, tz) || 1;
+    const tx = uah[0] - uup[0] * down, ty = uah[1] - uup[1] * down, tz = uah[2] - uup[2] * down, tl = Math.hypot(tx, ty, tz) || 1;
     b.to[0] = tx / tl; b.to[1] = ty / tl; b.to[2] = tz / tl;
     b.range = 170; b.beam = kind; b.colour[0] = WHITE_LAMP[0] * k; b.colour[1] = WHITE_LAMP[1] * k; b.colour[2] = WHITE_LAMP[2] * k;
     out.push(b);
@@ -572,9 +574,10 @@ export class Scene extends Renderer {
     const maxTail = mans ? 8 : 5;
     for (let i = 0, cl = cars.length; i < cl; i++) {
       const c = cars[i]; if (c.d < 60 && out.length < maxTail) {
-        const b = pool[bn++], ca = c.at, ah = c.ahead, up = c.up;
+        const b = pool[bn++], jb = c.jelly, ca = jb ? jb.at : c.at, ah = jb ? jb.ahead : c.ahead, up = jb ? jb.up : c.up;
+        const uah = jb ? jb.uAh : c.ahead, uup = jb ? jb.uUp : c.up;
         b.at[0] = ca[0] - ah[0] * 1.9 + up[0] * 0.6; b.at[1] = ca[1] - ah[1] * 1.9 + up[1] * 0.6; b.at[2] = ca[2] - ah[2] * 1.9 + up[2] * 0.6;
-        const tx = -ah[0] - up[0] * 0.3, ty = -ah[1] - up[1] * 0.3, tz = -ah[2] - up[2] * 0.3, tl = Math.hypot(tx, ty, tz) || 1;
+        const tx = -uah[0] - uup[0] * 0.3, ty = -uah[1] - uup[1] * 0.3, tz = -uah[2] - uup[2] * 0.3, tl = Math.hypot(tx, ty, tz) || 1;
         b.to[0] = tx / tl; b.to[1] = ty / tl; b.to[2] = tz / tl;
         b.range = 9; b.beam = 2; b.colour[0] = TAIL_LAMP[0]; b.colour[1] = TAIL_LAMP[1]; b.colour[2] = TAIL_LAMP[2];
         out.push(b);
@@ -642,7 +645,7 @@ export class Scene extends Renderer {
       if (c === 0) { if (t === 2) { r.c = 3; r._z = zs[q + 8]; glass.push(r); } else if (t === 4) stickers.push(r); else { if (geo === 1) r.c = 1; solid.push(r); } } else if (t === 2) { r._z = zs[q + 8]; glass.push(r); } else solid.push(r); }
     glass.sort(CMP_GLASS); this.lists3 = L3; }
   // compacts and uploads only the stream vertices and indices that stream() or cast() will actually draw
-  upload(pic) { const { gl } = this, { recs: R, idx: I, corners: C } = pic, L = this.lists3;
+  upload(pic, cars, cam) { const { gl } = this, { recs: R, idx: I, corners: C } = pic, L = this.lists3;
     // sort opaque stream records by render state so raw draws merge contiguously in Ib and rounded body draws stay grouped per car for cast() and stream()
     if (L.solid.length > 1) {
       const solid = L.solid, frames = this.wheels?.frames;
@@ -696,6 +699,7 @@ export class Scene extends Renderer {
       if (pass === 0) this._castRawN = ni;
     }
     if (!ni) return;
+    if (this._hasJelly && cars && cam) jellyStream(pic, L, cars, cam, V, Ib, nv);
     gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bufferData(gl.ARRAY_BUFFER, V, gl.STREAM_DRAW, 0, nv * 7);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Ib, gl.STREAM_DRAW, 0, ni); gl.bindVertexArray(null); }
   _bindCarTex(unit, tsp, tcw, c, t) {

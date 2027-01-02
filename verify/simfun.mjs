@@ -73,4 +73,125 @@ const drive = (r, raw) => { r.hands.step({ steer: 0, throttle: 0, brake: 0, hand
   const sg = testStart(0.95), sb = testStart(1.8);
   ok(sg.of0 === 4 && sg.b0 > 1.7 && sg.s0 > 0.95 && sb.s0 === -1 && sb.b0 === 0, 'rocket-start', `best=${sg.b0.toFixed(2)}s(s=${sg.s0.toFixed(2)}) early=${sb.s0}`);
 }
+// jelly suspension: still at rest, signs right, GT wobbles higher and faster than a prototype, soft limits and no jump
+{ const run = async (name, speed, fn) => { const sim = await openSim(wasm); sim.clear(8); sim.weather.style = 2; sim.track(B.track.collision, B.track.line); const c = B.cars.get(name); sim.car(0, c.physics, c.name, { trim: 1, fuel: 40 }); const l = sim.line(0, 0, 0); sim.place(0, l.x, l.y, l.z, l.heading, speed); return fn({ sim, car: sim.cars[0], inp: sim.inputs[0], fun: sim.funs[0], hands: new Hands() }); };
+  const rest = await run('porsche64', 0, r => { r.inp.mode = 1; r.inp.brake = 1; r.inp.handbrake = 1; r.inp.gear = 0; r.inp.auto_clutch = 1; let m = 0; for (let k = 0; k < 180; k++) { r.sim.step(); const f = r.fun; m = Math.max(m, Math.abs(f.roll), Math.abs(f.pitch), Math.abs(f.heave), Math.abs(f.sway), Math.abs(f.surge), Math.abs(f.squash)); } return m; });
+  ok(rest === 0, 'jelly rest', `max=${rest}`);
+  const testCar = name => run(name, 45, r => { let mr = 0, mp = 0, mdr = 0, mds = 0, pr = 0, ps = 0, landSq = 0, swings = 0, ls = 0;
+    for (let k = 0; k < 420; k++) {
+      if (k < 120) drive(r, { throttle: 1, steer: 0.9 });
+      else if (k < 210) drive(r, { throttle: 0, brake: 1 });
+      else drive(r, { throttle: 0.4, handbrake: k < 214 ? 1 : 0 }); // a real hop
+      const f = r.fun;
+      if (k < 120) mr = Math.max(mr, f.roll);
+      if (k >= 120 && k < 210) mp = Math.max(mp, f.pitch);
+      if (k >= 240) { landSq = Math.max(landSq, f.squash); if (Math.abs(f.squash) > 0.015) { const s = Math.sign(f.squash); if (ls && s !== ls) swings++; ls = s; } }
+      mdr = Math.max(mdr, Math.abs(f.roll - pr) * 120); mds = Math.max(mds, Math.abs(f.squash - ps) * 120); pr = f.roll; ps = f.squash;
+    } return { mr, mp, mdr, mds, landSq, swings }; });
+  const gt = await testCar('porsche64'), pr = await testCar('toyota3');
+  ok(gt.mr > 0.12 && gt.mr < 0.28 && gt.mp > 0.08 && gt.mp < 0.16 && gt.landSq > 0.07 && gt.swings >= 2, 'jelly gt', `roll=${(gt.mr * 57.3).toFixed(1)}° pitch=${(gt.mp * 57.3).toFixed(1)}° sq=${(gt.landSq * 100).toFixed(1)}% swings=${gt.swings}`);
+  ok(pr.mr > 0.08 && pr.mr < gt.mr && pr.landSq < gt.landSq * 0.85 && pr.mp < gt.mp * 0.92, 'jelly proto', `roll=${(pr.mr * 57.3).toFixed(1)}° < ${(gt.mr * 57.3).toFixed(1)}° sq=${(pr.landSq * 100).toFixed(1)}% < ${(gt.landSq * 100).toFixed(1)}%`);
+  ok(gt.mdr < 3.6 && gt.mds < 2.6 && pr.mdr < 2.4, 'jelly smooth', `dRoll=${(gt.mdr * 57.3).toFixed(0)}°/s dSq=${(gt.mds * 100).toFixed(0)}%/s`); }
+
+// ---- drift: hop, sideways law, sparks, boost, aborts, rain no-spin, and drift replay
+{
+  const flat = async (speed = 50, wet = 0) => {
+    const sim = await openSim(wasm); sim.clear(8); sim.weather.style = 2; sim.weather.wet = wet;
+    const c = B.cars.get('porsche64'); sim.car(0, c.physics, c.name, { trim: 1, fuel: 30 });
+    sim.place(0, 0, 0, 0, 0, speed);
+    return { sim, car: sim.cars[0], inp: sim.inputs[0], fun: sim.funs[0], hands: new Hands(), wet };
+  };
+  const step = (r, raw) => {
+    r.hands.step({ steer: 0, throttle: 1, brake: 0, handbrake: 0, device: 1, ...raw }, r.car, r.inp, { aids: 'auto', maxSteer: 0.305433, lock: r.sim.lock(0), arcade: true, bananas: true, wet: r.wet });
+    r.sim.step();
+  };
+
+  // Hop, drift side lock, sideways accel (in/mid/out), nose angle, sparks, exit, boost
+  const r = await flat(50);
+  for (let k = 0; k < 20; k++) step(r, { steer: 0, handbrake: 0 });
+  const z0 = r.car.pos[2];
+  let hopSteps = 0, maxHop = 0, maxZ = 0, hopYaw = 0, sideLocked = true, maxAng = 0, limDrift = 0;
+  let gIn = 0, gMid = 0, gOut = 0, angIn = 0, angOut = 0, tBlue = -1, tOrange = -1;
+  let exitSettled = 0, exitOver = 0, boostDur = 0, maxPush = 0;
+  for (let k = 0; k < 540; k++) {
+    const steer = k < 120 ? 1 : k < 210 ? 0 : k < 300 ? -1 : k < 360 ? 1 : 0;
+    const hb = k < 360 ? 1 : 0;
+    step(r, { steer, handbrake: hb });
+    if (r.fun.hop > 0.001) { hopSteps++; maxHop = Math.max(maxHop, r.fun.hop); maxZ = Math.max(maxZ, r.car.pos[2] - z0); hopYaw = Math.max(hopYaw, Math.abs(r.car.omega_own[2])); }
+    if (k >= 25 && k < 360) {
+      if (r.fun.drift !== 1) sideLocked = false;
+      maxAng = Math.max(maxAng, Math.abs(r.fun.angle) * 57.3);
+      if (r.car.limiter > 0.5) limDrift++;
+    }
+    const gLat = (r.car.speed * Math.abs(r.car.omega_own[2])) / 9.80665;
+    if (k === 115) { gIn = gLat; angIn = r.fun.angle * 57.3; }
+    if (k === 205) gMid = gLat;
+    if (k === 295) { gOut = gLat; angOut = r.fun.angle * 57.3; }
+    if (r.fun.level >= 1 && tBlue < 0) tBlue = k / 120;
+    if (r.fun.level >= 2 && tOrange < 0) tOrange = k / 120;
+    if (k >= 360 && k < 420) {
+      const a = r.fun.angle * 57.3;
+      if (a < 0) exitOver = Math.min(exitOver, a);
+      if (!exitSettled && Math.abs(a) < 2.0) exitSettled = (k - 360) / 120;
+    }
+    if (k >= 360 && r.fun.boost > 0) { boostDur++; maxPush = Math.max(maxPush, r.fun.push); if (r.car.limiter > 0.5) limDrift++; }
+  }
+  ok(hopSteps >= 14 && hopSteps <= 24 && maxHop >= 0.10 && maxHop <= 0.15 && Math.abs(maxZ - maxHop) < 0.02 && hopYaw < 0.05, 'drift hop', `${(hopSteps / 120).toFixed(2)}s ${(maxHop * 100).toFixed(1)}cm (z ${(maxZ * 100).toFixed(1)}cm)`);
+  ok(sideLocked && gIn > 5.0 && gMid > 2.0 && gMid < 3.5 && gOut > 0.6 && gOut < 1.5 && angIn >= 28 && angIn <= 35 && angOut >= 18 && angOut <= 24 && maxAng <= 36 && limDrift === 0, 'drift law', `g=${gIn.toFixed(1)}/${gMid.toFixed(1)}/${gOut.toFixed(1)} ang=${angIn.toFixed(1)}/${angOut.toFixed(1)} lim=${limDrift}`);
+  ok(tBlue > 0.65 && tBlue < 0.90 && tOrange > 1.7 && tOrange < 2.2 && boostDur >= 120 && maxPush > 0.9, 'drift sparks & boost', `lv1@${tBlue.toFixed(2)}s lv2@${tOrange.toFixed(2)}s dur=${(boostDur / 120).toFixed(2)}s`);
+  ok(exitSettled > 0 && exitSettled <= 0.25 && exitOver > -3.5, 'drift exit', `settled=${exitSettled.toFixed(2)}s over=${exitOver.toFixed(1)}deg`);
+
+  // Straight hop -> armed -> drift when stick moves later
+  const r2 = await flat(35);
+  for (let k = 0; k < 10; k++) step(r2, { steer: 0, handbrake: 0 });
+  let hopped2 = 0, driftedAt = -1;
+  for (let k = 0; k < 90; k++) {
+    step(r2, { steer: k >= 40 ? -1 : 0, handbrake: 1 });
+    if (r2.fun.hop > 0.01) hopped2++;
+    if (r2.fun.drift !== 0 && driftedAt < 0) driftedAt = k;
+  }
+  ok(hopped2 >= 12 && driftedAt >= 40 && r2.fun.drift === -1, 'straight hop armed', `hop=${hopped2} drift@${driftedAt} side=${r2.fun.drift}`);
+
+  // Low-speed abort gives no boost
+  const r3 = await flat(24);
+  for (let k = 0; k < 10; k++) step(r3, { steer: 0, handbrake: 0 });
+  let gotLevel = 0, endedNoBoost = false;
+  for (let k = 0; k < 240; k++) {
+    step(r3, { steer: 1, throttle: 0, brake: k > 100 ? 1 : 0, handbrake: 1 });
+    gotLevel = Math.max(gotLevel, r3.fun.level);
+    if (k > 100 && r3.fun.drift === 0 && r3.fun.boost === 0) { endedNoBoost = true; break; }
+  }
+  ok(gotLevel >= 1 && endedNoBoost && r3.fun.boost === 0, 'low-speed abort', `lv=${gotLevel} boost=${r3.fun.boost}`);
+
+  // Pink boost pushes past normal top speed with zero limiter
+  const r4 = await flat(75);
+  for (let k = 0; k < 120; k++) step(r4, { steer: 0, handbrake: 0 });
+  const v0 = r4.car.speed;
+  for (let k = 0; k < 640; k++) step(r4, { steer: k < 12 ? 1 : -1, handbrake: 1 });
+  let vMax = 0, lim4 = 0, lv4 = r4.fun.level;
+  for (let k = 0; k < 240; k++) { step(r4, { steer: 0, handbrake: 0 }); vMax = Math.max(vMax, r4.car.speed); if (r4.car.limiter > 0.5) lim4++; }
+  ok(lv4 === 3 && vMax > v0 * 1.14 && lim4 === 0, 'pink top speed', `lv=${lv4} ${(v0 * 3.6).toFixed(0)}->${(vMax * 3.6).toFixed(0)} km/h lim=${lim4}`);
+
+  // Rain hairpin full gas with keys (no drift): never spins
+  const r5 = await flat(20, 1.0);
+  let maxBeta = 0;
+  for (let k = 0; k < 300; k++) {
+    step(r5, { steer: k < 200 ? 1 : 0, throttle: 1, handbrake: 0, device: 2 });
+    maxBeta = Math.max(maxBeta, Math.abs(Math.atan2(r5.car.speed_own[1], Math.max(r5.car.speed_own[0], 0.5))) * 57.3);
+  }
+  ok(maxBeta < 20 && r5.car.speed_own[0] > 10, 'rain hairpin keys', `maxBeta=${maxBeta.toFixed(1)}deg`);
+
+  // Drift + boost replay determinism
+  const r6 = await flat(45);
+  const seq = k => ({ throttle: 1, steer: k < 120 ? 1 : k < 200 ? -1 : 0, handbrake: (k >= 20 && k < 140) || (k >= 180 && k < 260) ? 1 : 0 });
+  for (let k = 0; k < 60; k++) step(r6, seq(k));
+  const s0 = r6.sim.save(), h0 = r6.hands.save();
+  for (let k = 60; k < 320; k++) step(r6, seq(k));
+  const sa = r6.sim.save();
+  r6.sim.restore(s0); r6.hands.restore(h0);
+  for (let k = 60; k < 320; k++) step(r6, seq(k));
+  const sb = r6.sim.save();
+  ok(Buffer.compare(Buffer.from(sa), Buffer.from(sb)) === 0, 'drift replay', 'identical bits across hop, drift, ess and boost');
+}
+
 process.exitCode = bad ? 1 : 0;

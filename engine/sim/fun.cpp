@@ -10,6 +10,7 @@ void fun_new(int slot) {
 }
 
 void fun_boost(FunState &f, int of, f64 seconds, f64 gain) {
+  if (seconds <= 0.0 || gain <= 0.0) return;
   if (f.boost.left * f.boost.gain > seconds * gain) return;
   f.boost = {seconds, seconds, gain, (f64)of};
 }

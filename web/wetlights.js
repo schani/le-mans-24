@@ -68,8 +68,8 @@ export class Columns {
         const facing = dot(c.ahead,c.at)/c.d*(head?-1:1);
         if (facing<0.22) continue;
         const fr = frames?.get(c.id), index = (moulds.get(c.id)??0)-1;
-        const at = c.at, ah = c.ahead, up = c.up, rt = c.right;
-        const floor = fr ? -fr.m[7]-dot(at,up) : 0;
+        const jb = c.jelly, at = jb ? jb.at : c.at, ah = jb ? jb.ahead : c.ahead, up = jb ? jb.up : c.up, rt = jb ? jb.right : c.right, rup = c.up;
+        const floor = fr ? (fr.floor ?? (-fr.m[7]-dot(c.at,rup))) : 0;
         const power = lights*Math.min(1,(155-c.d)/30,(facing-0.22)*2.4) * (head ? 0.62+night*1.45 : 0.08+night*0.24+1.4*(c.braking??0));
         const hw = head ? 0.69 : 0.54, pg = power*(head?0.9:0.036), pb = power*(head?0.67:0.008);
         // every reflector of the front has its own light, where its glass is
@@ -83,7 +83,7 @@ export class Columns {
           for (let sign = -1; sign <= 1 && n < 256; sign += 2) {
             const o = 12 * n++;
             data[o] = bx + sign*z*rt[0]; data[o+1] = by + sign*z*rt[1]; data[o+2] = bz + sign*z*rt[2]; data[o+3] = y;
-            data[o+4] = up[0]; data[o+5] = up[1]; data[o+6] = up[2]; data[o+7] = hw;
+            data[o+4] = rup[0]; data[o+5] = rup[1]; data[o+6] = rup[2]; data[o+7] = hw;
             data[o+8] = power*share; data[o+9] = pg*share; data[o+10] = pb*share; data[o+11] = 0.54;
           }
         }
