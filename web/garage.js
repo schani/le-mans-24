@@ -4,36 +4,156 @@ const CELL = 16, STEP = 0.7; // metres: side of the squares for looking up walls
 const cell = (x, z) => Math.floor(x / CELL) * 65536 + Math.floor(z / CELL);
 // looks for them: a wall behind, one on each side, a floor, nothing in front, and asphalt there. Result: [{ at: middle of the back wall, on the floor; out: direction towards the lane; w, d, h: inside, metres; slope: how the floor rises towards the lane }]
 export function garages(T, X, I) {
-  const walls = new Map(), floors = new Map(), roads = new Set(), over = (m, x0, x1, z0, z1, v) => { for (let x = Math.floor(x0 / CELL); x <= Math.floor(x1 / CELL); x++) for (let z = Math.floor(z0 / CELL); z <= Math.floor(z1 / CELL); z++) { const q = x * 65536 + z, l = m.get(q); if (l) l.push(v); else m.set(q, [v]); } }, all = [];
-  for (const e of T.course.edges) for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) roads.add(cell(e[0] + i * CELL, e[2] + j * CELL));
-  T.E.forEach((e, k) => { const c = T.classOf[k]; if (c === 6 || c === 7 || (e.pcw >>> 24 & 7) !== 0) return; for (let i = e.first, end = e.first + e.count; i < end; i += 3) { const a = I[i] * 8, b = I[i + 1] * 8, d = I[i + 2] * 8, ax = X[a], az = X[a + 2]; if (!roads.has(cell(ax, az))) continue; const ay = X[a + 1], bx = X[b], by = X[b + 1], bz = X[b + 2], dx = X[d], dy = X[d + 1], dz = X[d + 2], ux = bx - ax, uy = by - ay, uz = bz - az, vx = dx - ax, vy = dy - ay, vz = dz - az, ny = uz * vx - ux * vz, l = Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx); if (l < 1e-3) continue;
-    if (Math.abs(ny) > 0.8 * l) over(floors, Math.min(ax, bx, dx), Math.max(ax, bx, dx), Math.min(az, bz, dz), Math.max(az, bz, dz), [a, b, d, c]); if (Math.abs(ny) > 0.25 * l) continue;
-    const h0 = Math.hypot(ax - bx, az - bz), h1 = Math.hypot(bx - dx, bz - dz), h2 = Math.hypot(dx - ax, dz - az); let p = a, q = b, m = h0; if (h1 > m) { m = h1; p = b; q = d; } if (h2 > m) { m = h2; p = d; q = a; } const lo = Math.min(ay, by, dy), hi = Math.max(ay, by, dy); if (m < 0.1 || hi - lo < 0.5) continue; const w = [X[p], X[p + 2], X[q], X[q + 2], lo, hi, m]; over(walls, Math.min(w[0], w[2]), Math.max(w[0], w[2]), Math.min(w[1], w[3]), Math.max(w[1], w[3]), w); if (m > 1 && hi - lo > 2) all.push(w); } });
-  // the highest floor at a place that is not above y: [height, class]
-  const floor = (x, z, y) => { let best = null; for (const [a, b, c, k] of floors.get(cell(x, z)) ?? []) { const d = (X[b + 2] - X[c + 2]) * (X[a] - X[c]) + (X[c] - X[b]) * (X[a + 2] - X[c + 2]); if (Math.abs(d) < 1e-6) continue; const p = ((X[b + 2] - X[c + 2]) * (x - X[c]) + (X[c] - X[b]) * (z - X[c + 2])) / d, q = ((X[c + 2] - X[a + 2]) * (x - X[c]) + (X[a] - X[c]) * (z - X[c + 2])) / d, r = 1 - p - q; if (p < -0.001 || q < -0.001 || r < -0.001) continue; const h = X[a + 1] * p + X[b + 1] * q + X[c + 1] * r; if (h <= y && (!best || h > best[0])) best = [h, k]; } return best; };
-  // metres to the next wall that crosses height y, and up to where that wall goes
-  const way = (x, z, dx, dz, far, y) => { let best = far, top = 0, last = NaN; const n = Math.ceil(far / CELL * 2) + 1; for (let i = 0; i <= n; i++) { const c = cell(x + dx * far * i / n, z + dz * far * i / n); if (c === last) continue; last = c; for (const w of walls.get(c) ?? []) { if (w[4] > y || w[5] < y) continue; const ex = w[2] - w[0], ez = w[3] - w[1], k = dx * ez - dz * ex; if (Math.abs(k) < 1e-6) continue; const t = ((w[0] - x) * ez - (w[1] - z) * ex) / k, u = ((w[0] - x) * dz - (w[1] - z) * dx) / k; if (t > 0.01 && t < best && u > -0.02 && u < 1.02) { best = t; top = w[5]; } } } return [best, top]; };
+  const roads = new Set(), baseCells = new Set(), edges = T.course.edges;
+  for (let i = 0, el = edges.length; i < el; i++) {
+    const e = edges[i], cx = Math.floor(e[0] / CELL), cz = Math.floor(e[2] / CELL), bk = cx * 65536 + cz;
+    if (baseCells.has(bk)) continue; baseCells.add(bk);
+    for (let dx = -5; dx <= 5; dx++) for (let dz = -5; dz <= 5; dz++) roads.add((cx + dx) * 65536 + cz + dz);
+  }
+  // flat floor grid: flI (a, b, d, c), flF (x0, x1, z0, z1, d_det), linked list per cell
+  let flI = new Int32Array(2048 * 4), flF = new Float64Array(2048 * 5), flN = 0, flNi = new Int32Array(4096), flNx = new Int32Array(4096), flNn = 0;
+  const flHead = new Map();
+  // flat wall grid: wlD (x0, z0, x1, z1, lo, hi, m), linked list per cell
+  let wlD = new Float64Array(2048 * 7), wlN = 0, wlNi = new Int32Array(4096), wlNx = new Int32Array(4096), wlNn = 0;
+  const wlHead = new Map();
+  let allW = new Int32Array(1024), allN = 0;
+  for (let k = 0, el = T.E.length; k < el; k++) {
+    const c = T.classOf[k], e = T.E[k];
+    if (c === 6 || c === 7 || (e.pcw >>> 24 & 7) !== 0) continue;
+    for (let i = e.first, end = e.first + e.count; i < end; i += 3) {
+      const a = I[i] * 8, ax = X[a], az = X[a + 2];
+      if (!roads.has(Math.floor(ax / CELL) * 65536 + Math.floor(az / CELL))) continue;
+      const b = I[i + 1] * 8, d = I[i + 2] * 8;
+      const ay = X[a + 1], bx = X[b], by = X[b + 1], bz = X[b + 2], dx = X[d], dy = X[d + 1], dz = X[d + 2];
+      const ux = bx - ax, uy = by - ay, uz = bz - az, vx = dx - ax, vy = dy - ay, vz = dz - az;
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l2 = nx * nx + ny * ny + nz * nz;
+      if (l2 < 1e-6) continue;
+      const ny2 = ny * ny;
+      if (ny2 > 0.64 * l2) {
+        const det = (bz - dz) * (ax - dx) + (dx - bx) * (az - dz);
+        if (Math.abs(det) >= 1e-6) {
+          const id = flN++;
+          if (flN * 4 > flI.length) { const ni = new Int32Array(flI.length * 2), nf = new Float64Array(flF.length * 2); ni.set(flI); nf.set(flF); flI = ni; flF = nf; }
+          const x0 = ax < bx ? (ax < dx ? ax : dx) : (bx < dx ? bx : dx), x1 = ax > bx ? (ax > dx ? ax : dx) : (bx > dx ? bx : dx);
+          const z0 = az < bz ? (az < dz ? az : dz) : (bz < dz ? bz : dz), z1 = az > bz ? (az > dz ? az : dz) : (bz > dz ? bz : dz);
+          const oi = id * 4, of = id * 5, pad = Math.max(x1 - x0, z1 - z0) * 0.002 + 0.01;
+          flI[oi] = a; flI[oi + 1] = b; flI[oi + 2] = d; flI[oi + 3] = c;
+          flF[of] = x0 - pad; flF[of + 1] = x1 + pad; flF[of + 2] = z0 - pad; flF[of + 3] = z1 + pad; flF[of + 4] = det;
+          for (let gx = Math.floor(x0 / CELL), gxe = Math.floor(x1 / CELL); gx <= gxe; gx++) for (let gz = Math.floor(z0 / CELL), gze = Math.floor(z1 / CELL); gz <= gze; gz++) {
+            const q = gx * 65536 + gz;
+            if (flNn === flNi.length) { const na = new Int32Array(flNn * 2), nb = new Int32Array(flNn * 2); na.set(flNi); nb.set(flNx); flNi = na; flNx = nb; }
+            flNi[flNn] = id; flNx[flNn] = flHead.get(q) ?? -1; flHead.set(q, flNn++);
+          }
+        }
+      }
+      if (ny2 > 0.0625 * l2) continue;
+      const h0 = (ax - bx) * (ax - bx) + (az - bz) * (az - bz), h1 = (bx - dx) * (bx - dx) + (bz - dz) * (bz - dz), h2 = (dx - ax) * (dx - ax) + (dz - az) * (dz - az);
+      let p = a, q = b, m2 = h0; if (h1 > m2) { m2 = h1; p = b; q = d; } if (h2 > m2) { m2 = h2; p = d; q = a; }
+      const lo = ay < by ? (ay < dy ? ay : dy) : (by < dy ? by : dy), hi = ay > by ? (ay > dy ? ay : dy) : (by > dy ? by : dy);
+      if (m2 < 0.01 || hi - lo < 0.5) continue;
+      const wx0 = X[p], wz0 = X[p + 2], wx1 = X[q], wz1 = X[q + 2], m = Math.hypot(wx0 - wx1, wz0 - wz1); if (m < 0.1) continue;
+      const id = wlN++;
+      if (wlN * 7 > wlD.length) { const b2 = new Float64Array(wlD.length * 2); b2.set(wlD); wlD = b2; }
+      const ow = id * 7; wlD[ow] = wx0; wlD[ow + 1] = wz0; wlD[ow + 2] = wx1; wlD[ow + 3] = wz1; wlD[ow + 4] = lo; wlD[ow + 5] = hi; wlD[ow + 6] = m;
+      const x0 = wx0 < wx1 ? wx0 : wx1, x1 = wx0 > wx1 ? wx0 : wx1, z0 = wz0 < wz1 ? wz0 : wz1, z1 = wz0 > wz1 ? wz0 : wz1;
+      for (let gx = Math.floor(x0 / CELL), gxe = Math.floor(x1 / CELL); gx <= gxe; gx++) for (let gz = Math.floor(z0 / CELL), gze = Math.floor(z1 / CELL); gz <= gze; gz++) {
+        const ck = gx * 65536 + gz;
+        if (wlNn === wlNi.length) { const na = new Int32Array(wlNn * 2), nb = new Int32Array(wlNn * 2); na.set(wlNi); nb.set(wlNx); wlNi = na; wlNx = nb; }
+        wlNi[wlNn] = id; wlNx[wlNn] = wlHead.get(ck) ?? -1; wlHead.set(ck, wlNn++);
+      }
+      if (m > 1 && hi - lo > 2) {
+        if (allN === allW.length) { const na = new Int32Array(allN * 2); na.set(allW); allW = na; }
+        allW[allN++] = id;
+      }
+    }
+  }
+  // the highest floor at a place that is not above y: writes flY, flC
+  let flY = 0, flC = 0;
+  const floor = (x, z, y) => {
+    let found = false, bestY = -1e9, bestC = 0, bestId = 1e9;
+    const ck = Math.floor(x / CELL) * 65536 + Math.floor(z / CELL);
+    for (let p = flHead.get(ck); p !== undefined && p >= 0; p = flNx[p]) {
+      const id = flNi[p], of = id * 5;
+      if (x < flF[of] || x > flF[of + 1] || z < flF[of + 2] || z > flF[of + 3]) continue;
+      const oi = id * 4, a = flI[oi], b = flI[oi + 1], c = flI[oi + 2], d = flF[of + 4];
+      const xc = X[c], zc = X[c + 2], dx = x - xc, dz = z - zc;
+      const pp = ((X[b + 2] - zc) * dx + (xc - X[b]) * dz) / d; if (pp < -0.001) continue;
+      const qq = ((zc - X[a + 2]) * dx + (X[a] - xc) * dz) / d; if (qq < -0.001 || pp + qq > 1.001) continue;
+      const h = X[a + 1] * pp + X[b + 1] * qq + X[c + 1] * (1 - pp - qq);
+      if (h <= y && (!found || h > bestY || (h === bestY && id < bestId))) { found = true; bestY = h; bestC = flI[oi + 3]; bestId = id; }
+    }
+    if (found) { flY = bestY; flC = bestC; }
+    return found;
+  };
+  // metres to the next wall that crosses height y, and up to where that wall goes: writes wayD, wayTop
+  let wayD = 0, wayTop = 0;
+  const way = (x, z, dx, dz, far, y) => {
+    let best = far, top = 0, bestId = 1e9, last = NaN;
+    const n = Math.ceil(far / CELL * 2) + 1;
+    for (let i = 0; i <= n; i++) {
+      const c = Math.floor((x + dx * far * i / n) / CELL) * 65536 + Math.floor((z + dz * far * i / n) / CELL);
+      if (c === last) continue; last = c;
+      for (let p = wlHead.get(c); p !== undefined && p >= 0; p = wlNx[p]) {
+        const id = wlNi[p], ow = id * 7;
+        if (wlD[ow + 4] > y || wlD[ow + 5] < y) continue;
+        const w0 = wlD[ow], w1 = wlD[ow + 1], ex = wlD[ow + 2] - w0, ez = wlD[ow + 3] - w1, k = dx * ez - dz * ex;
+        if (Math.abs(k) < 1e-6) continue;
+        const t = ((w0 - x) * ez - (w1 - z) * ex) / k; if (t <= 0.01 || t > best) continue;
+        const u = ((w0 - x) * dz - (w1 - z) * dx) / k;
+        if (u > -0.02 && u < 1.02 && (t < best || id < bestId)) { best = t; top = wlD[ow + 5]; bestId = id; }
+      }
+    }
+    wayD = best; wayTop = top;
+  };
   const found = [], tried = new Set();
-  for (const w of all) { const tx = (w[2] - w[0]) / w[6], tz = (w[3] - w[1]) / w[6], n = Math.max(1, Math.round(w[6] / 1.6)); for (let i = 0; i < n; i++) for (const s of [1, -1]) { const ox = -tz * s, oz = tx * s, f = (i + 0.5) / n * w[6], x = w[0] + tx * f + ox * 0.9, z = w[1] + tz * f + oz * 0.9, key = Math.round(x * 2) * 65536 + Math.round(z * 2); if (tried.has(key)) continue; tried.add(key); const g = floor(x, z, w[4] + 1.2); if (!g || g[1] === 2 || g[0] < w[4] - 1.5 || w[5] < g[0] + 2.2) continue;
-    const y = g[0] + 1, [r, ht] = way(x, z, tx, tz, 17, y), [l, hl] = way(x, z, -tx, -tz, 17, y), wide = l + r; if (wide < 2.4 || wide > 17 || Math.min(ht, hl) < g[0] + 2.1) continue; const mx = x + tx * (r - l) / 2, mz = z + tz * (r - l) / 2, back = way(mx, mz, -ox, -oz, 2, y)[0]; if (back > 1.5) continue;
-    // as far as both side walls go
-    const inside = f => [tx, -tx].every((x, i) => Math.abs(way(mx + ox * f, mz + oz * f, x, i ? -tz : tz, 17, y)[0] - wide / 2) < 0.8); let d = 0; while (d < 23 && inside(d + STEP)) d += STEP; for (let e = STEP / 2; e > 0.03; e /= 2) if (inside(d + e)) d += e; const deep = back + d; if (d > 22 || deep < 3.5) continue;
-    // a hall is shared by two teams; of a deep one only the front part is furnished
-    for (const part of wide > 9 ? [-0.25, 0.25] : [0]) { const px = mx + tx * wide * part, pz = mz + tz * wide * part, use = Math.min(deep, 8), from = deep - use - back; if (way(px, pz, ox, oz, d + 7, y)[0] < d + 6.9) continue; const out = floor(px + ox * (d + 2.5), pz + oz * (d + 2.5), g[0] + 0.8), front = floor(px + ox * (d - 0.3), pz + oz * (d - 0.3), g[0] + 0.8), rear = floor(px + ox * (from + 0.3), pz + oz * (from + 0.3), g[0] + 0.8); if (!out || !front || !rear || out[1] !== 1 && out[1] !== 14) continue;
-      const slope = (front[0] - rear[0]) / (use - 0.6), at = [px + ox * from, rear[0] - slope * 0.3, pz + oz * from]; if (!found.some(q => Math.hypot(q.at[0] - at[0], q.at[2] - at[2]) < 1.2)) found.push({ at, out: [ox, oz], w: part ? wide / 2 : wide, d: part ? use - 1.3 : use, h: Math.min(ht, hl, w[5]) - g[0], slope }); } } }
+  for (let ai = 0; ai < allN; ai++) {
+    const ow = allW[ai] * 7, w0 = wlD[ow], w1 = wlD[ow + 1], w2 = wlD[ow + 2], w3 = wlD[ow + 3], w4 = wlD[ow + 4], w5 = wlD[ow + 5], w6 = wlD[ow + 6];
+    const tx = (w2 - w0) / w6, tz = (w3 - w1) / w6, n = Math.max(1, Math.round(w6 / 1.6));
+    for (let i = 0; i < n; i++) for (let s = 1; s >= -1; s -= 2) {
+      const ox = -tz * s, oz = tx * s, f = (i + 0.5) / n * w6, x = w0 + tx * f + ox * 0.9, z = w1 + tz * f + oz * 0.9, key = Math.round(x * 2) * 65536 + Math.round(z * 2);
+      if (tried.has(key)) continue; tried.add(key);
+      if (!floor(x, z, w4 + 1.2) || flC === 2 || flY < w4 - 1.5 || w5 < flY + 2.2) continue;
+      const gy = flY, y = gy + 1;
+      way(x, z, tx, tz, 17, y); const r = wayD, ht = wayTop;
+      way(x, z, -tx, -tz, 17, y); const l = wayD, hl = wayTop, wide = l + r;
+      if (wide < 2.4 || wide > 17 || Math.min(ht, hl) < gy + 2.1) continue;
+      const mx = x + tx * (r - l) / 2, mz = z + tz * (r - l) / 2;
+      way(mx, mz, -ox, -oz, 2, y); const back = wayD; if (back > 1.5) continue;
+      // as far as both side walls go
+      const halfW = wide / 2;
+      const inside = ff => { way(mx + ox * ff, mz + oz * ff, tx, tz, 17, y); if (Math.abs(wayD - halfW) >= 0.8) return false; way(mx + ox * ff, mz + oz * ff, -tx, -tz, 17, y); return Math.abs(wayD - halfW) < 0.8; };
+      let d = 0; while (d < 23 && inside(d + STEP)) d += STEP; for (let e = STEP / 2; e > 0.03; e /= 2) if (inside(d + e)) d += e;
+      const deep = back + d; if (d > 22 || deep < 3.5) continue;
+      // a hall is shared by two teams; of a deep one only the front part is furnished
+      const parts = wide > 9 ? [-0.25, 0.25] : [0];
+      for (let pi = 0; pi < parts.length; pi++) {
+        const part = parts[pi], px = mx + tx * wide * part, pz = mz + tz * wide * part, use = Math.min(deep, 8), from = deep - use - back;
+        way(px, pz, ox, oz, d + 7, y); if (wayD < d + 6.9) continue;
+        if (!floor(px + ox * (d + 2.5), pz + oz * (d + 2.5), gy + 0.8) || (flC !== 1 && flC !== 14)) continue;
+        if (!floor(px + ox * (d - 0.3), pz + oz * (d - 0.3), gy + 0.8)) continue; const frontY = flY;
+        if (!floor(px + ox * (from + 0.3), pz + oz * (from + 0.3), gy + 0.8)) continue; const rearY = flY;
+        const slope = (frontY - rearY) / (use - 0.6), ax = px + ox * from, ay = rearY - slope * 0.3, az = pz + oz * from;
+        let dup = false; for (let fi = 0; fi < found.length; fi++) { const q = found[fi].at; if (Math.hypot(q[0] - ax, q[2] - az) < 1.2) { dup = true; break; } }
+        if (!dup) found.push({ at: [ax, ay, az], out: [ox, oz], w: part ? wide / 2 : wide, d: part ? use - 1.3 : use, h: Math.min(ht, hl, w5) - gy, slope });
+      }
+    }
+  }
   // (pits are a row of them; a single niche is something else)
   const row = found.filter(a => found.reduce((n, b) => n + (a.out[0] * b.out[0] + a.out[1] * b.out[1] > 0.95 && Math.abs((a.at[0] - b.at[0]) * a.out[0] + (a.at[2] - b.at[2]) * a.out[1]) < 1.5 && Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2]) < 60), 0) > 3);
   // A low wall parallel to the open doors, with clear pavement behind it.
   // Check both ends as well as the centre to leave gaps and pit exits clear.
   const occupied = [];
   for (const g of row) {
-    const { at: [x, y, z], out: [u, v], d } = g, a = x + u * d, b = z + v * d, lane = floor(a + 4 * u, b + 4 * v, y + 1);
-    if (!lane || lane[1] !== 1) continue;
-    const cross = s => way(a + s * v, b - s * u, u, v, 29, lane[0] + 0.62), [w, top] = cross(0);
-    if (w < 9 || w > 28 || top > lane[0] + 3.3 || Math.abs(cross(-2.1)[0] - w) > 0.32 || Math.abs(cross(2.1)[0] - w) > 0.32) continue;
-    const px = a + u * (w - 1.05), pz = b + v * (w - 1.05), foot = floor(px, pz, lane[0] + 0.6);
-    if (!foot || foot[1] !== 1 || Math.abs(foot[0] - lane[0]) > 0.45 || occupied.some(t => Math.hypot(t[0] - px, t[2] - pz) < 7.5)) continue;
-    occupied.push(g.pit = [px, foot[0], pz]);
+    const { at: [x, y, z], out: [u, v], d } = g, a = x + u * d, b = z + v * d;
+    if (!floor(a + 4 * u, b + 4 * v, y + 1) || flC !== 1) continue;
+    const laneY = flY;
+    way(a, b, u, v, 29, laneY + 0.62); const w = wayD, top = wayTop;
+    if (w < 9 || w > 28 || top > laneY + 3.3) continue;
+    way(a - 2.1 * v, b + 2.1 * u, u, v, 29, laneY + 0.62); if (Math.abs(wayD - w) > 0.32) continue;
+    way(a + 2.1 * v, b - 2.1 * u, u, v, 29, laneY + 0.62); if (Math.abs(wayD - w) > 0.32) continue;
+    const px = a + u * (w - 1.05), pz = b + v * (w - 1.05);
+    if (!floor(px, pz, laneY + 0.6) || flC !== 1 || Math.abs(flY - laneY) > 0.45 || occupied.some(t => Math.hypot(t[0] - px, t[2] - pz) < 7.5)) continue;
+    occupied.push(g.pit = [px, flY, pz]);
   }
   return row; }
 // ---- what stands in them. As in props.js: x to the right, y up, z towards the lane; what a surface is; and two more: a lamp, a screen
