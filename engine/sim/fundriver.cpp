@@ -91,7 +91,7 @@ static void build_fun_track() {
   g_ftrk.ds = L / K;
   g_ftrk.inv_ds = K / L;
 
-  f64 u[MAX_FN], lo[MAX_FN], hi[MAX_FN], wL_raw[MAX_FN], wR_raw[MAX_FN], wl_wall[MAX_FN], wr_wall[MAX_FN];
+  static f64 u[MAX_FN], lo[MAX_FN], hi[MAX_FN], wL_raw[MAX_FN], wR_raw[MAX_FN], wl_wall[MAX_FN], wr_wall[MAX_FN];
   f64 lastL = 5.5, lastR = 5.5;
 
   for (int j = 0; j < K; j++) {
@@ -528,6 +528,7 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
   // Find player car (mode 1) for gentle pace-only rubber-banding (<= 4% lap time at extremes)
   f64 rb_tgt = 0.0;
   int player_slot = -1;
+  f64 player_gap = 0.0; // + = this rival is ahead of the player [m]
   if (!has_limit && abs(inputs[slot].side) < 1e-4) {
     for (int j = 0; j < CARS; j++) {
       if (j != slot && (int)inputs[j].mode == 1 && cars[j].mass >= 10.0) {
@@ -540,6 +541,7 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
       const f64 my_prog = c.laps * L + c.line_s;
       const f64 pl_prog = pc.laps * L + pc.line_s;
       const f64 gap_m = my_prog - pl_prog; // + = rival is ahead of player
+      player_gap = gap_m;
       if (gap_m > 65.0) rb_tgt = -smooth(65.0, 420.0, gap_m);
       else if (gap_m < -65.0) rb_tgt = smooth(65.0, 420.0, -gap_m);
     }
@@ -550,6 +552,9 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
   // Easy (0.6): [0.00..0.41]; Normal (0.8): [0.12..0.72]; Hard (1.0): [0.43..1.00]
   const f64 base_eff = clamp((skill - 0.55) * 1.55 + (talent - 0.45) * 0.60, 0.0, 1.0);
   const f64 eff = clamp(base_eff + 0.16 * st.fun_rb, 0.0, 1.0);
+  // Easy is for people who have never drifted: who is ahead of the player lifts here and there, and waits for blue sparks only
+  const f64 easy = clamp((0.80 - skill) / 0.20, 0.0, 1.0);
+  const f64 relax = easy * (player_slot >= 0 ? smooth(-170.0, 110.0, player_gap) : 0.0);
 
   // 4. Local road clearance & upcoming curvature (precomputed in FunTrack)
   const f64 min_clrL = pn.minClrL, min_clrR = pn.minClrR;
@@ -816,7 +821,7 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
 
   // Desired max spark tier (1 blue, 2 orange, 3 pink) from effort + per-driver spark patience
   const f64 tier_score = eff + 0.22 * (chg_pref - 0.5) + 0.20 * st.fun_rb;
-  const int want_max_lv = (tier_score > 0.72) ? 3 : ((tier_score > 0.38) ? 2 : 1);
+  const int want_max_lv = (relax > 0.5) ? 1 : (tier_score > 0.72) ? 3 : ((tier_score > 0.38) ? 2 : 1);
 
   if (!st.fun_want_drift) {
     if (!has_limit && !in_burnout && st.launch_timer > 2.2 && v > 16.5 && c.off_road < 1.5 && st.fun_drift_cd <= 0.0) {
@@ -1015,7 +1020,7 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
     }
   } else {
     // Full gas on straights; pace-scaled corner commitment & rare emergency brake for fast LMP hairpins
-    const f64 corner_scale = mix(0.80, 1.06, eff);
+    const f64 corner_scale = mix(0.80, 1.06, eff) * (1.0 - 0.14 * relax);
     const f64 v_corner_cap = v_goal_near * corner_scale;
     const f64 over_c = v - v_corner_cap;
 
@@ -1040,6 +1045,8 @@ void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, S
     if (c.off_road >= 3.0 && v > 28.0) {
       u_thr = min(u_thr, 0.50);
     }
+
+    if (relax > 0.0 && st.launch_timer > 6.0) u_thr = min(u_thr, 1.0 - 0.45 * relax);
 
     // Traffic avoidance speed limit
     if (v > v_traffic + 0.5) {
