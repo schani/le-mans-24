@@ -2,30 +2,115 @@
 // Where the cars drive is no guess: the game has a line for its own drivers in its memory, points about 30 metres apart with the speed to have there (lines() in world.js), and that is where its cars really go.
 const ROUND = 270, STEP = 4, CELL = 16, TOP = 88, BRAKE = 13, PULL = 5, GRIP = 17; // metres: length after which the patterns along the road begin again; distance of the points on the finished line; squares for looking them up; metres per second, and per second squared: braking, speeding up, and across in a corner
 // a smooth line through the points (x, height, z, speed), all around: points every few metres with direction, metres so far, and how hard the cars brake and corner there, 0 to 1
-export function curve(N) { const n = N.length >> 2, P = [], at = i => { i = (i % n + n) % n * 4; return [N[i], N[i + 1], N[i + 2], N[i + 3]]; }; if (n < 8) return null;
-  for (let i = 0; i < n; i++) { const [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)], m = Math.max(1, Math.round(Math.hypot(c[0] - b[0], c[2] - b[2]) / STEP)); for (let j = 0; j < m; j++) { const u = j / m; P.push([0, 1, 2].map(k => 0.5 * (2 * b[k] + (c[k] - a[k]) * u + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * u * u + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * u * u * u))); } }
-  const m = P.length, go = P.map((p, i) => { const q = P[(i + 1) % m]; return Math.hypot(q[0] - p[0], q[2] - p[2]); }), way = P.map((_, i) => { const a = P[(i - 1 + m) % m], b = P[(i + 1) % m], l = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1; return [(b[0] - a[0]) / l, (b[2] - a[2]) / l]; });
+export function curve(N) { const n = N.length >> 2; if (n < 8) return null;
+  let m = 0; const counts = new Int32Array(n);
+  for (let i = 0; i < n; i++) { const b = i * 4, c = ((i + 1) % n) * 4; m += counts[i] = Math.max(1, Math.round(Math.hypot(N[c] - N[b], N[c + 2] - N[b + 2]) / STEP)); }
+  const P = new Array(m), px = new Float64Array(m), py = new Float64Array(m), pz = new Float64Array(m);
+  for (let i = 0, p = 0; i < n; i++) {
+    const a = ((i - 1 + n) % n) * 4, b = i * 4, c = ((i + 1) % n) * 4, d = ((i + 2) % n) * 4, cm = counts[i];
+    const ax = N[a], ay = N[a + 1], az = N[a + 2], bx = N[b], by = N[b + 1], bz = N[b + 2], cx = N[c], cy = N[c + 1], cz = N[c + 2], dx = N[d], dy = N[d + 1], dz = N[d + 2];
+    const c1x = cx - ax, c2x = 2 * ax - 5 * bx + 4 * cx - dx, c3x = 3 * bx - ax - 3 * cx + dx;
+    const c1y = cy - ay, c2y = 2 * ay - 5 * by + 4 * cy - dy, c3y = 3 * by - ay - 3 * cy + dy;
+    const c1z = cz - az, c2z = 2 * az - 5 * bz + 4 * cz - dz, c3z = 3 * bz - az - 3 * cz + dz;
+    for (let j = 0; j < cm; j++, p++) { const u = j / cm, u2 = u * u, u3 = u2 * u; const x = 0.5 * (2 * bx + c1x * u + c2x * u2 + c3x * u3), y = 0.5 * (2 * by + c1y * u + c2y * u2 + c3y * u3), z = 0.5 * (2 * bz + c1z * u + c2z * u2 + c3z * u3); px[p] = x; py[p] = y; pz[p] = z; P[p] = [x, y, z]; }
+  }
+  const go = new Float64Array(m), wx = new Float64Array(m), wz = new Float64Array(m), way = new Array(m);
+  for (let i = 0; i < m; i++) { const j = i + 1 < m ? i + 1 : 0; go[i] = Math.hypot(px[j] - px[i], pz[j] - pz[i]); const a = i > 0 ? i - 1 : m - 1, dx = px[j] - px[a], dz = pz[j] - pz[a], l = Math.hypot(dx, dz) || 1; wx[i] = dx / l; wz[i] = dz / l; way[i] = [wx[i], wz[i]]; }
   // how fast they are: no faster than the bend allows, and braking begins early enough
-  const bend = P.map((_, i) => { let t = 0, l = 0; for (let k = -4; k < 4; k++) { const a = way[(i + k + m) % m], b = way[(i + k + 1 + m) % m]; t += Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]); l += go[(i + k + m) % m]; } return Math.abs(t) / (l || 1); }), v = bend.map(b => Math.min(TOP, Math.sqrt(GRIP / Math.max(b, 1e-4)))), was = new Float64Array(m); for (let r = 0; r < 2; r++) for (let i = 0; i < m; i++) { const j = (i + 1) % m; v[j] = Math.min(v[j], Math.sqrt(v[i] ** 2 + 2 * PULL * go[i])); } was.set(v); for (let r = 0; r < 2; r++) for (let i = m - 1; i >= 0; i--) v[i] = Math.min(v[i], Math.sqrt(v[(i + 1) % m] ** 2 + 2 * BRAKE * go[i]));
-  const slow = v.map((x, i) => { const j = (i + 1) % m; return Math.max(0, (x * x - v[j] ** 2) / (2 * go[i] * BRAKE)); }), hard = v.map((x, i) => Math.min(1, x * x * bend[i] / GRIP)), soft = (a, k) => a.map((_, i) => { let s = 0; for (let j = -k; j <= k; j++) s += a[(i + j + m) % m]; return s / (2 * k + 1); }); let s = 0; const far = go.map(g => (s += g) - g); return { P, way, far, all: s, brake: soft(slow, 5), corner: soft(hard, 4) }; }
+  const bend = new Float64Array(m), v = new Float64Array(m);
+  for (let i = 0; i < m; i++) { let t = 0, l = 0; for (let k = -4; k < 4; k++) { const a = (i + k + m) % m, b = a + 1 < m ? a + 1 : 0; t += Math.atan2(wx[a] * wz[b] - wz[a] * wx[b], wx[a] * wx[b] + wz[a] * wz[b]); l += go[a]; } const bd = Math.abs(t) / (l || 1); bend[i] = bd; v[i] = Math.min(TOP, Math.sqrt(GRIP / Math.max(bd, 1e-4))); }
+  for (let r = 0; r < 2; r++) for (let i = 0; i < m; i++) { const j = i + 1 < m ? i + 1 : 0; v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * PULL * go[i])); }
+  for (let r = 0; r < 2; r++) for (let i = m - 1; i >= 0; i--) { const j = i + 1 < m ? i + 1 : 0; v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 2 * BRAKE * go[i])); }
+  const slow = new Float64Array(m), hard = new Float64Array(m), far = new Float64Array(m); let s = 0;
+  for (let i = 0; i < m; i++) { const j = i + 1 < m ? i + 1 : 0, vi = v[i]; slow[i] = Math.max(0, (vi * vi - v[j] * v[j]) / (2 * go[i] * BRAKE)); hard[i] = Math.min(1, vi * vi * bend[i] / GRIP); far[i] = s; s += go[i]; }
+  const soft = (a, k) => { const o = new Float64Array(m), d = 2 * k + 1; for (let i = 0; i < m; i++) { let sum = 0; for (let j = -k; j <= k; j++) sum += a[(i + j + m) % m]; o[i] = sum / d; } return o; };
+  return { P, px, py, pz, way, wx, wz, far, all: s, brake: soft(slow, 5), corner: soft(hard, 4) }; }
 // for every corner of asphalt and kerbs 16 bytes: metres to the right of the line, metres along it; how hard cars brake and corner there, trees nearby, whether all this is known; distances from the two edges in millimetres
-export function wear(T, X, I, lines, trees) { const n = X.length / 8, buf = new ArrayBuffer(n * 16), f = new Float32Array(buf), b = new Uint8Array(buf), mm = new Uint16Array(buf), bank = new Map(), C = lines?.length ? curve(lines[0]) : null, G = new Map(), W = new Map(), put = (m, x, z, v) => { const q = Math.floor(x / CELL) * 65536 + Math.floor(z / CELL), l = m.get(q); if (l) l.push(v); else m.set(q, [v]); }, near = (m, x, z, r, go) => { const i = Math.floor(x / CELL), j = Math.floor(z / CELL); for (let a = -r; a <= r; a++) for (let c = -r; c <= r; c++) for (const v of m.get((i + a) * 65536 + j + c) ?? []) go(v); };
-  if (!C) return { data: buf, all: 1 }; const { P, way, far, all } = C, m = P.length, scale = Math.max(1, Math.round(all / ROUND)) * ROUND / all; /* (patterns along the road meet at the start) */ P.forEach((p, i) => put(G, p[0], p[2], i)); for (const t of trees ?? []) put(W, t.at[0], t.at[2], t.at);
+export function wear(T, X, I, lines, trees) {
+  const n = X.length / 8, buf = new ArrayBuffer(n * 16), f = new Float32Array(buf), b = new Uint8Array(buf), mm = new Uint16Array(buf);
+  const C = lines?.length ? curve(lines[0]) : null; if (!C) return { data: buf, all: 1 };
+  const { px, py, pz, wx, wz, far, all, brake, corner } = C, m = px.length, scale = Math.max(1, Math.round(all / ROUND)) * ROUND / all; /* (patterns along the road meet at the start) */
+  const invC = 1 / CELL, G = new Map(), W = new Map(), bank = new Map();
+  const put = (mp, x, z, v) => { const q = Math.floor(x * invC) * 65536 + Math.floor(z * invC), l = mp.get(q); if (l) l.push(v); else mp.set(q, [v]); };
+  for (let i = 0; i < m; i++) put(G, px[i], pz[i], i);
+  const nt = trees?.length ?? 0, tx = new Float64Array(nt), tz = new Float64Array(nt);
+  for (let i = 0; i < nt; i++) { const a = trees[i].at; tx[i] = a[0]; tz[i] = a[2]; put(W, a[0], a[2], i); }
   // The two distances have to be interpolated separately: a single triangle often spans the full road.
-  for (const e of T.course.edges) { const dx = e[3] - e[0], dz = e[5] - e[2], l = Math.hypot(dx, dz); if (l < 0.05) continue; const m = Math.ceil(l / CELL); for (let j = 0; j < m; j++) { const t = (j + 0.5) / m; put(bank, e[0] + t * dx, e[2] + t * dz, e); } }
-  const margins = (x, y, z, w, v) => { let a = 900, b = 900; near(bank, x, z, 2, e => {
-    const dx = e[3] - e[0], dz = e[5] - e[2], u = x - e[0], r = z - e[2], l = dx * dx + dz * dz, dot = w[0] * dx + w[1] * dz;
-    if (dot * dot < l * 0.36) return; const t = Math.max(0, Math.min(1, (u * dx + r * dz) / l)); if (Math.abs(y - e[1] - t * (e[4] - e[1])) > 3) return;
-    const d = (u - t * dx) ** 2 + (r - t * dz) ** 2; if (dot > 0) a = Math.min(a, d); else b = Math.min(b, d); });
-    mm[v * 8 + 6] = Math.round(Math.sqrt(a) * 1000); mm[v * 8 + 7] = Math.round(Math.sqrt(b) * 1000); return Math.sqrt(Math.min(a, b)); };
-  T.E.forEach((e, k) => { const c = T.classOf[k]; if (c !== 1 && c !== 2 && c !== 4) return; const done = new Set(); let first = null; for (let i = e.first; i < e.first + e.count; i++) { const v = I[i]; if (done.has(v)) continue; done.add(v); const x = X[v * 8], y = X[v * 8 + 1], z = X[v * 8 + 2]; let best = 1e9, at = -1; near(G, x, z, 2, j => { const p = P[j], d = (p[0] - x) ** 2 + (p[2] - z) ** 2; if (d < best && Math.abs(p[1] - y) < 4) { best = d; at = j; } }); if (c === 2) { // on grass, use the two floats for distance from the track and the width trampled bare
-        const edge = at < 0 ? 30 : margins(x, y, z, way[at], v);
-        f[v * 4] = edge; f[v * 4 + 1] = at < 0 ? 0 : 0.17 + 0.72 * C.corner[at] * Math.max(0, 1 - best / 22); continue; }
+  const edges = T.course.edges, ne = edges.length;
+  const e0 = new Float64Array(ne), e1 = new Float64Array(ne), e2 = new Float64Array(ne), edx = new Float64Array(ne), edy = new Float64Array(ne), edz = new Float64Array(ne), el2 = new Float64Array(ne);
+  for (let i = 0; i < ne; i++) {
+    const e = edges[i], dx = e[3] - e[0], dz = e[5] - e[2], l = Math.hypot(dx, dz); if (l < 0.05) continue;
+    e0[i] = e[0]; e1[i] = e[1]; e2[i] = e[2]; edx[i] = dx; edy[i] = e[4] - e[1]; edz[i] = dz; el2[i] = dx * dx + dz * dz;
+    const cm = Math.ceil(l * invC); for (let j = 0; j < cm; j++) { const t = (j + 0.5) / cm; put(bank, e[0] + t * dx, e[2] + t * dz, i); }
+  }
+  const margins = (x, y, z, w0, w1, v) => {
+    let a = 900, bm = 900; const ci = Math.floor(x * invC), cj = Math.floor(z * invC);
+    for (let da = -2; da <= 2; da++) {
+      const row = (ci + da) * 65536 + cj;
+      for (let dc = -2; dc <= 2; dc++) {
+        const list = bank.get(row + dc); if (!list) continue;
+        for (let k = 0, L = list.length; k < L; k++) {
+          const ei = list[k], dx = edx[ei], dz = edz[ei], l = el2[ei], dot = w0 * dx + w1 * dz;
+          if (dot * dot < l * 0.36) continue;
+          const u = x - e0[ei], r = z - e2[ei];
+          let t = (u * dx + r * dz) / l; if (t < 0) t = 0; else if (t > 1) t = 1;
+          if (Math.abs(y - e1[ei] - t * edy[ei]) > 3) continue;
+          const ox = u - t * dx, oz = r - t * dz, d = ox * ox + oz * oz;
+          if (dot > 0) { if (d < a) a = d; } else { if (d < bm) bm = d; }
+        }
+      }
+    }
+    mm[v * 8 + 6] = Math.round(Math.sqrt(a) * 1000); mm[v * 8 + 7] = Math.round(Math.sqrt(bm) * 1000);
+    return Math.sqrt(a < bm ? a : bm);
+  };
+  const stamp = new Uint32Array(n), E = T.E, classOf = T.classOf, courseIs = T.course.is; let gen = 0;
+  for (let k = 0, nE = E.length; k < nE; k++) {
+    const c = classOf[k]; if (c !== 1 && c !== 2 && c !== 4) continue;
+    const e = E[k], end = e.first + e.count, onCourse = courseIs[k]; gen++; let first = null;
+    for (let i = e.first; i < end; i++) {
+      const v = I[i]; if (stamp[v] === gen) continue; stamp[v] = gen;
+      const v8 = v << 3, x = X[v8], y = X[v8 + 1], z = X[v8 + 2], ci = Math.floor(x * invC), cj = Math.floor(z * invC);
+      let best = 1e9, at = -1;
+      for (let da = -2; da <= 2; da++) {
+        const row = (ci + da) * 65536 + cj;
+        for (let dc = -2; dc <= 2; dc++) {
+          const list = G.get(row + dc); if (!list) continue;
+          for (let q = 0, L = list.length; q < L; q++) {
+            const j = list[q], dx = px[j] - x, dz = pz[j] - z, d = dx * dx + dz * dz;
+            if (d < best && Math.abs(py[j] - y) < 4) { best = d; at = j; }
+          }
+        }
+      }
+      if (c === 2) { // on grass, use the two floats for distance from the track and the width trampled bare
+        const edge = at < 0 ? 30 : margins(x, y, z, wx[at], wz[at], v);
+        f[v * 4] = edge; f[v * 4 + 1] = at < 0 ? 0 : 0.17 + 0.72 * corner[at] * Math.max(0, 1 - best / 22); continue;
+      }
       if (at < 0) continue;
       // exactly: between the two points next to it
-      let d = 1e9, side = 0, s = 0, j0 = at; for (const j of [(at - 1 + m) % m, at]) { const p = P[j], q = P[(j + 1) % m], dx = q[0] - p[0], dz = q[2] - p[2], l = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (z - p[2]) * dz) / l)), ox = x - p[0] - dx * t, oz = z - p[2] - dz * t, o = Math.hypot(ox, oz); if (o < d) { d = o; const w = way[j], u = way[(j + 1) % m], wx = w[0] + (u[0] - w[0]) * t, wz = w[1] + (u[1] - w[1]) * t; side = Math.sign(oz * wx - ox * wz) || 1; s = far[j] + Math.sqrt(l) * t; j0 = j; } }
-      if (T.course.is[k]) margins(x, y, z, way[j0], v);
-      if (first === null) first = s; s += all * Math.round((first - s) / all); let wood = 0; if (c === 1) near(W, x, z, 2, a => { if (Math.hypot(a[0] - x, a[2] - z) < 26) wood++; }); f[v * 4] = side * d; f[v * 4 + 1] = s * scale; b.set([C.brake[j0] * 255, C.corner[j0] * 255, Math.min(1, wood / 9) * 255, d < 26 ? 255 : 0].map(Math.round), v * 16 + 8); } });
+      let d = 1e9, side = 0, s = 0, j0 = at;
+      for (let step = 0; step < 2; step++) {
+        const j = step === 0 ? (at > 0 ? at - 1 : m - 1) : at, j1 = j + 1 < m ? j + 1 : 0;
+        const dx = px[j1] - px[j], dz = pz[j1] - pz[j], l = dx * dx + dz * dz || 1;
+        let t = ((x - px[j]) * dx + (z - pz[j]) * dz) / l; if (t < 0) t = 0; else if (t > 1) t = 1;
+        const ox = x - px[j] - dx * t, oz = z - pz[j] - dz * t, o = Math.hypot(ox, oz);
+        if (o < d) { d = o; const w0 = wx[j] + (wx[j1] - wx[j]) * t, w1 = wz[j] + (wz[j1] - wz[j]) * t; side = Math.sign(oz * w0 - ox * w1) || 1; s = far[j] + Math.sqrt(l) * t; j0 = j; }
+      }
+      if (onCourse) margins(x, y, z, wx[j0], wz[j0], v);
+      if (first === null) first = s; s += all * Math.round((first - s) / all);
+      let wood = 0;
+      if (c === 1 && nt) {
+        for (let da = -2; da <= 2; da++) {
+          const row = (ci + da) * 65536 + cj;
+          for (let dc = -2; dc <= 2; dc++) {
+            const list = W.get(row + dc); if (!list) continue;
+            for (let q = 0, L = list.length; q < L; q++) { const ti = list[q], dx = tx[ti] - x, dz = tz[ti] - z; if (dx * dx + dz * dz < 676) wood++; }
+          }
+        }
+      }
+      f[v * 4] = side * d; f[v * 4 + 1] = s * scale;
+      const bq = v * 16 + 8; b[bq] = Math.round(brake[j0] * 255); b[bq + 1] = Math.round(corner[j0] * 255); b[bq + 2] = Math.round(Math.min(1, wood / 9) * 255); b[bq + 3] = d < 26 ? 255 : 0;
+    }
+  }
   return { data: buf, all }; }
 // First pair of grid boxes (x,z), pitch, rows, slope in plan, and the last pair. At the back the cars stand closer together. The French tracks share a straight.
 const france = [17.8, -4.5, 11.7, 3.75, 23.4, 9, 0, 0, -161.1, -2.1, -163.6, 2.87], england = [1.5, -2.8, -1.6, 3.15, 20.8, 8, 0.008, 0, -149.1, -4.57, -152.7, 1.9],
