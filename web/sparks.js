@@ -812,26 +812,32 @@ export class Sparks {
         const exOff = clamp(halfW * (sh && sh[7] > 0.5 ? 0.24 : 0.28), 0.16, 0.36);
         const rearX = loX - 0.08;
         const baseY = floorY + 0.31;
-        const cOffY = baseY - sy;
+        const jb = rc?.jelly;
+        const ox = jb ? jb.at[0] + ex : sx, oy = jb ? jb.at[1] + ey : sy, oz = jb ? jb.at[2] + ez : sz;
+        const jahX = jb ? jb.ahead[0] : ahX, jahY = jb ? jb.ahead[1] : ahY, jahZ = jb ? jb.ahead[2] : ahZ;
+        const jupX = jb ? jb.up[0] : upX, jupY = jb ? jb.up[1] : upY, jupZ = jb ? jb.up[2] : upZ;
+        const jrtX = jb ? jb.right[0] : rtX, jrtY = jb ? jb.right[1] : rtY, jrtZ = jb ? jb.right[2] : rtZ;
+        const fahX = jb ? jb.uAh[0] : ahX, fahY = jb ? jb.uAh[1] : ahY, fahZ = jb ? jb.uAh[2] : ahZ;
+        const cOffY = jb ? (shapes?.get(rc.id)?.floor ?? -0.35) + 0.31 : baseY - sy;
 
         for (let side = -1; side <= 1; side += 2) {
-          const exX = sx + ahX * rearX + rtX * (side * exOff) + upX * cOffY;
-          const exY = sy + ahY * rearX + rtY * (side * exOff) + upY * cOffY;
-          const exZ = sz + ahZ * rearX + rtZ * (side * exOff) + upZ * cOffY;
+          const exX = ox + jahX * rearX + jrtX * (side * exOff) + jupX * cOffY;
+          const exY = oy + jahY * rearX + jrtY * (side * exOff) + jupY * cOffY;
+          const exZ = oz + jahZ * rearX + jrtZ * (side * exOff) + jupZ * cOffY;
           const flick = 1.0 + 0.11 * Math.sin(time * 53 + side * 2.1 + i * 7.3) + 0.05 * Math.sin(time * 89 + side * 4.7);
           const fLen = (1.05 + 1.05 * str) * ign * flick * (isSlip ? 1.15 : 1.0);
           const fWid = (0.095 + 0.065 * str) * (0.90 + 0.22 * (ign - 1)) * (isSlip ? 1.08 : 1.0);
           const ph = (i * 0.37 + (side > 0 ? 0.5 : 0.0)) + 1.0;
-          this.put(K_FLAME, exX, exY, exZ, -ahX * fLen, -ahY * fLen, -ahZ * fLen,
+          this.put(K_FLAME, exX, exY, exZ, -fahX * fLen, -fahY * fLen, -fahZ * fLen,
             bCol[0], bCol[1], bCol[2], bCol[3], fWid, fLen, clamp(str * 1.15, 0, 1), isSlip ? -ph : ph);
           // Tight exhaust mouth glow (New look; in Poster look only a crisp 4-pt star pop on ignition)
           if (!this.printed) {
             const mRad = (0.10 + 0.06 * str) * ign;
-            this.put(K_STAR, exX - ahX * 0.08, exY - ahY * 0.08, exZ - ahZ * 0.08,
+            this.put(K_STAR, exX - fahX * 0.08, exY - fahY * 0.08, exZ - fahZ * 0.08,
               0, 0, 2, bCol[0], bCol[1], bCol[2], bCol[3] * 1.0, mRad, mRad, clamp(str * 0.72 * ign, 0, 0.9), 0);
           } else if (cs.boostAge < 0.14) {
             const mRad = 0.24 * (1.0 - cs.boostAge / 0.14);
-            this.put(K_STAR, exX - ahX * 0.06, exY - ahY * 0.06, exZ - ahZ * 0.06,
+            this.put(K_STAR, exX - fahX * 0.06, exY - fahY * 0.06, exZ - fahZ * 0.06,
               0, 0, 1, bCol[0], bCol[1], bCol[2], 1.0, mRad, mRad, 0.95, side * 0.4 + time * 8);
           }
         }
