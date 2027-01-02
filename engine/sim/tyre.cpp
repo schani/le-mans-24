@@ -48,6 +48,17 @@ static f64 arcade_grip(int surf) {
   }
 }
 
+static f64 fun_grip(int surf) {
+  switch (surf) {
+    case GRASS:       return 0.94;
+    case DEEP_GRASS:  return 0.92;
+    case GRAVEL:      return 0.90;
+    case DEEP_GRAVEL: return 0.88;
+    case DIRT:        return 0.94;
+    default:          return 0.98;
+  }
+}
+
 static f64 surface_wear_mult(int surf) {
   switch (surf) {
     case KERB:        return 1.1;
@@ -256,9 +267,14 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
 
   const f64 z_eff = z_sum / w_sum;
   const f64 style = Arcade ? clamp(sim_weather.style, 0.0, 1.0) : 0.0;
+  const bool fun = Arcade && sim_weather.style > 1.5;
   const f64 grip_r = grip_sum / w_sum;
-  const f64 grip_g = Arcade ? mix(grip_r, max(grip_r, arcade_grip(dom_surf) * (1 - sim_weather.wet * (dom_surf == ROAD ? 0.13 : dom_surf == GRASS || dom_surf == DEEP_GRASS ? 0.36 : 0.21))), style) : grip_r;
-  const f64 drag_g = Arcade ? (drag_sum / w_sum * (1.0 - 0.5 * style)) : (drag_sum / w_sum);
+  const f64 grip_g = fun && dom_surf >= GRASS
+    ? fun_grip(dom_surf) * (1.0 - sim_weather.wet * 0.14)
+    : (Arcade ? mix(grip_r, max(grip_r, arcade_grip(dom_surf) * (1 - sim_weather.wet * (dom_surf == ROAD ? 0.13 : dom_surf == GRASS || dom_surf == DEEP_GRASS ? 0.36 : 0.21))), style) : grip_r);
+  const f64 drag_g = fun && dom_surf >= GRASS
+    ? ((dom_surf == GRAVEL || dom_surf == DEEP_GRAVEL) ? 0.025 : 0.015)
+    : (Arcade ? (drag_sum / w_sum * (1.0 - 0.5 * style)) : (drag_sum / w_sum));
   n_avg = unit(n_avg);
 
   // Blend cam finite-difference slope with averaged surface normals when all 4 cams hit
@@ -587,9 +603,20 @@ static void sim_tyre_impl(const SimTyre &t, SimTyreState &st, const SimWheelIn &
   const f64 fy = Gyk * Fy0;
 
   // Soft-ground plowing resistance (gravel traps / deep grass) acting on chassis via contact patch
-  const f64 kp = plow_coef(dom_surf) * (1.0 - 0.5 * style);
-  const f64 f_plow_x = kp > 0 ? clamp(-kp * (fz * 0.001) * vx * abs(vx), -1.2 * fz, 1.2 * fz) : 0.0;
-  const f64 f_plow_y = kp > 0 ? clamp(-0.35 * kp * (fz * 0.001) * vy * abs(vy), -0.6 * fz, 0.6 * fz) : 0.0;
+  f64 f_plow_x = 0.0, f_plow_y = 0.0;
+  if (fun && dom_surf >= GRASS) {
+    // Bananas: never holds a car fast at low speed, never spins it, caps top speed to ~75% on grass / ~60% on gravel
+    const f64 avx = abs(vx);
+    const bool is_gravel = (dom_surf == GRAVEL || dom_surf == DEEP_GRAVEL);
+    const f64 c_lin = is_gravel ? 0.42 : 0.16;
+    const f64 c_q   = is_gravel ? 4.2e-5 : 1.2e-5;
+    const f64 mag = fz * (c_lin * smooth(5.0, is_gravel ? 20.0 : 22.0, avx) + c_q * avx * avx);
+    f_plow_x = -sign(vx) * min(mag, 0.75 * fz);
+  } else {
+    const f64 kp = plow_coef(dom_surf) * (1.0 - 0.5 * style);
+    f_plow_x = kp > 0 ? clamp(-kp * (fz * 0.001) * vx * abs(vx), -1.2 * fz, 1.2 * fz) : 0.0;
+    f_plow_y = kp > 0 ? clamp(-0.35 * kp * (fz * 0.001) * vy * abs(vy), -0.6 * fz, 0.6 * fz) : 0.0;
+  }
 
   // 7. Moments: aligning torque (pneumatic trail + residual + turn-slip bore), overturning, rolling resistance
   const f64 Mzr = fz * t.r0 * (t.qDz6 + t.qDz8 * gamma) * cos_10ta;
