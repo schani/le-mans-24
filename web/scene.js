@@ -5,12 +5,13 @@ import { lampsOf } from './lamps.js';
 import { Air } from './air.js';
 import { sunOf, usual } from './daytime.js';
 import { Weather } from './weather.js'; import { Renderer, HILLS, decode } from './render.js'; import { N } from './world.js'; import * as S from './shaders.js'; import { SCREEN, SIDE, SOFT } from './glsl.js'; import { Textures } from './textures.js'; import { material, racing, GRAVEL, fingerprint } from './materials.js'; import { Surround } from './surround.js'; import { Clouds } from './clouds.js'; import { Grass } from './grass.js'; import { Plants, green } from './plants.js'; import { Displays } from './hud.js'; import { Marks } from './marks.js'; import { Shape } from './shape.js'; import { Aloft } from './aloft.js'; import { garages } from './garage.js'; import { course, strokes, lonely } from './road.js'; import { coat } from './paint.js'; import { kerbs } from './kerbs.js'; import { wear, grid } from './wear.js'; import { windows } from './rooms.js'; import { Wood, picture } from './wood.js'; import { Wheels } from './wheels.js'; import { Things, thing } from './things.js'; import { Crowd, people } from './crowd.js'; import { Props } from './props.js';
-const UNIT = { uTex: 0, uElements: 2, uTex0: 3, uTex1: 4, uTex2: 5, uTex3: 14, uShadowMap: 6, uSkyMap: 7, uDiffuse: 8, uMirror: 9, uDetail: 10, uLoss: 12, uMulti: 13, uEnv: 14, uPicture: 15, uBloom: 16, uVolumeMap: 17, uLampMap: 18, uHeight: 19, uFar: 20, uSum: 21, uOcclusion: 22, uNear: 23, uCloudShade: 25, uGroundY: 26, uGroundC: 27, uRaw: 29, uSource: 30, uClouds0: 11, uClouds1: 31, uFar0: 1, uFar1: 24, uMirrorSoft: 21, uGlow0: 30, uGlow1: 29, uGlow2: 20 };
+const UNIT = { uTex: 0, uCarTex1: 20, uCarTex2: 28, uCarTex3: 30, uElements: 2, uTex0: 3, uTex1: 4, uTex2: 5, uTex3: 14, uShadowMap: 6, uSkyMap: 7, uDiffuse: 8, uMirror: 9, uDetail: 10, uLoss: 12, uMulti: 13, uEnv: 14, uPicture: 15, uBloom: 16, uVolumeMap: 17, uLampMap: 18, uHeight: 19, uFar: 20, uSum: 21, uOcclusion: 22, uNear: 23, uCloudShade: 25, uGroundY: 26, uGroundC: 27, uRaw: 29, uSource: 30, uClouds0: 11, uClouds1: 31, uFar0: 1, uFar1: 24, uMirrorSoft: 21, uGlow0: 30, uGlow1: 29, uGlow2: 20 };
+const CAR_UNITS = [0, 20, 28, 30], MD_MAX = 32;
 // what the game's objects are (method tables, engine/scene.cpp) and how they are drawn, see CAR_FS. -1: not at all, because the new graphics have their own
 const KIND = new Map(Object.entries({ '1efe84': 0, '1e95fc': 1, '1e95bc': 1, '1e963c': 1, '1e9690': 1, '1e9584': 2, '1e8fc0': 2, '1eb2f0': 2, '1ea4d0': 4, '1ea508': 4, '1edc3c': 4, '1e936c': -1, '1e9310': 8, '1e925c': -1, '1e92b8': -1, '1e92e4': -1, '1ef56c': -1, '1f1be8': -1, '1ebc84': -1, '1f1048': 6, '1ef18c': 6, '1f0354': 6, '1e9710': -1, '1e96e4': -1 }).map(([k, v]) => [parseInt(k, 16), v]));
 const TRACK = 0x1f1be8, CASCADES = [25, 82, 260, 900], MAP = 2048, SUN = 20, POWER = [SUN, SUN * 0.98, SUN * 0.95], WHITE_LAMP = [1900, 1750, 1450], TAIL_LAMP = [0.5, 0.024, 0.011], DEF_SKY = [1, 1, 1], EMPTY_ARR = []; // half widths of the shadow maps in metres; texels; light of the sun above the air
 const norm = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); }, cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], smooth = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
-const CMP_CAR = (a, b) => a.d - b.d, CMP_BEAM = (a, b) => a[0].d - b[0].d, CMP_GLASS = (a, b) => a._z - b._z || a.q - b.q, CMP_SOLID = (a, b) => (a._k0 - b._k0) || (a._k1 - b._k1) || (a._k2 - b._k2) || (a._k3 - b._k3) || (a._k4 - b._k4);
+const CMP_CAR = (a, b) => a.d - b.d, CMP_BEAM = (a, b) => a[0].d - b[0].d, CMP_GLASS = (a, b) => a._z - b._z || a.q - b.q, CMP_SOLID = (a, b) => (a._k0 - b._k0) || (a._k1 - b._k1) || (a._k2 - b._k2) || (a._k3 - b._k3) || (a._k4 - b._k4) || (a._k5 - b._k5);
 const mkCam = () => ({ M: new Float32Array(9), eye: [0, 0, 0], px: 0, py: 0, w: 0, inside: false, right: [0, 0, 0], up: [0, 0, 0], ahead: [0, 0, 0] });
 const mkEye = () => ({ at: [0, 0, 0], time: 0, near: false, leapt: false, v: null, _v: [0, 0, 0], step: [0, 0, 0] });
 // part of the sunlight that comes through the air, for a sun at height mu; the same formula as in glsl.js
@@ -36,7 +37,8 @@ export class Scene extends Renderer {
     this._others = []; this._othersPool = []; this._beams = []; this._beamPool = Array.from({ length: 8 }, () => ({ at: [0, 0, 0], to: [0, 0, 0], range: 0, beam: 0, colour: [0, 0, 0] }));
     this._ownTmp = { id: 0, at: [0, 0, 0], ahead: null, up: null, right: null }; this._shOpt = { p: null, far: 130, light: null, toward: null }; this._woodOpt = { share: 0.35, size: 1.15, how: 1, light: null, toward: null }; this._nearWoodOpt = { share: 0.6, size: 0.8, far: 170 };
     // the corners of the game's stream once more, with the normals (7 words / 28 bytes: pos, uv, col, normal; aOfs is unused by all scene shaders)
-    this.cvao = gl.createVertexArray(); this._stVb = gl.createBuffer(); this._stIb = gl.createBuffer(); gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 20); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, 28, 24); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(4); gl.bindVertexArray(null); this._stStamp = new Uint32Array(65536); this._stMap = new Uint32Array(65536); this._stGen = 0; this._stV = new Uint32Array(8192 * 7); this._stI = new Uint32Array(32768);
+    this.cvao = gl.createVertexArray(); this._stVb = gl.createBuffer(); this._stIb = gl.createBuffer(); gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 20); gl.vertexAttribPointer(4, 4, gl.INT_2_10_10_10_REV, true, 28, 24); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(4); gl.bindVertexArray(null); this._stStamp = new Uint32Array(65536); this._stMap = new Uint32Array(65536); this._stBase = new Uint32Array(65536); this._stGen = 0; this._stV = new Uint32Array(8192 * 7); this._stI = new Uint32Array(32768);
+    this._mdCounts = new Int32Array(MD_MAX); this._mdStarts = new Int32Array(MD_MAX); this._mdDraw = new Int32Array(MD_MAX * 2); this._mdTexTcw = new Uint32Array(4); this._mdTexTp = new Int32Array(4); this._mdTexCar = new Int8Array(4); this._carTexMax = 4; this._mdCastC = new Int32Array(256); this._mdCastS = new Int32Array(256);
     const vf = (x, y, z, r) => { x -= vf.ox; y -= vf.oy; z -= vf.oz; const a = vf.fx * x + vf.fy * y + vf.fz * z; if (a < -r || a > vf.d + r) return false; return Math.abs(vf.rx * x + vf.ry * y + vf.rz * z) - a * vf.tx <= r * vf.sx && Math.abs(vf.ux * x + vf.uy * y + vf.uz * z) - a * vf.ty <= r * vf.sy; }; vf.k = 1; vf.d = 1e9; this._view = vf;
     const sf = (px, py, pz, pr) => Math.abs(px * sf.x0 + py * sf.x1 + pz * sf.x2 - sf.a) < sf.r + pr && Math.abs(px * sf.y0 + py * sf.y1 + pz * sf.y2 - sf.b) < sf.r + pr && px * sf.z0 + py * sf.z1 + pz * sf.z2 > sf.dr - pr; sf.k = 2; this._sh = sf;
     this._mir = { k: 3, f: 0, ax: 0, ay: 0, az: 0 };
@@ -50,7 +52,7 @@ export class Scene extends Renderer {
   }
   dryPrograms() { const P = (v, f, u) => this.program(v, f, u); return this._dry ??= { sky: P(SCREEN, S.SKY_FS), env: P(SCREEN, S.ENV_FS), mirrorSky: P(SCREEN, S.MIRROR_SKY_FS), back: P(S.BACK_VS, S.BACK_FS), solid: P(S.TRACK_VS, S.TRACK_FS.replace('void main()', 'const int PASS = 0;\nvoid main()')), car: P(S.CAR_VS, S.CAR_FS.replace('in vec3 vP', 'const int PASS = 0;\nin vec3 vP')), carHoles: P(S.CAR_VS, S.CAR_FS.replace('in vec3 vP', 'const int PASS = 1;\nin vec3 vP')), final: P(SCREEN, S.FINAL_FS) }; }
   // start compiling and linking all programs before asking for their status (KHR_parallel_shader_compile)
-  program(vs, fs, units, tf) { const { gl } = this, p = gl.createProgram(), fix = s => s.replaceAll('DEPTH(q.z)', this.control ? 'q.z' : 'q.z * 2.0 - 1.0').replaceAll('NEAR(', this.control ? '(' : '(1.0 - '), s = this, o = { p, _vs: fix(vs), _fs: fix(fs), _sh: null, _src: null, _units: units, _tf: tf, _u: null, get u() { return this._u ?? s.finish(this); } }; if (this._pacing) this._queued.push(o); else this.compile(o); return o; }
+  program(vs, fs, units, tf) { const { gl } = this, p = gl.createProgram(), useMulti = !!this.multi && vs.includes('vDraw') && fs.includes('vDraw'), fix = (s, isVs) => { s = s.replaceAll('DEPTH(q.z)', this.control ? 'q.z' : 'q.z * 2.0 - 1.0').replaceAll('NEAR(', this.control ? '(' : '(1.0 - '); if (useMulti) s = s.replace('#version 300 es\n', isVs ? '#version 300 es\n#extension GL_ANGLE_multi_draw : enable\n#define MULTI_DRAW\n' : '#version 300 es\n#define MULTI_DRAW\n'); return s; }, s = this, o = { p, _vs: fix(vs, true), _fs: fix(fs, false), _sh: null, _src: null, _units: units, _tf: tf, _u: null, get u() { return this._u ?? s.finish(this); } }; if (this._pacing) this._queued.push(o); else this.compile(o); return o; }
   compile(o) { if (!o._vs) return; const { gl } = this, { p } = o, sh = [], src = [o._vs, o._fs]; for (const [t, s] of [[gl.VERTEX_SHADER, src[0]], [gl.FRAGMENT_SHADER, src[1]]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); gl.attachShader(p, h); sh.push(h); } if (o._tf) gl.transformFeedbackVaryings(p, o._tf, gl.INTERLEAVED_ATTRIBS); gl.linkProgram(p); o._sh = sh; o._src = src; o._vs = o._fs = o._tf = null; this._pending.push(o); }
   finish(o) { if (o._u) return o._u; if (o._vs) this.compile(o); const { gl } = this, { p, _sh: sh, _src: src, _units: units } = o; if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { for (let i = 0; i < sh.length; i++) if (!gl.getShaderParameter(sh[i], gl.COMPILE_STATUS)) { const l = gl.getShaderInfoLog(sh[i]), n = +(l.match(/0:(\d+)/)?.[1] ?? 0); throw new Error(l + '\n' + src[i].split('\n').slice(Math.max(0, n - 2), n + 1).map(x => x.slice(0, 600)).join('\n')); } throw new Error(gl.getProgramInfoLog(p)); }
     for (const s of sh) { gl.detachShader(p, s); gl.deleteShader(s); } const u = {}; gl.useProgram(p); for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name.replace('[0]', ''), l = gl.getUniformLocation(p, n); if (!l) continue; u[n] = l; const at = units?.[n] ?? UNIT[n]; if (at !== undefined) gl.uniform1i(l, at); } const b = gl.getUniformBlockIndex(p, 'Frame'); if (b !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, b, 0); o._sh = o._src = o._units = null; return o._u = u; }
@@ -605,31 +607,32 @@ export class Scene extends Renderer {
   upload(pic) { const { gl } = this, { recs: R, idx: I, corners: C } = pic, L = this.lists3;
     // sort opaque stream records by render state so raw draws merge contiguously in Ib and rounded body draws stay grouped per car for cast() and stream()
     if (L.solid.length > 1) {
-      const solid = L.solid, hasW = !!this.wheels;
+      const solid = L.solid, frames = this.wheels?.frames;
       for (let i = 0, len = solid.length; i < len; i++) {
         const rec = solid[i], q = rec.q, Rr = rec.own ?? R, pcw = Rr[q], isp = Rr[q + 1], tsp = Rr[q + 2], tcw = Rr[q + 3], tex = pcw >>> 3 & 1;
-        const c = rec.c, t = rec.t, holes = t === 4 ? 1 : 0, cu = isp >>> 27 & 3, geo = Rr[q + 10] >>> 24;
+        const c = rec.c, t = rec.t, holes = t === 4 ? 1 : 0, cu = isp >>> 27 & 3;
         const m0 = c === 0 && t === 0 ? 0 : tex, mode = m0 | (tsp >>> 6 & 3) << 1 | (tsp >>> 20 & 1) << 3 | (tsp >>> 19 & 1) << 4;
-        const flat = pcw >>> 1 & 1 ^ 1, base = geo === 1 || geo === 3 || geo === 4 ? Rr[q + 9] : 0;
-        const id = hasW && c < 2 ? Rr[q + 11] : 0, body = rec.body;
+        const flat = pcw >>> 1 & 1 ^ 1, body = rec.body;
         if (body) {
           rec._k0 = (holes << 28) | (1 << 27);
           rec._k1 = Rr[q + 11];
           rec._k2 = body.k < 0 ? body.m.extra[0] : body.m.levels[body.level][body.k][0];
           rec._k3 = rec._k4 = rec._k5 = 0;
         } else {
-          rec._k0 = (holes << 28) | (c << 22) | (cu << 20) | (mode << 15) | (flat << 14);
-          rec._k1 = tex ? tcw * 64 + (tsp & 63) : -1;
-          rec._k2 = id;
-          rec._k3 = base;
-          rec._k4 = q;
-          rec._k5 = 0;
+          const id = frames && c < 2 && frames.has(Rr[q + 11]) ? Rr[q + 11] : 0;
+          const geo = Rr[q + 10] >>> 24, base = geo === 1 || geo === 3 || geo === 4 ? Rr[q + 9] : 0;
+          rec._k0 = (holes << 28) | (c << 22) | (cu << 20);
+          rec._k1 = id;
+          rec._k2 = tex ? tcw * 64 + (tsp & 63) : -1;
+          rec._k3 = (mode << 10) | (flat << 9) | (tex ? (tsp >>> 13 & 63) : 0);
+          rec._k4 = base;
+          rec._k5 = q;
         }
       }
       solid.sort(CMP_SOLID);
     }
-    if (C.length >> 3 > this._stStamp.length) { this._stStamp = new Uint32Array(C.length >> 3); this._stMap = new Uint32Array(C.length >> 3); }
-    const stamp = this._stStamp, map = this._stMap; let gen = ++this._stGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this._stGen = 1; }
+    if (C.length >> 3 > this._stStamp.length) { this._stStamp = new Uint32Array(C.length >> 3); this._stMap = new Uint32Array(C.length >> 3); this._stBase = new Uint32Array(C.length >> 3); }
+    const stamp = this._stStamp, map = this._stMap, stBase = this._stBase; let gen = ++this._stGen; if (gen === 0xffffffff) { stamp.fill(0); gen = this._stGen = 1; }
     let nv = 0, ni = 0, V = this._stV, Ib = this._stI;
     for (let pass = 0; pass < 5; pass++) {
       const list = pass < 2 ? L.solid : pass === 2 ? L.stickers : pass === 3 ? L.glass : L.hills;
@@ -637,17 +640,17 @@ export class Scene extends Renderer {
       for (let k = 0, len = list.length; k < len; k++) {
         const r = list[k]; if (r.body || (!keepSkipped && r.skip)) continue;
         if (filter === 1 && r.t === 4) continue; if (filter === 2 && r.t !== 4) continue;
-        const q = r.q, a = R[q + 4], c = R[q + 5]; r.at = ni;
+        const q = r.q, a = R[q + 4], c = R[q + 5], geo = R[q + 10] >>> 24, base = geo === 1 || geo === 3 || geo === 4 ? R[q + 9] : 0; r.at = ni;
         if (ni + c > Ib.length) { let cap = Ib.length; while (cap < ni + c) cap <<= 1; const b = new Uint32Array(cap); b.set(Ib.subarray(0, ni)); Ib = this._stI = b; }
         const needV = (nv + c) * 7;
         if (needV > V.length) { let cap = V.length; while (cap < needV) cap <<= 1; const b = new Uint32Array(cap); b.set(V.subarray(0, nv * 7)); V = this._stV = b; }
         for (let i = a, e = a + c; i < e; i++) {
           const v = I[i];
-          if (stamp[v] !== gen) {
-            stamp[v] = gen; const id = nv++; map[v] = id;
+          if (stamp[v] !== gen || stBase[v] !== base) {
+            stamp[v] = gen; stBase[v] = base; const id = nv++; map[v] = id;
             const dst = id * 7, src = v << 3;
             V[dst] = C[src]; V[dst + 1] = C[src + 1]; V[dst + 2] = C[src + 2]; V[dst + 3] = C[src + 3];
-            V[dst + 4] = C[src + 4]; V[dst + 5] = C[src + 5]; V[dst + 6] = C[src + 7];
+            V[dst + 4] = C[src + 4]; V[dst + 5] = base ? ((C[src + 5] & 0xff000000) | (base & 0xffffff)) >>> 0 : C[src + 5]; V[dst + 6] = C[src + 7];
           }
           Ib[ni++] = map[v];
         }
@@ -657,13 +660,90 @@ export class Scene extends Renderer {
     if (!ni) return;
     gl.bindVertexArray(this.cvao); gl.bindBuffer(gl.ARRAY_BUFFER, this._stVb); gl.bufferData(gl.ARRAY_BUFFER, V, gl.STREAM_DRAW, 0, nv * 7);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._stIb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Ib, gl.STREAM_DRAW, 0, ni); gl.bindVertexArray(null); }
+  _bindCarTex(unit, tsp, tcw, c, t) {
+    const { gl } = this;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    if (c < 5 && this.textures.car(tsp, tcw)) {
+      if (t !== 4) { const k = tcw * 64 + (tsp & 63), x = this.tex.get(k); if (x && !x.sheet) { gl.deleteTexture(x.t); this.tex.delete(k); } }
+    } else this.texture(tsp, tcw);
+  }
   mixing(c, tsp) { return c === 9 ? 0o11 : c === 6 ? 0o31 : tsp >>> 26; } // how a see-through part is laid over the picture
-  stream(list, filter = 0, programs = this.p) { const { gl, pic } = this; gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
+  stream(list, filter = 0, programs = this.p) {
+    const { gl, pic, multi } = this, frames = this.wheels?.frames;
+    if (multi && programs.car.u.uDraw) {
+      const mdC = this._mdCounts, mdS = this._mdStarts, mdD = this._mdDraw;
+      const stTcw = this._mdTexTcw, stTp = this._mdTexTp, stCar = this._mdTexCar, texMax = this._carTexMax;
+      gl.bindVertexArray(this.cvao);
+      let lh = -1, lcu = -1, lid = -1, lb = -1, lbody = undefined, lwide = 4, p, u;
+      let mn = 0, slotN = 0, ldx = -1, ldy = -1;
+      for (let i = 0, L = list.length; i < L; i++) {
+        const rec = list[i]; if (rec.skip) continue;
+        const t = rec.t, c = rec.c;
+        if (filter === 1 && t === 4 && c !== 0) continue;
+        if (filter === 2 && (t !== 4 || c === 0)) continue;
+        const body = rec.body, q = rec.q, R = rec.own ?? pic.recs;
+        let first, count, wide;
+        if (body) { const m = body.m, rng = body.k < 0 ? m.extra : m.levels[body.level][body.k]; first = rng[0]; count = rng[1]; wide = m.wide; }
+        else { first = rec.at; count = R[q + 5]; wide = 4; }
+        if (!count) continue;
+        const pcw = R[q], isp = R[q + 1], tsp = R[q + 2], tcw = R[q + 3], tex = pcw >>> 3 & 1, cu = isp >>> 27 & 3;
+        const geo = R[q + 10] >>> 24, base = body && (geo === 1 || geo === 3 || geo === 4) ? R[q + 9] : 0;
+        const holes = t === 4 && c !== 0 ? 1 : 0;
+        const m0 = c === 0 && t === 0 ? 0 : tex, mode = m0 | (tsp >>> 6 & 3) << 1 | (tsp >>> 20 & 1) << 3 | (tsp >>> 19 & 1) << 4, flat = pcw >>> 1 & 1 ^ 1;
+        const tp = tsp & 0x7e03f, isCar = c < 5 ? 1 : 0;
+        const id = this.wheels && c < 2 ? (frames?.has(R[q + 11]) ? R[q + 11] : 0) : lid;
+        const blend = t === 2 ? this.mixing(c, tsp) : lb, bp = body ? body.place : NOWHERE;
+        const outerSame = lh === holes && lcu === cu && lid === id && lb === blend && lbody === bp;
+        let tSlot = 0, needBind = false, clash = false;
+        if (tex) {
+          tSlot = -1;
+          for (let s = 0; s < slotN; s++) if (stTcw[s] === tcw && stCar[s] === isCar) {
+            if (stTp[s] === tp) { tSlot = s; break; }
+            if ((stTp[s] & 63) === (tp & 63)) clash = true;
+          }
+          if (tSlot < 0) needBind = true;
+        }
+        const dx = (c & 15) | (mode << 4) | (flat << 11), dy = base ? 0x1000000 | (base & 0xffffff) : 0;
+        if (outerSame && !needBind && mn > 0 && ldx === (dx | (tSlot << 9)) && ldy === dy && mdS[mn - 1] + mdC[mn - 1] * lwide === first * wide) {
+          mdC[mn - 1] += count; continue;
+        }
+        const needFlush = mn > 0 && (!outerSame || mn === MD_MAX || (needBind && (slotN === texMax || clash)));
+        if (needFlush) {
+          gl.uniform2iv(u.uDraw, mdD, 0, mn * 2);
+          multi.multiDrawElementsWEBGL(gl.TRIANGLES, mdC, 0, lwide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mdS, 0, mn);
+          this.stats.draws++; mn = 0;
+          if (needBind && (slotN === texMax || clash)) slotN = 0;
+        }
+        if (!outerSame) {
+          if (lh !== holes) { p = holes ? programs.carHoles : programs.car; u = p.u; gl.useProgram(p.p); lh = holes; lcu = lid = lb = -1; lbody = undefined; if (holes) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); }
+          if (lcu !== cu) { lcu = cu; if (cu < 2) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(cu === 2 ? gl.BACK : gl.FRONT); } }
+          if (this.wheels && c < 2 && lid !== id) this.wheels.body(u, lid = id);
+          if (t === 2 && lb !== blend) { lb = blend; gl.blendFunc(this.src[blend >> 3], this.dst[blend & 7]); }
+          if (lbody !== bp) { gl.uniformMatrix4fv(u.uWhole, false, lbody = bp); gl.bindVertexArray(body ? body.m.vao : this.cvao); lwide = wide; }
+        }
+        if (needBind) {
+          if (slotN === texMax || clash) slotN = 0;
+          tSlot = slotN++; stTcw[tSlot] = tcw; stTp[tSlot] = tp; stCar[tSlot] = isCar;
+          this._bindCarTex(CAR_UNITS[tSlot], tsp, tcw, c, t);
+        }
+        const dxs = dx | (tSlot << 9), o2 = mn << 1;
+        mdS[mn] = first * wide; mdC[mn] = count; mdD[o2] = dxs; mdD[o2 + 1] = dy;
+        ldx = dxs; ldy = dy; mn++;
+      }
+      if (mn) {
+        gl.uniform2iv(u.uDraw, mdD, 0, mn * 2);
+        multi.multiDrawElementsWEBGL(gl.TRIANGLES, mdC, 0, lwide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mdS, 0, mn);
+        this.stats.draws++;
+      }
+      gl.activeTexture(gl.TEXTURE0); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(gl.CULL_FACE);
+      return;
+    }
+    gl.bindVertexArray(this.cvao); let lh = -1, lcu = -1, lc = -1, lid = -1, lmode = -1, lflat = -1, lbase = -1, lb = -1, lbody = undefined, ltcw = -1, ltsp = -1, lcar = -1, p, u;
     let rStart = 0, rCount = 0, rBody = null;
     for (let i = 0, L = list.length; i < L; i++) { const rec = list[i]; if (rec.skip) continue; const t = rec.t, c = rec.c; if (filter === 1 && t === 4 && c !== 0) continue; if (filter === 2 && (t !== 4 || c === 0)) continue;
-      const q = rec.q, body = rec.body, R = rec.own ?? pic.recs, pcw = R[q], isp = R[q + 1], tsp = R[q + 2], tcw = R[q + 3], tex = pcw >>> 3 & 1, cu = isp >>> 27 & 3, geo = R[q + 10] >>> 24, base = geo === 1 || geo === 3 || geo === 4 ? R[q + 9] : 0, holes = t === 4 && c !== 0 ? 1 : 0;
+      const q = rec.q, body = rec.body, R = rec.own ?? pic.recs, pcw = R[q], isp = R[q + 1], tsp = R[q + 2], tcw = R[q + 3], tex = pcw >>> 3 & 1, cu = isp >>> 27 & 3, geo = R[q + 10] >>> 24, base = body && (geo === 1 || geo === 3 || geo === 4) ? R[q + 9] : 0, holes = t === 4 && c !== 0 ? 1 : 0;
       const m0 = c === 0 && t === 0 ? 0 : tex, m1 = tsp >>> 6 & 3, m2 = tsp >>> 20 & 1, m3 = tsp >>> 19 & 1, mode = m0 | m1 << 1 | m2 << 3 | m3 << 4, flat = pcw >>> 1 & 1 ^ 1;
-      const tp = tsp & 0x7e03f, isCar = c < 5 ? 1 : 0, id = this.wheels && c < 2 ? R[q + 11] : lid, blend = t === 2 ? this.mixing(c, tsp) : lb, bp = body ? body.place : NOWHERE;
+      const tp = tsp & 0x7e03f, isCar = c < 5 ? 1 : 0, id = this.wheels && c < 2 ? (frames?.has(R[q + 11]) ? R[q + 11] : 0) : lid, blend = t === 2 ? this.mixing(c, tsp) : lb, bp = body ? body.place : NOWHERE;
       const needTex = tex && (ltcw !== tcw || ltsp !== tp || lcar !== isCar);
       const sameState = lh === holes && lcu === cu && !needTex && lc === c && lid === id && lmode === mode && lflat === flat && lbase === base && lb === blend && lbody === bp;
       if (body) {
@@ -702,25 +782,37 @@ export class Scene extends Renderer {
     }
     if (rCount) { if (rBody) { const rm = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, rm.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rm.wide); } else gl.drawElements(gl.TRIANGLES, rCount, gl.UNSIGNED_INT, rStart * 4); this.stats.draws++; }
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(gl.CULL_FACE); }
-  cast(ps, ph, coarse = 0, c = null) { const { gl, pic } = this, list = this.lists3.solid, L = list.length;
+  cast(ps, ph, coarse = 0, c = null) { const { gl, pic, multi } = this, list = this.lists3.solid, L = list.length;
     const cm = c?.m, crad = c ? 2.25 / c.r : 0;
-    // opaque parts first (fast Z-only shader, no discard): all unrounded ones in one draw call, and contiguous rounded parts per car merged
+    // opaque parts first (fast Z-only shader, no discard): all unrounded ones in one draw call, and all rounded parts per car merged via multiDraw
     let pl = undefined, hasHoles = false;
     gl.useProgram(ps.p); gl.uniform4fv(ps.u.uGame, this.game); if (cm) gl.uniformMatrix4fv(ps.u.uLight, false, cm);
     if (this._castRawN) { gl.uniformMatrix4fv(ps.u.uWhole, false, pl = NOWHERE); gl.bindVertexArray(this.cvao); gl.drawElements(gl.TRIANGLES, this._castRawN, gl.UNSIGNED_INT, 0); this.stats.draws++; }
-    let rBody = null, rStart = 0, rCount = 0;
+    let rBody = null, rStart = 0, rCount = 0, mc = this._mdCastC, ms = this._mdCastS, mn = 0, mWide = 2;
     for (let i = 0; i < L; i++) {
       const r = list[i]; if (r.t === 4) { hasHoles = true; continue; }
       const body = r.body; if (!body) continue;
       if (cm) { const bp = body.place, bx = bp[12], by = bp[13], bz = bp[14], u = cm[0] * bx + cm[4] * by + cm[8] * bz + cm[12]; if (u < -crad || u > 1 + crad) continue; const v = cm[1] * bx + cm[5] * by + cm[9] * bz + cm[13]; if (v < -crad || v > 1 + crad) continue; }
       const m = body.m, rng = body.k < 0 ? m.extra : m.levels[Math.min(body.level + coarse, m.levels.length - 1)][body.k], first = rng[0], count = rng[1];
       if (!count) continue;
-      if (pl === body.place && rCount && rStart + rCount === first) { rCount += count; continue; }
-      if (rCount) { const rm = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, rm.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rm.wide); this.stats.draws++; rCount = 0; }
-      if (pl !== body.place) { gl.uniformMatrix4fv(ps.u.uWhole, false, pl = body.place); gl.bindVertexArray(m.vao); }
-      rBody = body; rStart = first; rCount = count;
+      if (multi) {
+        if (pl === body.place) {
+          if (mn > 0 && ms[mn - 1] + mc[mn - 1] * mWide === first * mWide) { mc[mn - 1] += count; continue; }
+          if (mn === mc.length) { const nc = new Int32Array(mn * 2), ns = new Int32Array(mn * 2); nc.set(mc); ns.set(ms); mc = this._mdCastC = nc; ms = this._mdCastS = ns; }
+          ms[mn] = first * mWide; mc[mn++] = count; continue;
+        }
+        if (mn) { multi.multiDrawElementsWEBGL(gl.TRIANGLES, mc, 0, mWide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, ms, 0, mn); this.stats.draws++; mn = 0; }
+        gl.uniformMatrix4fv(ps.u.uWhole, false, pl = body.place); gl.bindVertexArray(m.vao); mWide = m.wide;
+        ms[0] = first * mWide; mc[0] = count; mn = 1;
+      } else {
+        if (pl === body.place && rCount && rStart + rCount === first) { rCount += count; continue; }
+        if (rCount) { const rm = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, rm.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rm.wide); this.stats.draws++; rCount = 0; }
+        if (pl !== body.place) { gl.uniformMatrix4fv(ps.u.uWhole, false, pl = body.place); gl.bindVertexArray(m.vao); }
+        rBody = body; rStart = first; rCount = count;
+      }
     }
-    if (rCount) { const rm = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, rm.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rm.wide); this.stats.draws++; rCount = 0; }
+    if (mn) { multi.multiDrawElementsWEBGL(gl.TRIANGLES, mc, 0, mWide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, ms, 0, mn); this.stats.draws++; }
+    else if (rCount) { const rm = rBody.m; gl.drawElements(gl.TRIANGLES, rCount, rm.wide === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, rStart * rm.wide); this.stats.draws++; rCount = 0; }
     if (!hasHoles) return;
     // punch-through parts, deduplicating textures and merging contiguous draws
     gl.useProgram(ph.p); gl.uniform4fv(ph.u.uGame, this.game); if (cm) gl.uniformMatrix4fv(ph.u.uLight, false, cm); pl = undefined;
