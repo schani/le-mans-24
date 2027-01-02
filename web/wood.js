@@ -30,6 +30,23 @@ void main() { E = 1.2 / 512.0; o = vec4(0.36, 0.40, 0.30, 0.0); vec2 p = uv; con
   else if (uLayer == 3) for (int c = 0; c < 9; c++) { float g = float(c); vec2 b = c == 8 ? vec2(0.5) : vec2(0.5) + 0.27 * vec2(cos(g * 0.785 + 0.3 * h1(g)), sin(g * 0.785 + 0.3 * h1(g))), q = p - b; float a = atan(q.y, q.x), r = length(q), k = 26.0, id = floor(a / 6.28319 * k + 0.5 + g * 0.3), off = abs(a / 6.28319 * k + 0.5 + g * 0.3 - id - 0.5) / k * 6.28319 * r, l = 0.17 * (0.7 + 0.45 * h1(id + g * 31.0)); put(vec4(vec3(0.30 + 0.30 * h1(id * 3.0 + g * 7.0) + 0.6 * r) * vec3(0.97, 1.0, 0.94), smoothstep(0.0065, 0.003, off) * smoothstep(l, l - 0.02, r))); }
   else if (uLayer == 4) for (int i = 0; i < 90; i++) { float f = float(i), x = 0.5 + 0.38 * (h1(f) - 0.5) * 2.0 * (1.0 - 0.6 * f / 90.0), y = 0.72 * (1.0 - f / 90.0) + 0.02; y = 0.02 + 0.76 * h1(f + 17.0) * (1.0 - abs(x - 0.5) * 1.3); leaf(p, vec2(x, y), PI * 0.5 - (x - 0.5) * 1.1 + 0.5 * (h1(f + 2.0) - 0.5), 0.17 + 0.08 * h1(f + 3.0), 0.020 + 0.012 * h1(f + 4.0), h1(f + 5.0)); }
   else { float b = value(vec2(p.x * 14.0 + 1.6 * value(p * vec2(6.0, 4.0), 6.0), p.y * 5.0), 64.0) * 0.55 + value(p * vec2(38.0, 16.0), 38.0) * 0.45; o = vec4(vec3(0.22 + 0.56 * smoothstep(0.2, 0.75, b)) * vec3(1.0, 0.98, 0.95), 1.0); } }`;
+// GPU BC3 (DXT5) encoder for static RGBA8 tree atlases (4:1 memory reduction with 8-bit alpha endpoints)
+const BC3_FS = HEAD + `uniform sampler2DArray uSrc; uniform int uLayer, uMip; uniform ivec2 uOff, uSize; layout(location = 0) out uvec4 o;
+uint pack565(vec3 c) { vec3 q = clamp(c, 0.0, 1.0); return (uint(floor(q.r * 31.0 + 0.5)) << 11u) | (uint(floor(q.g * 63.0 + 0.5)) << 5u) | uint(floor(q.b * 31.0 + 0.5)); }
+vec3 unpack565(uint u) { return vec3(float(u >> 11u) / 31.0, float((u >> 5u) & 63u) / 63.0, float(u & 31u) / 31.0); }
+void main() { ivec2 base = (ivec2(gl_FragCoord.xy) - uOff) * 4; vec4 c[16]; vec3 loC = vec3(1e9), hiC = vec3(-1e9); float loA = 1.0, hiA = 0.0, loIn = 1.0, hiIn = 0.0;
+  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec4 t = texelFetch(uSrc, ivec3(min(base + ivec2(x, y), uSize - 1), uLayer), uMip); int p = y * 4 + x; c[p] = t; loC = min(loC, t.rgb); hiC = max(hiC, t.rgb); loA = min(loA, t.a); hiA = max(hiA, t.a); if (t.a > 0.002 && t.a < 0.998) { loIn = min(loIn, t.a); hiIn = max(hiIn, t.a); } }
+  uint a0 = uint(clamp(floor(hiA * 255.0 + 0.5), 0.0, 255.0)), a1 = uint(clamp(floor(loA * 255.0 + 0.5), 0.0, 255.0)), aLo = a0 | (a1 << 8u), aHi = 0u;
+  if (a0 > a1) { float f0 = float(a0) / 255.0, f1 = float(a1) / 255.0, inv = 7.0 / (f0 - f1), err8 = 0.0;
+    for (int p = 0; p < 16; p++) { int k = clamp(int(floor((c[p].a - f1) * inv + 0.5)), 0, 7); float v = mix(f1, f0, float(k) / 7.0), d = c[p].a - v; err8 += d * d; uint code = k == 7 ? 0u : k == 0 ? 1u : uint(8 - k); int bit = 16 + p * 3; if (bit < 32) { aLo |= code << uint(bit); if (bit > 29) aHi |= code >> uint(32 - bit); } else aHi |= code << uint(bit - 32); }
+    if ((loA <= 0.002 || hiA >= 0.998) && loIn <= hiIn) { uint b0 = uint(clamp(floor(loIn * 255.0 + 0.5), 0.0, 255.0)), b1 = uint(clamp(floor(hiIn * 255.0 + 0.5), 0.0, 255.0)); uint bLo = b0 | (b1 << 8u), bHi = 0u; float g0 = float(b0) / 255.0, g1 = float(b1) / 255.0, inv5 = b1 > b0 ? 5.0 / (g1 - g0) : 0.0, err6 = 0.0;
+      for (int p = 0; p < 16; p++) { float a = c[p].a, v; uint code; if (a <= 0.002) { code = 6u; v = 0.0; } else if (a >= 0.998) { code = 7u; v = 1.0; } else if (b0 == b1) { code = 0u; v = g0; } else { int k = clamp(int(floor((a - g0) * inv5 + 0.5)), 0, 5); v = mix(g0, g1, float(k) * 0.2); code = k == 0 ? 0u : k == 5 ? 1u : uint(k + 1); } float d = a - v; err6 += d * d; int bit = 16 + p * 3; if (bit < 32) { bLo |= code << uint(bit); if (bit > 29) bHi |= code >> uint(32 - bit); } else bHi |= code << uint(bit - 32); }
+      if (err6 < err8) { aLo = bLo; aHi = bHi; } } }
+  vec3 inset = (hiC - loC) * 0.0625; uint c0 = pack565(hiC - inset), c1 = pack565(loC + inset); if (c0 < c1) { uint t = c0; c0 = c1; c1 = t; }
+  uint cEnd = c0 | (c1 << 16u), cIdx = 0u;
+  if (c0 > c1) { vec3 e0 = unpack565(c0), e1 = unpack565(c1), d = e0 - e1; float inv = 3.0 / max(dot(d, d), 1e-8);
+    for (int p = 0; p < 16; p++) { int k = clamp(int(floor(dot(c[p].rgb - e1, d) * inv + 0.5)), 0, 3); uint code = k == 3 ? 0u : k == 0 ? 1u : k == 2 ? 2u : 3u; cIdx |= code << uint(p * 2); } }
+  o = uvec4(aLo, aHi, cEnd, cIdx); }`;
 // ---- drawing. aAt: middle of a twig, in heights and half widths of the tree; aOff: from there to its corner, in heights; aN: direction outwards, light that gets there; aIs: number of the twig (0: wood), layer; aSoft: as aN, but on average over its surroundings in the crown. iAt: place of the tree and its turn; iForm: height, half width, tint, moment in the wind
 export const TREE = `
 layout(location = 0) in vec3 aAt; layout(location = 1) in vec3 aOff; layout(location = 2) in vec4 aN; layout(location = 3) in vec2 aUv; layout(location = 4) in uvec2 aIs; layout(location = 5) in vec4 iAt; layout(location = 6) in vec4 iForm; layout(location = 7) in vec4 aSoft; uniform vec4 uTwigs; uniform vec2 uSwap; uniform float uHalf; // how many there are; how many are left at least; share that is drawn; size. uSwap: metres over which the picture takes over; uHalf: half width of the form
@@ -193,9 +210,9 @@ function calcSoft(N, tx, ty, tz, ox, oy, oz, tli, sf, nx, ny, nz, off, idx, px, 
 function buildWood() {
   if (WOOD_MESH) return WOOD_MESH;
   const B = 44; let vCap = 60000, iCap = 92000, vLen = 0, iLen = 0;
-  let data = new ArrayBuffer(vCap * B), F = new Float32Array(data), I8 = new Int8Array(data), U16 = new Uint16Array(data), tri = new Uint32Array(iCap);
+  let data = new ArrayBuffer(vCap * B), F = new Float32Array(data), I8 = new Int8Array(data), U16 = new Uint16Array(data), tri = new Uint16Array(iCap);
   const growV = need => { if (vLen + need <= vCap) return; while (vLen + need > vCap) vCap *= 2; const nd = new ArrayBuffer(vCap * B); new Uint8Array(nd).set(new Uint8Array(data, 0, vLen * B)); data = nd; F = new Float32Array(data); I8 = new Int8Array(data); U16 = new Uint16Array(data); };
-  const growI = need => { if (iLen + need <= iCap) return; while (iLen + need > iCap) iCap *= 2; const nt = new Uint32Array(iCap); nt.set(tri.subarray(0, iLen)); tri = nt; };
+  const growI = need => { if (iLen + need <= iCap) return; while (iLen + need > iCap) iCap *= 2; const nt = new Uint16Array(iCap); nt.set(tri.subarray(0, iLen)); tri = nt; };
   // reusable flat twig scratch buffers across the 18 forms
   let tCap = 2048;
   let tx = new Float64Array(tCap), ty = new Float64Array(tCap), tz = new Float64Array(tCap);
@@ -389,19 +406,19 @@ function buildWood() {
   return WOOD_MESH = { data: data.slice(0, vLen * B), tri: tri.slice(0, iLen), forms };
 }
 export class Wood {
-  constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 });
+  constructor(s) { this.s = s; const { gl } = s; const Y = s.style; this.p = s.program(Y?.wood.vs ?? VS, Y?.wood.fs ?? FS, { ...Y?.units, uLeaf: 28, uFaces: 29 }); this.under = Y ? INKED : UNDER; this.near = s.printed ? null : s.program(NEAR_VS, CAST_FS, { uLeaf: 28 }); this.shade = s.program(CAST_VS, CAST_FS, { uLeaf: 28 }); const U = { ...Y?.units, uTrees: 28, uFaces: 29 }; this.p.far = s.program(Y?.afar.vs ?? FAR_VS, Y?.afar.fs ?? FAR_FS, U); if (this.near) this.near.far = s.program(FARNEAR_VS, FARCAST_FS, U); this.shade.far = s.program(FARCAST_VS, FARCAST_FS, U); this.leafP = s.program(SCREEN, LEAF_FS, {}); this.takeP = s.program(TAKE_VS, TAKE_FS, { uLeaf: 28 }); this.bc3P = s.s3tc ? s.program(SCREEN, BC3_FS, { uSrc: 27 }) : null;
     // the forms, all in one buffer (grown once per worker)
     const { data, tri, forms } = buildWood(), B = 44;
     this.forms = forms.map(f => ({ ...f }));
     this.groups = []; for (let f = 0; f < this.forms.length; f++) for (let l = 0; l < 10; l++) this.groups.push({ form: this.forms[f], level: l, n: 0, most: 0, at: 0, a: new Float32Array(64) }); this._near = []; this.active = [];
-    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, 64, gl.STREAM_DRAW); for (const k of [5, 6]) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, 0); gl.bindVertexArray(null); this.room = 0; this.trees = [];
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, B, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, B, 12); gl.vertexAttribPointer(2, 4, gl.BYTE, true, B, 24); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, B, 28); gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_SHORT, B, 36); gl.vertexAttribPointer(7, 4, gl.BYTE, true, B, 40); gl.enableVertexAttribArray(7); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW); this.places = gl.createBuffer(); for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k); for (const k of [5, 6]) gl.vertexAttribDivisor(k, 1); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, 64, gl.STREAM_DRAW); for (const k of [5, 6]) gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, 0); gl.bindVertexArray(null); this.room = 0; this.trees = []; this.treeCount = 0;
     this.farAt = gl.createBuffer(); this.farVao = gl.createVertexArray(); gl.bindVertexArray(this.farVao); gl.bindBuffer(gl.ARRAY_BUFFER, this.farAt); for (const k of [0, 1]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 32, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); }
   bake() { const { s } = this, { gl } = s, T = gl.TEXTURE_2D_ARRAY, p = this.leafP, f = gl.createFramebuffer();
     // the twigs
-    this.leaf = s.textures.array(512, 6, gl.RGBA8); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT); if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2); gl.bindFramebuffer(gl.FRAMEBUFFER, f); s.plain(); gl.viewport(0, 0, 512, 512); gl.useProgram(p.p); for (let k = 0; k < 6; k++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, 0, k); gl.uniform1i(p.u.uLayer, k); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.bindTexture(T, this.leaf); gl.generateMipmap(T);
+    const raw = s.textures.array(512, 6, gl.RGBA8); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(T, k, gl.REPEAT); if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2); gl.bindFramebuffer(gl.FRAMEBUFFER, f); s.plain(); gl.viewport(0, 0, 512, 512); gl.useProgram(p.p); for (let k = 0; k < 6; k++) { gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, raw, 0, k); gl.uniform1i(p.u.uLayer, k); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.bindTexture(T, raw); gl.generateMipmap(T);
     // shrunk, thin leaves fade away, and a crown would lose them with distance. Blit all 5 layers x 7 GPU mips into one strip and read back once instead of 35 stalls
     const rf = gl.createFramebuffer(), rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 2560, 768); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, rf); gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f);
-    for (let k = 0; k < 5; k++) for (let l = 0; l < 7; l++) { const n = 512 >> l, ox = k * 512 + (l ? 512 - (n << 1) : 0), oy = l ? 512 : 0; gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.leaf, l, k); gl.blitFramebuffer(0, 0, n, n, ox, oy, ox + n, oy + n, gl.COLOR_BUFFER_BIT, gl.NEAREST); }
+    for (let k = 0; k < 5; k++) for (let l = 0; l < 7; l++) { const n = 512 >> l, ox = k * 512 + (l ? 512 - (n << 1) : 0), oy = l ? 512 : 0; gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, raw, l, k); gl.blitFramebuffer(0, 0, n, n, ox, oy, ox + n, oy + n, gl.COLOR_BUFFER_BIT, gl.NEAREST); }
     const all = new Uint8Array(2560 * 768 * 4); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rf); gl.readPixels(0, 0, 2560, 768, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.deleteFramebuffer(rf); gl.deleteRenderbuffer(rb);
     const count = new Uint32Array(256), dBuf = new ArrayBuffer(256 * 256 * 4);
     for (let k = 0; k < 5; k++) {
@@ -416,20 +433,89 @@ export class Wood {
       }
     }
     all.buffer.transfer?.(0); dBuf.transfer?.(0);
+    if (this.bc3P && s.s3tc) {
+      const fmt = s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT, bp = this.bc3P, SW = 128, SH = 192 * 6;
+      const cf = gl.createFramebuffer(), cr = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, cr); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA32UI, SW, SH); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr);
+      s.plain(); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, raw); gl.activeTexture(gl.TEXTURE0);
+      for (let k = 0; k < 6; k++) {
+        const y0 = k * 192; gl.uniform1i(bp.u.uLayer, k);
+        for (let l = 0, ox = 0; l < 10; l++) {
+          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2), by = l ? y0 + 128 : y0, bx = l ? ox : 0;
+          gl.viewport(bx, by, bw, bw); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uOff, bx, by); gl.uniform2i(bp.u.uSize, n, n); gl.drawArrays(gl.TRIANGLES, 0, 3);
+          if (l) ox += bw;
+        }
+      }
+      const out = new Uint32Array(SW * SH * 4); gl.readPixels(0, 0, SW, SH, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(raw);
+      const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, 10, fmt, 512, 512, 6);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(T, k, v);
+      if (s.aniso) gl.texParameterf(T, s.aniso.TEXTURE_MAX_ANISOTROPY_EXT, 2);
+      const u8 = new Uint8Array(out.buffer), tmp = new Uint8Array(64 * 64 * 16);
+      for (let k = 0; k < 6; k++) {
+        const y0 = k * 192;
+        for (let l = 0, ox = 0; l < 10; l++) {
+          const n = Math.max(1, 512 >> l), bw = Math.max(1, n >> 2);
+          if (l === 0) gl.compressedTexSubImage3D(T, 0, 0, 0, k, n, n, 1, fmt, u8.subarray(y0 * SW * 16, (y0 + 128) * SW * 16));
+          else {
+            const row = bw * 16;
+            for (let y = 0; y < bw; y++) tmp.set(u8.subarray(((y0 + 128 + y) * SW + ox) * 16, ((y0 + 128 + y) * SW + ox) * 16 + row), y * row);
+            gl.compressedTexSubImage3D(T, l, 0, 0, k, n, n, 1, fmt, tmp.subarray(0, bw * row));
+            ox += bw;
+          }
+        }
+      }
+      out.buffer.transfer?.(0); tmp.buffer.transfer?.(0); this.leaf = t;
+    } else this.leaf = raw;
     gl.deleteFramebuffer(f); gl.deleteProgram(p.p); this.leafP = null; }
   // takes the pictures of only the forms planted on the current track, at twice the size
-  portraits(used) { const key = used.join(','); if (this.bakedKey === key) return; this.bakedKey = key; const { s } = this, { gl } = s, w = 1024, h = 256, T = gl.TEXTURE_2D_ARRAY;
+  portraits(used) { this.usedForms = used; const key = used.join(','); if (this.bakedKey === key) return; this.bakedKey = key; const { s } = this, { gl } = s, w = 1024, h = 256, T = gl.TEXTURE_2D_ARRAY;
     if (this.sides) { gl.deleteTexture(this.sides); gl.deleteTexture(this.faces); this.sides = this.faces = null; }
     if (!used.length) return;
-    const make = (W, H, l) => { const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, l, gl.RGBA8, W, H, used.length); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(T, k, v); return t; }, rb = (f, W = w * 2, H = h * 2) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorage(gl.RENDERBUFFER, f, W, H); return r; };
+    const make = (W, H, l, f = gl.RGBA8, layers = used.length) => { const t = gl.createTexture(); gl.bindTexture(T, t); gl.texStorage3D(T, l, f, W, H, layers); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(T, k, v); return t; }, rb = (f, W = w * 2, H = h * 2) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorage(gl.RENDERBUFFER, f, W, H); return r; };
+    const pack = !!(this.bc3P && s.s3tc), fmt = pack ? s.s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT : gl.RGBA8;
     // faces only carry smooth crown normals + AO (and poster look samples them at mip 1+); half size saves 75%
-    this.sides = make(w, h, 6); this.faces = make(w >> 1, h >> 1, 5); const p = this.takeP, big = gl.createFramebuffer(), mid = gl.createFramebuffer(), small = gl.createFramebuffer(), parts = [rb(gl.RGBA8), rb(gl.RGBA8), rb(gl.DEPTH_COMPONENT16), rb(gl.RGBA8, w, h)]; gl.bindFramebuffer(gl.FRAMEBUFFER, big); parts.slice(0, 3).forEach((r, i) => gl.framebufferRenderbuffer(gl.FRAMEBUFFER, i < 2 ? gl.COLOR_ATTACHMENT0 + i : gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, r)); gl.bindFramebuffer(gl.FRAMEBUFFER, mid); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, parts[3]); s.plain(); gl.bindVertexArray(this.vao); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.leaf); gl.activeTexture(gl.TEXTURE0);
-    used.forEach((idx, k) => { const f = this.forms[idx]; f.layer = k; gl.bindFramebuffer(gl.FRAMEBUFFER, big); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.clearDepth(1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.CULL_FACE); gl.useProgram(p.p); gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]);
-      for (let i = 0; i < SIDES; i++) { const a = i / SIDES * 2 * Math.PI; gl.viewport(i * w * 2 / SIDES, 0, w * 2 / SIDES, h * 2); gl.uniform4f(p.u.uSide, Math.cos(a), Math.sin(a), f.W, f.reach); gl.uniform4f(p.u.uTwigs, f.left, f.size, s.style ? 1 : 0.6, 0); gl.drawElements(gl.TRIANGLES, f.count, gl.UNSIGNED_INT, f.first * 4); }
-      gl.disable(gl.DEPTH_TEST); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.sides, 0, k); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    this.sides = make(w, h, 6, fmt); this.faces = make(w >> 1, h >> 1, 5);
+    const scratch = pack ? make(w, h, 6, gl.RGBA8, 1) : null;
+    const p = this.takeP, big = gl.createFramebuffer(), mid = gl.createFramebuffer(), small = gl.createFramebuffer(), parts = [rb(gl.RGBA8), rb(gl.RGBA8), rb(gl.DEPTH_COMPONENT16), rb(gl.RGBA8, w, h)];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, big); parts.slice(0, 3).forEach((r, i) => gl.framebufferRenderbuffer(gl.FRAMEBUFFER, i < 2 ? gl.COLOR_ATTACHMENT0 + i : gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, r));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mid); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, parts[3]);
+    let cf = null, cr = null; const SW = 256, SH = used.length * 96;
+    if (pack) { cr = rb(gl.RGBA32UI, SW, SH); cf = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, cr); }
+    s.plain();
+    used.forEach((idx, k) => { const f = this.forms[idx]; f.layer = k; gl.bindVertexArray(this.vao); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(T, this.leaf); gl.activeTexture(gl.TEXTURE0); gl.bindFramebuffer(gl.FRAMEBUFFER, big); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.clearDepth(1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.CULL_FACE); gl.useProgram(p.p); gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]);
+      for (let i = 0; i < SIDES; i++) { const a = i / SIDES * 2 * Math.PI; gl.viewport(i * w * 2 / SIDES, 0, w * 2 / SIDES, h * 2); gl.uniform4f(p.u.uSide, Math.cos(a), Math.sin(a), f.W, f.reach); gl.uniform4f(p.u.uTwigs, f.left, f.size, s.style ? 1 : 0.6, 0); gl.drawElements(gl.TRIANGLES, f.count, gl.UNSIGNED_SHORT, f.first * 2); }
+      gl.disable(gl.DEPTH_TEST); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, pack ? scratch : this.sides, 0, pack ? 0 : k); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, big); gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, mid); gl.blitFramebuffer(0, 0, w * 2, h * 2, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, mid); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.faces, 0, k); gl.blitFramebuffer(0, 0, w, h, 0, 0, w >> 1, h >> 1, gl.COLOR_BUFFER_BIT, gl.LINEAR); });
-    for (const t of [this.sides, this.faces]) { gl.bindTexture(T, t); gl.generateMipmap(T); } gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x); }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, mid); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.faces, 0, k); gl.blitFramebuffer(0, 0, w, h, 0, 0, w >> 1, h >> 1, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      if (pack) {
+        gl.bindTexture(T, scratch); gl.generateMipmap(T);
+        const bp = this.bc3P, y0 = k * 96; s.plain(); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.useProgram(bp.p); gl.activeTexture(gl.TEXTURE0 + 27); gl.bindTexture(T, scratch); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(bp.u.uLayer, 0);
+        for (let l = 0, ox = 0; l < 6; l++) { const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2, bx = l ? ox : 0, by = l ? y0 + 64 : y0; gl.viewport(bx, by, bw, bh); gl.uniform1i(bp.u.uMip, l); gl.uniform2i(bp.u.uOff, bx, by); gl.uniform2i(bp.u.uSize, mw, mh); gl.drawArrays(gl.TRIANGLES, 0, 3); if (l) ox += bw; }
+      }
+    });
+    if (pack) {
+      const out = new Uint32Array(SW * SH * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, cf); gl.readPixels(0, 0, SW, SH, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(cf); gl.deleteRenderbuffer(cr); gl.deleteTexture(scratch);
+      gl.bindTexture(T, this.sides);
+      const u8 = new Uint8Array(out.buffer), tmp = new Uint8Array(128 * 32 * 16);
+      for (let k = 0; k < used.length; k++) {
+        const y0 = k * 96;
+        for (let l = 0, ox = 0; l < 6; l++) {
+          const mw = w >> l, mh = h >> l, bw = mw >> 2, bh = mh >> 2;
+          if (l === 0) gl.compressedTexSubImage3D(T, 0, 0, 0, k, mw, mh, 1, fmt, u8.subarray(y0 * SW * 16, (y0 + 64) * SW * 16));
+          else {
+            const row = bw * 16;
+            for (let y = 0; y < bh; y++) tmp.set(u8.subarray(((y0 + 64 + y) * SW + ox) * 16, ((y0 + 64 + y) * SW + ox) * 16 + row), y * row);
+            gl.compressedTexSubImage3D(T, l, 0, 0, k, mw, mh, 1, fmt, tmp.subarray(0, bh * row));
+            ox += bw;
+          }
+        }
+      }
+      out.buffer.transfer?.(0); tmp.buffer.transfer?.(0);
+    } else { gl.bindTexture(T, this.sides); gl.generateMipmap(T); }
+    gl.bindTexture(T, this.faces); gl.generateMipmap(T); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(null); for (const r of parts) gl.deleteRenderbuffer(r); for (const x of [big, mid, small]) gl.deleteFramebuffer(x); }
+  idle() { const { gl } = this.s; if (!this.sides) return; gl.deleteTexture(this.sides); gl.deleteTexture(this.faces); this.sides = this.faces = this.bakedKey = null; }
+  ensure() { if (!this.sides && this.usedForms?.length) this.portraits(this.usedForms); }
   // where trees stand: read from the panels. pictures: for every element what its picture shows (see PICTURES), or null
   plant(T, X, I, pictures) { const { E } = T, r = dice(E.length), out = [], ground = (x, z) => this.s.surround.ground(x, z), roads = new Map(), CELL = 16, key = (x, z) => Math.floor(x / CELL) * 65536 + Math.floor(z / CELL); for (const e of T.course.edges) { const k = key((e[0] + e[3]) / 2, (e[2] + e[5]) / 2); if (!roads.has(k)) roads.set(k, []); roads.get(k).push(e); }
     // metres to the edge of the road, less than 0 on the road itself (as far as 16 m or so away)
@@ -455,7 +541,7 @@ export class Wood {
     const SQ = 48, squares = new Map(); for (const t of out) { const k = Math.floor(t.at[0] / SQ) + ',' + Math.floor(t.at[2] / SQ); if (!squares.has(k)) squares.set(k, []); squares.get(k).push(t); }
     this.squares = [...squares.values()].map(list => {
       const lo = [0, 1, 2].map(j => Math.min(...list.map(t => t.at[j]))), hi = [0, 1, 2].map(j => Math.max(...list.map(t => t.at[j] + (j === 1 ? t.is[0] : 0)))), m = lo.map((x, j) => (x + hi[j]) / 2);
-      const n = list.length, f = new Float64Array(n * 10), form = new Uint8Array(n), side = new Int32Array(n), away = new Uint8Array(n);
+      const n = list.length, f = new Float32Array(n * 10), form = new Uint8Array(n), side = new Int32Array(n), away = new Uint8Array(n);
       for (let i = 0; i < n; i++) {
         const t = list[i], o = i * 10, h = t.is[0], w = t.is[1];
         f[o] = t.at[0]; f[o + 1] = t.at[1]; f[o + 2] = t.at[2]; f[o + 3] = t.at[3];
@@ -464,12 +550,13 @@ export class Wood {
         form[i] = t.form;
       }
       return { n, f, form, side, away, mx: m[0], my: m[1], mz: m[2], r: Math.hypot(...hi.map((x, j) => x - lo[j])) / 2 + 5, d: 0 };
-    }); this.trees = out; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
+    }); this.trees = out; this.treeCount = out.length; this.portraits([...new Set(out.map(t => t.form))].sort((a, b) => a - b)); }
   // draws the trees that `inside` accepts. share, size: fewer but larger twigs, for shadows. far: metres. how: 0 twigs close by and pictures from afar, 1 twigs only, 2 pictures only. toward: where the panels look, else at the viewer
   draw(p, eye, inside, { share = 1, size = 1, far = 1e9, how = 0, toward = null, light = null } = {}) {
-    const { gl } = this.s, trees = this.trees; if (!trees.length) return;
+    const { gl } = this.s, nTrees = this.treeCount; if (!nTrees) return;
+    if (!this.sides) this.ensure();
     const G = this.groups, near = this._near, active = this.active, ex = eye[0], ey = eye[1], ez = eye[2], mode = inside.k;
-    let F = this.farData; if (!F || F.length < trees.length * 8) F = this.farData = new Float32Array(trees.length * 8);
+    let F = this.farData; if (!F || F.length < nTrees * 8) F = this.farData = new Float32Array(nTrees * 8);
     near.length = 0; active.length = 0; let all = 0, away = 0;
     const ox = inside.ox, oy = inside.oy, oz = inside.oz, rx = inside.rx, ry = inside.ry, rz = inside.rz, ux = inside.ux, uy = inside.uy, uz = inside.uz, fx = inside.fx, fy = inside.fy, fz = inside.fz, tx = inside.tx, ty = inside.ty, sx = inside.sx, sy = inside.sy, fd = inside.d;
     const sa = inside.a, sb = inside.b, sr = inside.r, sdr = inside.dr, sx0 = inside.x0, sx1 = inside.x1, sx2 = inside.x2, sy0 = inside.y0, sy1 = inside.y1, sy2 = inside.y2, sz0 = inside.z0, sz1 = inside.z1, sz2 = inside.z2;
@@ -531,7 +618,7 @@ export class Wood {
       let at = 0; for (let i = 0, L = active.length; i < L; i++) { const g = active[i], ga = g.a, gn = g.n * 8; g.at = at; for (let k = 0, d0 = at * 8; k < gn; k++) data[d0 + k] = ga[k]; at += g.n; }
       gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.places); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, 0, all * 8);
       gl.useProgram(p.p); if (light) gl.uniformMatrix4fv(p.u.uLight, false, light); gl.uniform2f(p.u.uSwap, how === 0 ? swap0 : 1e8, how === 0 ? swap1 : 2e8); gl.activeTexture(gl.TEXTURE0 + 28); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.leaf); if (p.u.uFaces) { gl.activeTexture(gl.TEXTURE0 + 29); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.faces); } gl.activeTexture(gl.TEXTURE0);
-      for (let i = 0, L = active.length; i < L; i++) { const g = active[i], f = g.form; if (p.u.uForm) gl.uniform2f(p.u.uForm, f.layer, f.rw); if (p.u.uGreen) { gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]); } gl.uniform4f(p.u.uTwigs, f.twigs, LEAST, share, size); gl.uniform1f(p.u.uHalf, f.W); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, g.at * 32); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, g.at * 32 + 16); gl.drawElementsInstanced(gl.TRIANGLES, f.wood + g.most * 6, gl.UNSIGNED_INT, f.first * 4, g.n); g.n = 0; this.s.stats.draws++; }
+      for (let i = 0, L = active.length; i < L; i++) { const g = active[i], f = g.form; if (p.u.uForm) gl.uniform2f(p.u.uForm, f.layer, f.rw); if (p.u.uGreen) { gl.uniform3fv(p.u.uGreen, GREEN[f.kind]); gl.uniform3fv(p.u.uBark, BARK[f.kind]); } gl.uniform4f(p.u.uTwigs, f.twigs, LEAST, share, size); gl.uniform1f(p.u.uHalf, f.W); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, g.at * 32); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, g.at * 32 + 16); gl.drawElementsInstanced(gl.TRIANGLES, f.wood + g.most * 6, gl.UNSIGNED_SHORT, f.first * 2, g.n); g.n = 0; this.s.stats.draws++; }
     }
     if (away) {
       const q = p.far;
