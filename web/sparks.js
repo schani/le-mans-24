@@ -732,7 +732,7 @@ export class Sparks {
       if (drift !== 0 && !ownInside) {
         const outSign = drift > 0 ? 1 : -1; // drift > 0 left turn -> sparks fly right (+rt)
         const col = spPal[level];
-        const rates = [42, 78, 108, 136];
+        const rates = [46, 92, 118, 144];
         const widths = [0.014, 0.020, 0.026, 0.032];
         const lifes = [0.22, 0.34, 0.42, 0.50];
 
@@ -810,7 +810,7 @@ export class Sparks {
         const str = (0.42 + 0.58 * push) * endFade;
         const isSlip = boostOf === 5;
         const exOff = clamp(halfW * (sh && sh[7] > 0.5 ? 0.24 : 0.28), 0.16, 0.36);
-        const rearX = loX - 0.08;
+        const rearX = sh ? Math.max(sh[0] + 0.14, sh[5] - 0.72) : -2.02;
         const baseY = floorY + 0.31;
         const jb = rc?.jelly;
         const ox = jb ? jb.at[0] + ex : sx, oy = jb ? jb.at[1] + ey : sy, oz = jb ? jb.at[2] + ez : sz;
