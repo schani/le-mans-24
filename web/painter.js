@@ -82,9 +82,10 @@ function startWarmPipes(paced = false) {
   const step = () => {
     pipeTimer = 0;
     if (!r || (!paced && (!active || !awaitingTrack)) || (paced && active)) { stopWarmPipes(); return; }
+    if (paced && !r.room()) { pipeTimer = setTimeout(step, 6); return; }
     for (const [u, target, t] of units) { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(target, t); }
     gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(r.none); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1); gl.viewport(0, 0, 1, 1);
-    const batch = paced ? 3 : 4;
+    const batch = !paced ? 4 : r.brisk ? 3 : 1;
     let ran = 0;
     while (ran < batch && idx < jobs.length) {
       const [p, fbo, o] = jobs[idx++];
@@ -103,8 +104,9 @@ function startWarmPipes(paced = false) {
       else gl.disable(gl.BLEND);
       gl.useProgram(p.p); gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+    if (idx < jobs.length && paced) { if (ran) r.sent(); pipeTimer = setTimeout(step, r.brisk ? 20 : 6); return; }
     if (ran) gl.flush();
-    if (idx < jobs.length) pipeTimer = setTimeout(step, paced ? 20 : 4);
+    if (idx < jobs.length) pipeTimer = setTimeout(step, 4);
     else { r._warmKey = key; stopWarmPipes(); }
   };
   warmState = { cleanup, pause(ms) { if (!paced) return; clearTimeout(pipeTimer); pipeTimer = setTimeout(step, ms); } };
@@ -153,7 +155,7 @@ function goIdle() { stopWarmPipes(); awaitingTrack = false; active = false; canc
 if (globalThis.WorkerGlobalScope && self.name === 'painter') { let chain = Promise.resolve(); const handle = async m => { try {
   if (m.cmd === 'idle') { goIdle(); scheduleRelease(30000); return; }
   if (m.cmd === 'prewarm') { cancelRelease(); if (m.graphics === 'new' || m.graphics === 'poster') try { if (software()) throw 0; const Gfx = await loadGfx(m.graphics); r = new Gfx(m.canvas, vram, { ...m.options, prewarm: true }); if (r.clouds) { r.clouds.onTested = d => postMessage({ cmd: 'cloudSpeed', ...d }); r.clouds.onSeed = seed => postMessage({ cmd: 'cloudSeed', seed }); } if (m.sky) r.prewarmSky?.(m.sky); if (!r.printed) r.displays?.warm(r.canvas.height); startWarmPipes(true); } catch { r = null; postMessage({ cmd: 'prewarmFailed' }); } return; }
-  if (m.cmd === 'pausePrewarm') { if (!active) { r?.pausePrewarm?.(m.ms); warmState?.pause(m.ms); } return; }
+  if (m.cmd === 'pausePrewarm') { if (!active) { r?.pausePrewarm?.(m.ms, m.brisk); warmState?.pause(m.ms); } return; }
   if (m.cmd === 'prewarmSky') { if (!active) r?.prewarmSky?.(m.sky); return; }
   if (m.cmd === 'prewarmWeather') { if (!active && r?.forecast) { stopWarmPipes(); r.options = { ...r.options, weather: m.weather }; r.forecast(m.weather, true); if (m.sky) r.prewarmSky?.(m.sky); r.prewarm?.(); startWarmPipes(true); } return; }
   if (m.cmd === 'start') { cancelRelease(); goIdle(); const c = r?.canvas; if (c && m.size && (c.width !== m.size[0] || c.height !== m.size[1])) { c.width = m.size[0]; c.height = m.size[1]; } r?.ensureReady?.(); if (r && r.only !== undefined) { r.only = m.options?.inks; r.set = null; } if (r?.forecast) { r.options = m.options; r.forecast(m.options?.weather); } vram.fill(0); r?.touch?.(0, 0x800000); r?.textures?.enlarger?.spawn?.(); last = 0; seen = []; shownAt = 0; margins.length = 0; for (const k in stat) stat[k] = 0; if (r) { r.stats.draws = r.stats.uploads = 0; } awaitingTrack = !!r?.setTrack; active = true; attachPorts(m.ports); if (!awaitingTrack) startLoop(); else startWarmPipes(false); return; }

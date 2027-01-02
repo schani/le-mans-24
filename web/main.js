@@ -31,7 +31,7 @@ function menu() { settings(info, saved); self.tables = info; choice.begin('track
 
 function start() { settings(info, saved); store(); $('volume').value = saved.volume; return race(options(saved)); }
 const posters = new Selection($('posters'), $('still'), $('spoken'), {
-  start, tap: key => { music.tap(key); if (!running) { if (painter) painter.postMessage({ cmd: 'pausePrewarm', ms: 400 }); else if (prewarmTimer) schedulePrewarm(450); } },
+  start, tap: key => { music.tap(key); if (!running) { if (painter) { const brisk = posters.shown === 'race'; painter.postMessage({ cmd: 'pausePrewarm', ms: brisk ? 300 : 500, brisk }); } else if (prewarmTimer) schedulePrewarm(450); } },
   music() { saved.music = !saved.music; music.level(); store(); $('spoken').textContent = saved.music ? 'Music on' : 'Music off'; },
   async action(id) {
     if (id === 'erase') { fresh(); await kept.forget(); $('pick').focus(); }
@@ -43,7 +43,8 @@ const posters = new Selection($('posters'), $('still'), $('spoken'), {
     else if (ASSIGNABLE.some(([part]) => part === id)) pads.assign(id, () => { store(); showPad(true); }, performance.now());
   },
   chosen(track, car) { saved.track = tracks(info.tracks[track]); saved.car = cars(info.cars[car]); store(); if (!running && painter) painter.postMessage({ cmd: 'prewarmSky', sky: preSkyOf() }); },
-  shown() { if (!painter && !running) schedulePrewarm(); else if (painter && !running) painter.postMessage({ cmd: 'prewarmSky', sky: preSkyOf() }); },
+  // (on the last poster nothing moves past, and the race is near: work ahead goes on at once)
+  shown(screen) { if (!painter && !running) schedulePrewarm(); else if (painter && !running) { painter.postMessage({ cmd: 'prewarmSky', sky: preSkyOf() }); if (screen === 'race') painter.postMessage({ cmd: 'pausePrewarm', ms: 30, brisk: true }); } },
   adjust(id, d) { turn(saved, id, d); store(); music.level(); if (id === 'gears') showPad(true); if (!running && (id === 'graphics' || id === 'weather' || id === 'time')) { const o = options(saved), mode = `${o.graphics}:${o.options?.exact ? 1 : 0}:${o.options?.textures?.store ?? ''}`; if (painter && painterMode !== mode) { dropPainter(); schedulePrewarm(); } else if (!painter) schedulePrewarm(); else if (id === 'weather' && o.graphics === 'new') { const w = /^\s*#\s*weather\s+(\w+)(?:\s+(\d+))?/m.exec(o.ini); painter.postMessage({ cmd: 'prewarmWeather', weather: w ? { kind: w[1], seed: +(w[2] ?? 1) } : null, sky: preSkyOf() }); } else if (id === 'time') painter.postMessage({ cmd: 'prewarmSky', sky: preSkyOf() }); } },
   failed(message) { music.show(false); console.warn(message); $('menu').hidden = false; fail('This browser cannot draw the racing posters. Use a browser with OffscreenCanvas and WebGL 2 and turn on hardware acceleration.'); }
 });
