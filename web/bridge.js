@@ -349,8 +349,10 @@ export class Bridge {
     this.attached = false; this.race = 0; this.meta = []; this.conesMeta = []; this.byPtr = new Map();
     this.seq = 0; this.lastSlot = 0; this.tick = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
+    this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log = { length: 0, f: new Float64Array(4096 * 4), u: new Uint32Array(4096 * 4) };
-    this._raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, pitMask: 0, finMask: 0, holdMask: 0 };
+    this._raw = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: 0, shiftDown: 0, rescue: 0, device: DEVICE.GAMEPAD, started: 1, lights: 0, pitMask: 0, finMask: 0, holdMask: 0 };
+    this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this._stepOut = { slot: 0, seq: 0, tick: 0, paused: false };
     this._savedFuels = new Float32Array(SIM_CARS);
     this.pitEvents = new Map(); this.pendingEvents = []; this._evPool = []; this.t0 = null; this.hands0 = null;
@@ -461,6 +463,7 @@ export class Bridge {
     this.hands.reset(); this.t0 = sim.save(); this.hands0 = this.hands.save();
     this.attached = true; this.tick = 0; this.seq = 1; this.lastSlot = 0;
     this.wasStarted = false; this.inReplay = false; this.prevRepState = 1; this.replayTick = 0;
+    this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
     packSim(sim, meta.length, meta, this.ringF, this.ringU, 0, this.seq, this.tick, conesMeta);
     injectSim(e, this.ringF, this.ringU, 0);
@@ -474,6 +477,7 @@ export class Bridge {
     if (!this.attached) return;
     this.sim.restore(this.t0); this.hands.restore(this.hands0);
     this.tick = 0; this.wasStarted = false; this.inReplay = false; this.replayTick = 0;
+    this._slStage = 0; this._slElap = 0; this._slSub = 0;
     this.log.length = 0; this.pitEvents.clear(); this.pendingEvents.length = 0;
     for (const m of this.meta) {
       m.wasInPit = false; m.pitDist = 0; m.pitRoadTicks = 0; m.pitStopTicks = 0;
@@ -591,6 +595,7 @@ export class Bridge {
         m.goodX = m.x; m.goodY = m.y; m.goodZ = m.z; m.goodH = m.heading;
       }
       this.inReplay = true; this.replayTick = 0; this.pendingEvents.length = 0;
+      this._slStage = 0; this._slElap = 0; this._slSub = 0;
     } else if (this.prevRepState === 0 && repState !== 0) {
       this.inReplay = false;
     }
@@ -617,9 +622,10 @@ export class Bridge {
         const k = idx * 4, lf = this.log.f, lu = this.log.u, fl = lu[k];
         raw.steer = lf[k]; raw.throttle = lf[k + 1]; raw.brake = lf[k + 2]; raw.handbrake = lf[k + 3];
         raw.shiftUp = fl & 1; raw.shiftDown = (fl >>> 1) & 1; raw.rescue = (fl >>> 2) & 1; raw.started = (fl >>> 3) & 1; raw.device = (fl >>> 4) & 15;
+        raw.lights = ini.bananas ? (((fl >>> 8) & 0xffff) / 120) : 0;
         raw.pitMask = lu[k + 1]; raw.finMask = lu[k + 2]; raw.holdMask = lu[k + 3];
       } else {
-        raw.steer = raw.throttle = raw.brake = raw.handbrake = raw.shiftUp = raw.shiftDown = raw.rescue = raw.pitMask = raw.finMask = raw.holdMask = 0;
+        raw.steer = raw.throttle = raw.brake = raw.handbrake = raw.shiftUp = raw.shiftDown = raw.rescue = raw.lights = raw.pitMask = raw.finMask = raw.holdMask = 0;
         raw.device = DEVICE.GAMEPAD; raw.started = 1;
       }
       effStarted = !!raw.started;
@@ -634,6 +640,28 @@ export class Bridge {
       raw.steer = rawInput?.steer ?? 0; raw.throttle = rawInput?.throttle ?? 0; raw.brake = rawInput?.brake ?? 0;
       raw.handbrake = rawInput?.handbrake ?? 0; raw.shiftUp = rawInput?.shiftUp ? 1 : 0; raw.shiftDown = rawInput?.shiftDown ? 1 : 0;
       raw.rescue = rawInput?.rescue ? 1 : 0; raw.device = rawInput?.device ?? DEVICE.GAMEPAD; raw.started = started ? 1 : 0;
+      let lightsTicks = 0;
+      if (ini.bananas && !started) {
+        const sl = e.r32(0x8c27a930);
+        const act = ptr(sl) ? e.r8(sl + 0xe0) : 0;
+        const stage = ptr(sl) ? e.r32(sl + 0xe8) : 0;
+        const elap = ptr(sl) ? e.rf(sl + 0xe4) : 0;
+        if (act !== 0 && stage >= 1 && stage <= 4) {
+          if (stage !== this._slStage || Math.abs(elap - this._slElap) > 1e-4) {
+            this._slStage = stage; this._slElap = elap; this._slSub = 0;
+          } else {
+            this._slSub = Math.min(3, this._slSub + 1);
+          }
+          const rem = (5 - stage) * (31 / 30) - Math.max(0, elap - 1 / 30) - this._slSub * DT;
+          lightsTicks = Math.max(1, Math.min(65535, Math.round(rem * 120)));
+        } else {
+          this._slStage = 0; this._slElap = 0; this._slSub = 0;
+          lightsTicks = 600;
+        }
+      } else {
+        this._slStage = 0; this._slElap = 0; this._slSub = 0;
+      }
+      raw.lights = lightsTicks / 120;
       raw.pitMask = pitMask; raw.finMask = finMask; raw.holdMask = 0;
       logIdx = this.log.length++;
       if (logIdx * 4 >= this.log.f.length) {
@@ -642,7 +670,7 @@ export class Bridge {
       }
       const k = logIdx * 4;
       this.log.f[k] = raw.steer; this.log.f[k + 1] = raw.throttle; this.log.f[k + 2] = raw.brake; this.log.f[k + 3] = raw.handbrake;
-      this.log.u[k] = raw.shiftUp | (raw.shiftDown << 1) | (raw.rescue << 2) | (raw.started << 3) | ((raw.device & 15) << 4);
+      this.log.u[k] = raw.shiftUp | (raw.shiftDown << 1) | (raw.rescue << 2) | (raw.started << 3) | ((raw.device & 15) << 4) | ((lightsTicks & 0xffff) << 8);
       this.log.u[k + 1] = pitMask; this.log.u[k + 2] = finMask; this.log.u[k + 3] = 0;
       effStarted = started;
     }
@@ -657,13 +685,14 @@ export class Bridge {
       const inp = sim.inputs[m.slot], car = sim.cars[m.slot];
       const inPit = ((raw.pitMask >>> m.slot) & 1) !== 0;
       const finished = ((raw.finMask >>> m.slot) & 1) !== 0;
-      if (ini.bananas) inp.stick = inp.drift = 0; // (hands.step() sets them while the player drives)
+      if (ini.bananas) { inp.stick = inp.drift = 0; inp.lights = 0; } // (hands.step() sets them while the player drives)
 
       if (!effStarted) {
         const stageThr = car.rpm < 0.65 * (car.rpm_max || 7000) ? 0.75 : 0.22;
         inp.mode = 1; inp.throttle = m.isPlayer ? clamp(raw.throttle, 0, 1) : stageThr;
         inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = 0;
         inp.auto_gear = 0; inp.auto_clutch = 1; inp.speed_limit = 0;
+        if (ini.bananas) inp.lights = raw.lights;
         continue;
       }
 
