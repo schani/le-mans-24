@@ -56,6 +56,7 @@ struct DriverCarProf {
 
 static DriverTrack   g_trk;
 static DriverCarProf g_car[CARS];
+static int           g_trk_gen = 0;
 
 static inline f64 wrap_pi(f64 a) {
   while (a >  PI) a -= 2.0 * PI;
@@ -385,6 +386,8 @@ static inline f64 rand_u01(uint32_t &s) {
 
 } // namespace
 
+extern void sim_driver_fun(int slot, const SimCarState *cars, const SimInput *inputs, SimDriverState &st, SimInput &out) __attribute__((weak));
+
 void sim_driver_track() {
   g_trk.n = 0;
   f64 L = sim_line_length();
@@ -670,7 +673,10 @@ void sim_driver_track() {
 
   // Rebuild GGV for any cars already loaded before sim_track()
   for (int i = 0; i < CARS; i++) build_car_ggv(i);
+  g_trk_gen++;
 }
+
+int sim_driver_track_gen() { return g_trk_gen; }
 
 void sim_driver_car(int slot) {
   build_car_ggv(slot);
@@ -715,6 +721,10 @@ void sim_driver_new(int slot, SimDriverState &st) {
 
 void sim_driver(int slot, const SimCarState *cars, const SimInput *inputs, SimDriverState &st, SimInput &out) {
   if (slot < 0 || slot >= CARS || !cars || !inputs) return;
+  if (sim_weather.style > 1.5 && sim_driver_fun) {
+    sim_driver_fun(slot, cars, inputs, st, out);
+    return;
+  }
 
   // Clear all driving aids: driver uses only pedals, steering, manual clutch and gears
   out.auto_gear = 0.0;

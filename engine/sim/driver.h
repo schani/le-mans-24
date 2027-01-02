@@ -58,4 +58,15 @@ struct SimDriverState {
   int defend_state;      // 0 ready, 1 holding one defensive move, 2 corner cooldown
   f64 defend_side;       // lateral offset of defensive move [m]
   f64 defend_timer;      // remaining time in current defence phase [s]
+  // Bananas mode (style 2) rival state (zeroed and untouched in styles 0 and 1)
+  int fun_want_drift;    // 1 while holding drift button
+  int fun_drift_side;    // -1 right, 0 none, +1 left
+  int fun_pass_side;     // -1 right, 0 none, +1 left committed pass lane
+  int fun_braking;       // 1 during rare emergency hairpin brake
+  f64 fun_drift_t;       // time since drift press [s]
+  f64 fun_drift_cd;      // cooldown before next drift [s]
+  f64 fun_stick;         // smoothed stick output [-1..1]
+  f64 fun_pass_t;        // remaining pass commitment timer [s]
+  f64 fun_rb;            // smoothed rubber-band effort [-1 easier .. +1 harder]
+  f64 fun_tow_side;      // committed slipstream pull-out side (-1, 0, +1)
 };
