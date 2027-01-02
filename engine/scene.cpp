@@ -29,12 +29,23 @@ u32 sideOf(const u32 *s) { if (s[0] >> 29 != 7) return now | geo << 16; if (!nor
 u32 objectKind(u32 side) { return side & 0xffff ? object[side & 0xfff].table & 0x1fffff | (side >> 13 & 7) << 21 | side >> 16 << 24 : 0; } u32 objectColour(u32 side) { return side & 0xffff ? object[side & 0xfff].colour : 0; } u32 objectNode(u32 side) { return side & 0xffff ? object[side & 0xfff].node : 0; }
 // The original's functions, watched (linker option --wrap in build.sh)
 #define WATCH(ret, addr, sig, ...) ret o_##addr(__VA_ARGS__) __asm__("__real__Z11fn_" #addr #sig); ret n_##addr(__VA_ARGS__) __asm__("__wrap__Z11fn_" #addr #sig); ret n_##addr(__VA_ARGS__)
+static u32 skipNew = 0; extern "C" void setSkipNew(u32 m) { skipNew = m; }
+bool sceneSkipped() { return skipNew && extra.groups > 0; }
+static inline bool skipNode(u32 vt, u32 sc) {
+  if (!skipNew || sc) return false;
+  u32 t = vt & 0x1fffff;
+  if (t == 0x1f1be8 || t == 0x1ef56c || t == 0x1e936c || t == 0x1e925c || t == 0x1e92b8 || t == 0x1e92e4 || t == 0x1ebc84 || t == 0x1e9710 || t == 0x1e96e4) return true;
+  return skipNew == 2 && t == 0x1e9310;
+}
 WATCH(void, 8c05649c, i, i32 a0) { // vlDisplayListPerNode::v3, draws the list; the same as the original's loop but for the notes
   FRAME(0x58); i32 l = I(a0, 0x4), dev = I(DEVICE), p = I(l, 0x8), end = p + I(l, 0x4) * 56; if (!((u32)end > (u32)p)) return;
   u32 sc = extra.scenes; if (sc < SCENES) { extra.scenes++; __builtin_memcpy(extra.scene[sc].view, (void *)hp(matrix(0x18c)), 64); __builtin_memcpy(extra.scene[sc].proj, (void *)hp(0x8c27aa68), 64); }
-  for (;;) { i32 n = I(p), k = fn_8c0b3990(sp + 0x0, p + 4); vcall<void>(I(I(dev), 0xa0), dev, 3, k); vcall<void>(I(I(dev), 0x8c), 0, 0, I(p, 0x34)); i32 b = I(n, 0x20);
-    now = (++last & 0xfff) | 0x1000 | sc << 13; object[last & 0xfff] = {(u32)n, (u32)I(n), 0};
-    if ((u32)I(n) == GROUP && extra.groups < GROUPS) extra.group[extra.groups++] = n; if ((u32)I(n) == LAMPS) extra.lamps = n; if (((u32)I(n) == PAINT || (u32)I(n) == OTHER) && extra.cars < CARS) { auto &c = extra.car[extra.cars++]; c.node = n; c.scene = sc; c.table = I(n); u32 m = matrix(0x190); for (u32 i = 0; i < 12; i++) c.m[i] = F(m, i / 3 * 16 + i % 3 * 4).v; }
+  for (;;) { i32 n = I(p); u32 vt = (u32)I(n);
+    if (vt == GROUP && extra.groups < GROUPS) extra.group[extra.groups++] = n; if (vt == LAMPS) extra.lamps = n;
+    if (skipNode(vt, sc)) { if ((u32)end <= (u32)(p + 56)) break; p += 56; continue; }
+    i32 k = fn_8c0b3990(sp + 0x0, p + 4); vcall<void>(I(I(dev), 0xa0), dev, 3, k); vcall<void>(I(I(dev), 0x8c), 0, 0, I(p, 0x34)); i32 b = I(n, 0x20);
+    now = (++last & 0xfff) | 0x1000 | sc << 13; object[last & 0xfff] = {(u32)n, vt, 0};
+    if ((vt == PAINT || vt == OTHER) && extra.cars < CARS) { auto &c = extra.car[extra.cars++]; c.node = n; c.scene = sc; c.table = vt; u32 m = matrix(0x190); for (u32 i = 0; i < 12; i++) c.m[i] = F(m, i / 3 * 16 + i % 3 * 4).v; }
     if (b) vcall<void>(I(I(b), 0xc), b, 0, 0, 0, f32(0.0f)); vcall<void>(I(I(n), 0x14), n, 0, 0, 0, f32(0.0f)); if (b) vcall<void>(I(I(b), 0x10), b, 0, 0, 0, f32(0.0f)); if ((u32)end <= (u32)(p + 56)) break; p += 56; }
   now = 0; }
 WATCH(i32, 8c0e4cc0, ii, i32 a0, i32 a1) { Geo g(1); return o_8c0e4cc0(a0, a1); } // vlKamuiGeometrySet_PNT::v3
