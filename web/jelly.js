@@ -9,7 +9,7 @@ const mkBuf = () => ({
   uAh: [0, 0, 0], uUp: [0, 0, 0], uRt: [0, 0, 0],
   iAh: [0, 0, 0], iUp: [0, 0, 0], iRt: [0, 0, 0],
 });
-const pool = [];
+const pool = [], jCars = [], tmp = [0, 0, 0];
 let wU32 = null, wBuf = null, wOff = -1;
 let vStamp = new Uint32Array(8192), vGen = 0;
 
@@ -42,7 +42,7 @@ export function applyJelly(pic, cars, cam, wheels) {
     const c = cars[i];
     c.jelly = null;
     // Calm the player's own car when the camera sits inside or on the bonnet to avoid seasickness.
-    if (c.own && (cam.inside || c.d < 3.2)) continue;
+    if (c.own && c.d < 3.2) continue;
     const cx = c.at[0] + ex, cy = c.at[1] + ey, cz = c.at[2] + ez;
     let best = -1, bestD = 9;
     for (let j = 0; j < sn; j++) {
@@ -72,7 +72,7 @@ export function applyJelly(pic, cars, cam, wheels) {
 
     // Pivot low in the car and lift with roll/pitch so the dipping fender and splitter clear the tyres and tarmac.
     const yPiv = floor + 0.18, ySq = floor + 0.33, dy0 = ySq * (1 - sy) - yPiv;
-    const lift = 0.92 * wTrack * Math.abs(sr) + Math.max(0.92 * lAxle, 0.76 * xMax) * Math.abs(sp);
+    const lift = 0.72 * wTrack * Math.abs(sr) + Math.max(0.78 * lAxle, 0.66 * xMax) * Math.abs(sp);
     const tx = surge + r01 * dy0;
     const ty = yPiv + heave + lift + r11 * dy0;
     const tz = -sway + r21 * dy0;
@@ -105,7 +105,7 @@ export function applyJelly(pic, cars, cam, wheels) {
 export function jellyStream(pic, lists, cars, cam, stV, stI, nv) {
   const R = pic.recs, M = cam.M, gx = 1 / cam.px, gy = 1 / cam.py, gz = 1 / cam.w;
   const m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], m6 = M[6], m7 = M[7], m8 = M[8];
-  const jCars = [];
+  jCars.length = 0;
   for (let i = 0, L = cars.length; i < L; i++) if (cars[i].jelly) jCars.push(cars[i]);
   if (!jCars.length) return;
   if (nv > vStamp.length) vStamp = new Uint32Array(Math.max(nv, vStamp.length * 2));
@@ -140,7 +140,6 @@ export function jellyStream(pic, lists, cars, cam, stV, stI, nv) {
     F[o + 1] = (1 - ey / (ez * gy)) * 240;
     F[o + 2] = gz / ez;
   };
-  const tmp = [0, 0, 0];
 
   for (let li = 0; li < 3; li++) {
     const list = li === 0 ? lists.solid : li === 1 ? lists.stickers : lists.glass;
